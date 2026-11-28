@@ -179,9 +179,11 @@ excluding the added memory context. No synthetic entry is added to session histo
 Turn-end capture starts at Pi's `agent_settled` boundary, after retries and queued
 continuations finish. It reads the active branch's original message entries,
 preserving cursor slots across user turns and excluding synthetic summaries.
-Aborted runs do not start capture. Generation runs in the background with a
-20-second deadline. The shared five-minute cooldown applies independently to
-turn-end and compaction capture; an event does not guarantee another model call.
+Aborted runs do not start capture. Generation runs in the background using the
+selected model's SDK-default output budget and the runtime's cancellation signal,
+without an adapter-specific token cap or deadline. The shared five-minute cooldown
+applies independently to turn-end and compaction capture; an event does not
+guarantee another model call.
 Cooperative shutdown grants up to 500 ms for capture, then cancels outstanding
 work and uses the shared bounded write drain. Forced termination and slow capture
 can still lose pending work; durable abandonment accounting remains separate.

@@ -43,9 +43,8 @@ export function bindCompletion(
               tools: [],
             },
             {
-              signal: AbortSignal.any([signal, AbortSignal.timeout(20_000)]),
+              signal,
               sessionId: `memory-capture:${randomUUID()}`,
-              maxTokens: 2048,
             },
           )
           .result(),
