@@ -5,6 +5,7 @@ import { createOhMyPiMemory } from "../../src/adapters/oh-my-pi/extension.ts";
 import type { OmpAPI } from "../../src/adapters/oh-my-pi/context.ts";
 import { loadAll } from "../../src/store/files/load.ts";
 import { readEvidenceLog } from "../../test/helpers/logfmt.ts";
+import { awaitCapture } from "../support/await-capture.ts";
 import { openSession } from "./session.ts";
 
 const [cwd, agentDir, baseUrl, stepsFile, scenario] = process.argv.slice(2);
@@ -176,6 +177,7 @@ try {
     release.resolve();
     await moving;
     await terminal.promise;
+    await awaitCapture(process.env.OPENCODE_MEMORY_DIR!);
     assert.deepEqual(
       (await loadAll()).map((row) => row.content),
       [fact],

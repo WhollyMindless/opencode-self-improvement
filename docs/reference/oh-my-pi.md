@@ -255,14 +255,20 @@ the limitations below remain explicit.
   `before_agent_start`.
 - Capture uses an isolated completion with no tools or conversation history beyond
   the sanitized prompt. Errors, aborted/truncated responses, and tool calls are
-  refused. Generation has a 20-second abort deadline. Cooperative shutdown gives
-  pending capture up to 500 ms before cancellation and the shared bounded write
+  refused. Generation uses the selected model's SDK-default output budget and
+  the runtime's cancellation signal, with no adapter-specific token cap or
+  deadline. Turn-end capture stays in the background queue, outside the native
+  callback's timeout. Cooperative shutdown gives pending capture up to 500 ms
+  before cancellation and the shared bounded write
   drain; slow or forcibly terminated captures can be lost. Runtime-registered
   providers and session branch/tree/switch transitions are covered by real SDK
   tests. Host cost budgets and live hosted-provider behavior remain unverified.
 - CLI installation, discovery, configuration, restart, recall/injection, project isolation,
   uninstall, and OpenCode interoperability are tested with a local scripted model.
   SDK tests check outgoing contextual pulls, clipped results, and disabled pulls.
+  Recording HTTP fixtures compare capture and ordinary-turn output budgets and
+  verify promotion after a 30-second response delay or 3,000 simulated reasoning
+  tokens. These checks exercise SDK behavior, not a live model's reasoning quality.
   They also inspect compaction requests for scoped anchors and caller instructions.
   Interactive UI behavior and hosted-provider behavior are not established by
   those tests.
