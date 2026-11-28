@@ -6,6 +6,25 @@ import { parse } from "@babel/parser";
 const ROOT = resolve(import.meta.dir, "../..");
 const SRC = join(ROOT, "src");
 const forwarders = new Set(["src/index.ts", "index.ts", "tui.ts"]);
+// Former translator paths stay forbidden if shared code recreates the old route.
+const legacyAdapters = new Set([
+  "src/core/host.ts",
+  "src/events.ts",
+  "src/capture/runtime.ts",
+  "src/capture/transcript.ts",
+  "src/identity/host-events.ts",
+  "src/init/ensure.ts",
+  "src/inject/host-delivery.ts",
+]);
+function isAdapter(target: string): boolean {
+  return (
+    target.startsWith("src/adapters/") ||
+    target === "src/adapters" ||
+    target.startsWith("src/tui/") ||
+    legacyAdapters.has(target) ||
+    legacyAdapters.has(`${target}.ts`)
+  );
+}
 
 function violations(file: string, source: string): string[] {
   const found: string[] = [];
@@ -24,8 +43,7 @@ function violations(file: string, source: string): string[] {
     );
     // Entry forwarders are another route into an adapter, not a core API.
     if (
-      target.startsWith("src/adapters/") ||
-      target === "src/adapters" ||
+      isAdapter(target) ||
       forwarders.has(target) ||
       forwarders.has(`${target}.ts`)
     ) {
@@ -95,6 +113,10 @@ test("boundary inspection covers values, types, re-exports and lazy dependencies
     'import "../index.ts";',
     'import "../../index";',
     'import "../../tui.ts";',
+    ...[...legacyAdapters, "src/tui/panel.tsx"].map(
+      (target) => `import "../${target.slice(4)}";`,
+    ),
+    'import { createOpenCodeHost } from "../core/host";',
   ])
     expect(violations(file, source), source).toHaveLength(1);
   expect(
