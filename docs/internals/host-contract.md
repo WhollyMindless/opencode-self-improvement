@@ -17,7 +17,9 @@ installation belong to the adapter. Shared policy remains in `src/runtime/`.
 The dependency boundary is enforced by `test/host/import-boundary.test.ts` in the
 normal unit/CI suite. Shared `src/` modules cannot import or re-export adapters,
 including through type-only imports, literal dynamic imports, `require`, or the
-package entry forwarders. `src/adapters/` owns host-specific dependencies;
+package entry forwarders. `src/adapters/` owns host-specific dependencies.
+Imports of the former OpenCode translator paths remain forbidden, but those
+paths are no longer exempt from inspection after their relocation.
 `src/index.ts` is the explicit production entry-point exception. New shared
 directories are covered automatically.
 
