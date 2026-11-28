@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import {
   completionFailure,
   providerRequest,
-} from "../../src/adapters/completion-error.ts";
+} from "../../src/adapters/oh-my-pi/completion-error.ts";
 
 test("completion diagnostics allow only fixed categories, never provider fields", async () => {
   const secret = "opaqueFixtureCredential7f35a19cd2b64801";

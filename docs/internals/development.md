@@ -53,6 +53,20 @@ installation and cross-host storage tests. These checks use real hosts with loca
 scripted providers; no provider API key is needed. The shared reference harness
 remains independent of both vendor SDKs.
 
+## Adapter ownership
+
+Each harness owns its implementation under `src/adapters/<harness>/`, including
+OpenCode. Adapters share the memory engine and host contract, not another
+adapter's implementation. Similar translation and provider-diagnostic helpers
+are deliberately kept local so an adapter can be extracted independently.
+`test/host/import-boundary.test.ts` checks relative imports and re-exports across
+these boundaries. The reference and production adapters still run the same
+behavioral conformance assertions.
+
+External adapter packaging, a supported versioned API and its trust model remain
+design work. The current source interfaces are internal and may evolve as host
+integration bugs are resolved; this layout does not promise external compatibility.
+
 ## What the smoke suite boots
 
 Both smoke jobs run the same suite and print the exact OpenCode CLI version.
