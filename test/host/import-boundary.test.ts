@@ -6,7 +6,7 @@ import { parse } from "@babel/parser";
 const ROOT = resolve(import.meta.dir, "../..");
 const SRC = join(ROOT, "src");
 const forwarders = new Set(["src/index.ts", "index.ts", "tui.ts"]);
-// OpenCode translators awaiting relocation into src/adapters/opencode/.
+// Former translator paths stay forbidden if shared code recreates the old route.
 const legacyAdapters = new Set([
   "src/core/host.ts",
   "src/events.ts",
@@ -87,7 +87,7 @@ test("shared source cannot depend on adapters or their entry forwarders", () => 
     }),
   ]
     .map((file) => file.replaceAll("\\", "/"))
-    .filter((file) => !isAdapter(`src/${file}`) && file !== "index.ts");
+    .filter((file) => !file.startsWith("adapters/") && file !== "index.ts");
   expect(files).toContain("runtime/setup.ts");
   expect(files.length).toBeGreaterThan(100);
   expect(

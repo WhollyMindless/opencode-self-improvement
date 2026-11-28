@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { decodeTranscript } from "../../src/capture/transcript.ts";
+import { decodeTranscript } from "../../src/adapters/opencode/transcript.ts";
 import { flattenTranscript } from "../../src/runtime/transcript.ts";
 
 for (const type of ["reasoning", "thinking"]) {

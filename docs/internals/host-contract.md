@@ -5,22 +5,21 @@
 capture policy, receipts and disposal. The programmable host in `test/simulator/`
 is the reference implementation: it runs that real engine without a vendor SDK.
 
-The existing OpenCode entry point and translators remain in `src/index.ts`,
-`src/core/host.ts`, `src/events.ts`, `src/capture/runtime.ts`,
-`src/capture/transcript.ts`, `src/identity/host-events.ts`, `src/init/ensure.ts`
-and `src/inject/host-delivery.ts`, with the terminal surface in `src/tui/`.
-Their extraction into a production adapter
-is a separate change. There is no second harness, SDK dependency, package export
-or harness-specific extension in this foundation.
+The OpenCode implementation lives in `src/adapters/opencode/`, including its
+terminal surface. `createOpenCodeMemoryHost` supplies the same interface as the
+reference host. Its plugin calls shared setup and returns shared cleanup;
+`src/index.ts` retains the existing entry point and compatibility exports.
+Vendor payload decoding, registration, transcript/model calls and native command
+installation belong to the adapter. Shared policy remains in `src/runtime/`.
 
 ## Required semantics
 
 The dependency boundary is enforced by `test/host/import-boundary.test.ts` in the
 normal unit/CI suite. Shared `src/` modules cannot import or re-export adapters,
 including through type-only imports, literal dynamic imports, `require`, or the
-package entry forwarders. The existing OpenCode translator paths listed above
-are explicitly classified as adapters until relocation into `src/adapters/`;
-they may depend on each other, but shared modules cannot import them.
+package entry forwarders. `src/adapters/` owns host-specific dependencies.
+Imports of the former OpenCode translator paths remain forbidden, but those
+paths are no longer exempt from inspection after their relocation.
 `src/index.ts` is the explicit production entry-point exception. New shared
 directories are covered automatically.
 
@@ -88,7 +87,7 @@ availability comes from actual optional methods, not diagnostic labels. Method
 availability does not establish credentials, a selected model or successful
 delivery. Each callback still checks its actual sink.
 
-The legacy OpenCode integration declares system text ahead of conversation text:
+The OpenCode adapter declares system text ahead of conversation text:
 changing it changes that prefix. Its cooperative shutdown is best-effort and
 forced exit offers no cleanup guarantee. The simulator declares cache placement
 unknown because it has no provider; cooperative disposal is awaited. These
@@ -147,6 +146,9 @@ the assertions and shared engine are unchanged. The reference binding lives in
 validation of all fourteen tools, grounding, project/global visibility, automatic
 selection, identity moves, absent delivery sinks, compaction anchors, cumulative
 usage revisions, pull-delivery receipts, capture and late-answer cleanup.
+`test/runtime/opencode-runtime-contract.test.ts` binds those same assertions to
+the production OpenCode adapter. Its driver feeds native hook/event payloads and
+observes native result mutations; it does not call normalized handlers directly.
 
 CI must run the shared tests through every supported adapter, plus real-host
 integration checks for registration, actual request delivery and packaged loading.
@@ -165,8 +167,14 @@ durability. Its tests belong with this interface, not with a production adapter.
 `test/host/tool-contract.ts` checks the shared validator, write gates, ownership,
 correction and deletion. `test/runtime/setup.test.ts` checks complete initialization,
 shared project/global storage, selected injection and cleanup. Existing OpenCode
-E2E checks remain the compatibility check for its retained entry point; production
-adapter-specific conformance tests accompany the separate extraction.
+E2E checks remain the compatibility check for its retained entry point.
+`test/runtime/opencode-conformance.test.ts` runs the shared engine with both the
+OpenCode adapter and the reference host, checking gated writes, selected recall
+and injection in both directions, and cleanup. `test/adapters/` verifies payload
+translation and registration independently. The OpenCode E2E suite also checks
+shared stores, packed entry points and cooperative teardown on the real host.
+See [OpenCode parity review](opencode-parity.md) for the boundary map, intentional
+behavior changes and acceptance evidence.
 
 The known Windows standalone cleanup assertion remains enabled; the independent
 reproduction is filed as [OpenCode #66868](https://github.com/anomalyco/opencode/issues/66868).

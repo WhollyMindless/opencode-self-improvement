@@ -28,9 +28,10 @@ same interface with controlled failures and event ordering. Run
 `bun run test:simulator` without installing another harness or using a model
 service. These tests also run in the ordinary unit suite.
 
-Production adapter extraction is separate from this reference implementation.
-The existing OpenCode entry point and translation modules remain available while
-the shared engine is isolated. The package has no second harness export here.
+The production OpenCode adapter lives in `src/adapters/opencode/`, including
+its terminal UI. Its plugin supplies the same host interface as the reference
+implementation. Adapter conformance tests run the real engine with both hosts;
+the package keeps its existing OpenCode entry points.
 
 ## What the smoke suite boots
 
@@ -44,4 +45,4 @@ supported host and announce how long the existing coverage will remain.
 
 ## The published surface is `package.json`
 
-`exports` is the only import surface other code can reach (`.` → `index.ts`, `./tui` → `src/tui/panel.tsx`); `files` is the packaging list. `files` covers `src/`, so anything reachable from an `exports` target ships, but a new top-level file or directory — or anything the plugin reads at runtime outside those paths — must be added to `files` or it works from the checkout and vanishes from the npm artifact. The packed-artifact load in `e2e/` turns that miss red.
+`exports` is the only import surface other code can reach (`.` → `index.ts`, `./tui` → `src/adapters/opencode/tui/panel.tsx`); `files` is the packaging list. `files` covers `src/`, so anything reachable from an `exports` target ships, but a new top-level file or directory — or anything the plugin reads at runtime outside those paths — must be added to `files` or it works from the checkout and vanishes from the npm artifact. The packed-artifact load in `e2e/` turns that miss red.
