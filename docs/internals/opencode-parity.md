@@ -1,7 +1,12 @@
 # OpenCode adapter parity review
 
-The comparison baseline is main `7aa710ca9f7cf66c687e1c75cb19c7fe658ee2b5`
-(0.37.4). The interface/reference-host layer can land first with the existing
+The synchronized baseline is main `14df004092d2f1ebfeacd99bfc8c0bfa972470ec`
+(0.38.0). The initial local parity run used main
+`7aa710ca9f7cf66c687e1c75cb19c7fe658ee2b5` (0.37.4); those historical run counts
+remain labeled in the PR description. The
+[independent equivalence review](https://github.com/abogartz/opencode-self-improvement/pull/564#pullrequestreview-6099436235)
+compares adapter head `65614031` against the synchronized baseline.
+The interface/reference-host layer can land first with the existing
 OpenCode glue. The OpenCode adapter layer replaces that glue; it does not keep a
 second implementation of the memory engine. This is evidence for maintainer
 review, not a claim that the broader multi-harness MVP is accepted.
@@ -40,6 +45,11 @@ Vendor-only payload variants remain in adapter tests. The reference host also
 exercises capability absence, failures, concurrency and split compaction, which
 OpenCode's combined hook cannot emulate.
 
+Eleven existing transcript test cases moved from `test/capture/capture-parse.test.ts`
+to `test/adapters/transcript.test.ts`. Parsing both single- and double-quoted test
+titles finds all eleven in the synchronized baseline, with bodies identical
+modulo whitespace. This excludes new normalized-transcript tests in `test/host/`.
+
 ## Intentional changes
 
 - Disposal stops new callbacks immediately, even when native hook removal is
@@ -47,6 +57,12 @@ OpenCode's combined hook cannot emulate.
   abandoned capture answers cannot write later.
 - Harness statistics supplement combined statistics. Existing unattributed
   records count as OpenCode. Harness attribution does not partition memories.
+- The model-facing `memory_status` tool description changes to describe the
+  combined/per-harness activity report, reported session tokens and capture
+  estimates. It also removes internal issue references and restates shared-store
+  aggregate scope and reader visibility. This is an intentional description-byte
+  change, not a claim of identical tool metadata. The other thirteen tool
+  descriptions were byte-identical in the independent baseline comparison.
 - Windows short and long directory names identify the same project; legacy keys
   remain visible only to that same canonical directory.
 - The capture port accepts asynchronous default-model resolution. OpenCode uses
