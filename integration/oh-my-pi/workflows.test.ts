@@ -40,14 +40,24 @@ test("native extension commands run directly without model calls", async () => {
       stderr: "pipe",
     },
   );
-  const timer = setTimeout(() => child.kill(), 30_000);
+  // This budget includes SDK startup and fixture I/O, not just command dispatch.
+  let timedOut = false;
+  const timer = setTimeout(() => {
+    timedOut = true;
+    child.kill();
+  }, 90_000);
   try {
     const [exit, out, err] = await Promise.all([
       child.exited,
       new Response(child.stdout).text(),
       new Response(child.stderr).text(),
     ]);
-    expect(exit, `${out}\n${err}`).toBe(0);
+    const diagnostics = `${out}\n${err}`;
+    expect(
+      timedOut,
+      `Workflow runner exceeded 90 seconds:\n${diagnostics}`,
+    ).toBe(false);
+    expect(exit, diagnostics).toBe(0);
     expect(out).toContain("WORKFLOWS-PASS");
   } finally {
     clearTimeout(timer);
@@ -56,4 +66,4 @@ test("native extension commands run directly without model calls", async () => {
     fake.stop();
     rmSync(guest.root, { recursive: true, force: true });
   }
-}, 40_000);
+}, 120_000);
