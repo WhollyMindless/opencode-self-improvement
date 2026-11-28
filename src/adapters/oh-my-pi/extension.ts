@@ -21,18 +21,25 @@ import { sessionUsage } from "./usage.ts";
 import { bindCompletion } from "./completion.ts";
 import { memoryOptions } from "./config.ts";
 import { ohMyPiCapabilities } from "./capabilities.ts";
+import { ohMyPiCaptureLifetime } from "./lifetime.ts";
+import type { CaptureLifetime } from "../../host/capture-lifetime.ts";
 import type { MemoryTool } from "../../host/contracts.ts";
 
 export function createOhMyPiMemory<C extends OmpContext = OmpContext>(
   config: {
     capture?: (ctx: C) => OmpCaptureBinding | undefined;
+    /** Direct SDK embeddings supply their installed dispatcher contract. */
+    captureLifetime?: CaptureLifetime;
     options?: Record<string, unknown>;
   } = {},
 ) {
   return async function ohMyPiMemory(pi: OmpAPI<C>): Promise<void> {
     const options = memoryOptions(config.options);
+    const lifetime = config.captureLifetime ?? ohMyPiCaptureLifetime;
     const tools = new Map<string, MemoryTool>();
-    const capture = createOhMyPiCapture();
+    const capture = createOhMyPiCapture(
+      !config.capture && options.autoCapture !== false ? lifetime : undefined,
+    );
     const compactions = new Map<
       string,
       { binding: OmpCaptureBinding; signal: AbortSignal }
@@ -99,8 +106,11 @@ export function createOhMyPiMemory<C extends OmpContext = OmpContext>(
       closed = true;
       compactions.clear();
       await initialized.promise;
-      // Leave room for the shared write drain within the host's two-second cap.
-      if (!config.capture) await capture.settle(500);
+      // The host can terminate this callback. Cancel the actual request, then
+      // join its terminal receipt and any local gate already applying a write.
+      if (!config.capture && (ctx.mode === "print" || ctx.mode === "json"))
+        await capture.settle();
+      else capture.cancel();
       await runtime?.dispose();
     });
 
@@ -158,14 +168,25 @@ export function createOhMyPiMemory<C extends OmpContext = OmpContext>(
                           options.captureModel,
                         )
                     : undefined;
+                if (
+                  binding &&
+                  (ctx.mode === "print" || ctx.mode === "json") &&
+                  !config.capture
+                )
+                  binding.requestGrantMs = lifetime.shutdownGrantMs;
                 const captured = binding
                   ? capture.publish(sessionID, binding)
                   : undefined;
                 await reportUsage(sessionID, ctx);
-                // Native handlers have a 30-second budget. Keep model work in
-                // the capture queue; shutdown already grants a bounded drain.
-                // Controlled test bindings can join capture deterministically.
-                if (config.capture) await captured;
+                // Long-lived modes can capture in the background. Print mode
+                // joins admitted work; the core refuses requests exceeding the
+                // verified exit grant before spending any provider tokens.
+                if (
+                  config.capture ||
+                  ctx.mode === "print" ||
+                  ctx.mode === "json"
+                )
+                  await captured;
               });
               for (const name of [
                 "session_switch",
@@ -251,6 +272,12 @@ export function createOhMyPiMemory<C extends OmpContext = OmpContext>(
                   const binding = config.capture
                     ? config.capture(ctx)
                     : bindCompletion(ctx, messages, options.captureModel);
+                  if (
+                    binding &&
+                    (ctx.mode === "print" || ctx.mode === "json") &&
+                    !config.capture
+                  )
+                    binding.requestGrantMs = lifetime.shutdownGrantMs;
                   if (binding)
                     compactions.set(sessionID, {
                       binding,

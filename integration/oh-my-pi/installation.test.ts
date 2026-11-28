@@ -1,5 +1,11 @@
 import { afterAll, afterEach, beforeAll, expect, test } from "bun:test";
-import { mkdirSync, realpathSync, rmSync } from "node:fs";
+import {
+  mkdirSync,
+  realpathSync,
+  rmSync,
+  readdirSync,
+  readFileSync,
+} from "node:fs";
 import { delimiter, dirname, join } from "node:path";
 import {
   MEMORY_TOOLS,
@@ -292,6 +298,13 @@ export default createOhMyPiMemory({ options: {
   expect(foreign.stdout).not.toInclude(FACT);
   expect(JSON.stringify(foreign.initial.messages[0])).not.toInclude(FACT);
   await Bun.write(join(other, "observations.txt"), FACT);
+  const refused = await cliTurn(
+    [call("read", { path: join(other, "observations.txt") })],
+    other,
+  );
+  expect(refused.captures).toHaveLength(0);
+  // Explicitly choose a request deadline that fits this host's print-mode grant.
+  await Bun.write(settings, JSON.stringify({ captureRequestTimeoutMs: 1000 }));
   const captured = await cliTurn(
     [call("read", { path: join(other, "observations.txt") })],
     other,
@@ -300,7 +313,17 @@ export default createOhMyPiMemory({ options: {
       { type: "learning", scope: "azurite", content: FACT, status: "settled" },
     ]),
   );
-  expect(captured.captures, captured.stderr).toHaveLength(1);
+  const captureEvidence = readdirSync(join(g.memoryDir, "evidence"))
+    .flatMap((file) =>
+      readFileSync(join(g.memoryDir, "evidence", file), "utf8").split("\n"),
+    )
+    .filter((line) => /ev=(auto_capture_|plugin_load)/.test(line))
+    .slice(-12)
+    .join("\n");
+  expect(
+    captured.captures,
+    `${captured.stderr}\n${captureEvidence}`,
+  ).toHaveLength(1);
   expect(captured.captures[0].tools ?? []).toHaveLength(0);
   const capturedRecall = await cliTurn(
     [call("memory_recall", { query: "azurite deployment cobalt queue" })],

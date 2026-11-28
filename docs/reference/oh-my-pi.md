@@ -256,13 +256,17 @@ the limitations below remain explicit.
 - Capture uses an isolated completion with no tools or conversation history beyond
   the sanitized prompt. Errors, aborted/truncated responses, and tool calls are
   refused. Generation uses the selected model's SDK-default output budget and
-  the runtime's cancellation signal, with no adapter-specific token cap or
-  deadline. Turn-end capture stays in the background queue, outside the native
-  callback's timeout. Cooperative shutdown gives pending capture up to 500 ms
-  before cancellation and the shared bounded write
-  drain; slow or forcibly terminated captures can be lost. Runtime-registered
-  providers and session branch/tree/switch transitions are covered by real SDK
-  tests. Host cost budgets and live hosted-provider behavior remain unverified.
+  a request-owned abort signal. The shared request deadline defaults to 60 seconds
+  (`captureRequestTimeoutMs`); there is no adapter-specific output cap. Interactive
+  and RPC capture runs in the background and reports `host_shutdown` if exit
+  cancels an unfinished request. The adapter joins cancellation evidence and any
+  answered pass's writes without racing another cleanup timer. Startup probes the
+  installed dispatcher's shutdown budget. Print/JSON capture is refused before
+  generation when its request deadline exceeds that verified allowance; the default
+  60-second request does not fit oh-my-pi 19.2.1's two-second grant. The explicit
+  `insufficient_host_grant` receipt distinguishes this from a missing event.
+  Runtime-registered providers and session transitions are covered by real SDK
+  tests. Forced exit, live hosted-provider behavior and billing are not guaranteed.
 - CLI installation, discovery, configuration, restart, recall/injection, project isolation,
   uninstall, and OpenCode interoperability are tested with a local scripted model.
   SDK tests check outgoing contextual pulls, clipped results, and disabled pulls.

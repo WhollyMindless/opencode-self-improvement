@@ -1,3 +1,5 @@
+import * as dispatcher from "@oh-my-pi/pi-coding-agent/extensibility/extensions/runner";
+import { verifyOhMyPiLifetime } from "../../src/adapters/oh-my-pi/lifetime.ts";
 import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
@@ -49,6 +51,10 @@ const formatter: ExtensionFactory = (pi) => {
   });
 };
 const memory: ExtensionFactory = createOhMyPiMemory({
+  captureLifetime: {
+    shutdownGrantMs: dispatcher.SESSION_SHUTDOWN_HANDLER_TIMEOUT_MS,
+    verify: () => verifyOhMyPiLifetime(dispatcher),
+  },
   options:
     scenario === "disabled"
       ? { pullTools: [] }

@@ -22,7 +22,7 @@ async function driver(options?: Record<string, unknown>) {
     string,
     (event: any, ctx: OmpContext) => Promise<any>
   >();
-  await createOhMyPiMemory({ options })({
+  await createOhMyPiMemory({ options, capture: () => undefined })({
     on: (name, handler) => {
       handlers.set(name, handler);
     },

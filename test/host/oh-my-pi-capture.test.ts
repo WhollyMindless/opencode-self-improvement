@@ -12,6 +12,7 @@ import type {
   OmpEvents,
   OmpTool,
 } from "../../src/adapters/oh-my-pi/context.ts";
+import { readEvidenceLog } from "../helpers/logfmt.ts";
 import { loadAll } from "../../src/store/files/load.ts";
 import { normalizeDirPath } from "../../src/identity/repokey.ts";
 import { withTempStore } from "../helpers/temp-store.ts";
@@ -220,8 +221,9 @@ test("queued captures retain their transcript and model snapshots across interle
     }),
   ).toBe("second answer");
   stop.abort();
-  await second;
+  // The consumer acknowledges the active item after its pass has finished.
   expect((await iterator.next()).done).toBe(true);
+  await second;
   await capture.publish("late", {
     messages: [],
     model,
@@ -409,4 +411,30 @@ test("missing model bindings and thin transcripts skip generation without strand
   } finally {
     await d.close();
   }
+});
+
+test("queue overflow is reported with adapter attribution and accepted items remain joinable", async () => {
+  const capture = createOhMyPiCapture();
+  const stop = new AbortController();
+  const iterator = capture.host.turnEndEvents!(stop.signal)[
+    Symbol.asyncIterator
+  ]();
+  const next = iterator.next();
+  const first = capture.publish("active", binding());
+  await next;
+  const queued = Array.from({ length: 64 }, (_, i) =>
+    capture.publish(`queued-${i}`, binding()),
+  );
+  await capture.publish("overflow", binding());
+  expect(
+    readEvidenceLog().some(
+      (l) =>
+        l.ev === "auto_capture_skipped" &&
+        l.reason === "queue_full" &&
+        l.harness === "oh-my-pi",
+    ),
+  ).toBe(true);
+  stop.abort();
+  await iterator.next();
+  await Promise.all([first, ...queued]);
 });

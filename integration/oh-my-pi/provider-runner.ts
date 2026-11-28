@@ -6,6 +6,7 @@ import {
 } from "@oh-my-pi/pi-ai";
 import type { ExtensionFactory } from "@oh-my-pi/pi-coding-agent";
 import { openSession } from "./session.ts";
+import { awaitCapture } from "../support/await-capture.ts";
 import { loadAll } from "../../src/store/files/load.ts";
 
 const [cwd, agentDir, baseUrl, stepsFile, extensionPath, scenario] =
@@ -122,6 +123,7 @@ try {
   );
   console.log("PROVIDER-STAGE waiting for capture");
   await called.promise;
+  await awaitCapture(process.env.OPENCODE_MEMORY_DIR!);
   console.log("PROVIDER-STAGE disposing");
   await session.dispose();
   assert.equal(calls, 1);

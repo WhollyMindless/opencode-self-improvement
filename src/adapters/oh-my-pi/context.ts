@@ -2,6 +2,7 @@
 import type { Model, SimpleStreamOptions } from "@oh-my-pi/pi-ai";
 
 export interface OmpContext {
+  mode?: string;
   cwd: string;
   model?: Model;
   modelRegistry?: {

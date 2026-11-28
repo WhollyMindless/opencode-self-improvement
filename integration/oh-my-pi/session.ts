@@ -17,6 +17,7 @@ export async function openSession(
     extensions?: ExtensionFactory[];
     persistent?: boolean;
     sessionFile?: string;
+    mode?: "rpc" | "print";
   } = {},
 ) {
   const opened = await createAgentSession({
@@ -66,8 +67,12 @@ export async function openSession(
       "You are an AI agent. Use the requested tools. This is an isolated memory integration test.",
   });
   try {
+    if (opened.extensionsResult.errors.length)
+      throw new Error(JSON.stringify(opened.extensionsResult.errors));
     // SDK embeddings must initialize the same context actions as print/RPC.
     await initializeExtensions(opened.session, {
+      // These SDK fixtures retain the session across prompts, like RPC.
+      mode: options.mode ?? "rpc",
       reportSendError: (_action, error) =>
         console.error("extension runtime error", error),
       reportRuntimeError: (error) =>

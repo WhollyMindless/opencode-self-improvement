@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
 import { join } from "node:path";
 import type { ExtensionFactory } from "@oh-my-pi/pi-coding-agent";
-import memory from "../../src/adapters/oh-my-pi/extension.ts";
+import { createOhMyPiMemory } from "../../src/adapters/oh-my-pi/extension.ts";
+import { nativeLifetime } from "./native-lifetime.ts";
+const memory = createOhMyPiMemory({ captureLifetime: nativeLifetime });
 import type { OmpAPI, OmpEvents } from "../../src/adapters/oh-my-pi/context.ts";
 import { loadAll } from "../../src/store/files/load.ts";
 import { withStoreLock } from "../../src/store/lock.ts";
