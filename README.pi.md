@@ -180,13 +180,17 @@ Turn-end capture starts at Pi's `agent_settled` boundary, after retries and queu
 continuations finish. It reads the active branch's original message entries,
 preserving cursor slots across user turns and excluding synthetic summaries.
 Aborted runs do not start capture. Generation runs in the background using the
-selected model's SDK-default output budget and the runtime's cancellation signal,
-without an adapter-specific token cap or deadline. The shared five-minute cooldown
+selected model's SDK-default output budget and the capture request's abort signal.
+The shared `captureRequestTimeoutMs` setting (default 60,000 ms) bounds model
+lookup and generation, independently of shutdown. There is no adapter-specific
+token cap. The shared five-minute cooldown
 applies independently to turn-end and compaction capture; an event does not
 guarantee another model call.
-Cooperative shutdown grants up to 500 ms for capture, then cancels outstanding
-work and uses the shared bounded write drain. Forced termination and slow capture
-can still lose pending work; durable abandonment accounting remains separate.
+Cooperative shutdown awaits accepted capture passes, local writes and their
+terminal evidence without a cleanup timer. Pi 1.7.0's print CLI also awaits this
+handler, so a slow provider can save before exit; a hung request is aborted by
+its own deadline and reports `request_timeout`. Forced process termination can
+still interrupt work.
 Use the public `AgentSessionRuntime.dispose()` lifecycle when embedding Pi: bare
 `AgentSession.dispose()` does not emit extension shutdown.
 

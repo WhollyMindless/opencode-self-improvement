@@ -84,7 +84,7 @@ export async function installPiMemory(pi: PiAPI, config: PiMemoryConfig) {
     closed = true;
     compactions.clear();
     await starting;
-    if (!config.capture) await capture.settle(500);
+    await capture.settle();
     await runtime?.dispose();
   });
   // Pi can load factories without ever creating a session (e.g. listing packages).
@@ -256,7 +256,7 @@ export async function installPiMemory(pi: PiAPI, config: PiMemoryConfig) {
     if (!binding) return;
     const captured = capture.publish(sid, binding);
     // Pi joins settlement before resolving prompt(). Background capture must not
-    // hold the interactive turn open; shutdown grants it a bounded grace period.
+    // hold the interactive turn open; cooperative shutdown joins accepted work.
     if (config.capture) await captured;
   });
   pi.on("session_tree", async (_event, ctx) => {

@@ -5,8 +5,56 @@ import { memoryOptions } from "../../src/adapters/pi/config.ts";
 import { withTempStore } from "../helpers/temp-store.ts";
 import { piRuntimeDriver } from "../adapters/pi-runtime-driver.ts";
 import { readEvidenceLog } from "../helpers/logfmt.ts";
+import { createPiCapture } from "../../src/adapters/pi/capture.ts";
 
 const store = withTempStore({ prefix: "osi-pi-boundary-" });
+test("Pi capture close does not acknowledge an active pass; queued drops are attributed", async () => {
+  const capture = createPiCapture();
+  const stop = new AbortController();
+  const iterator = capture.host.turnEndEvents!(stop.signal)[
+    Symbol.asyncIterator
+  ]();
+  const next = iterator.next();
+  const binding = {
+    messages: [{ role: "user", content: "Original project fact" }],
+    model: { providerID: "fixture", id: "scripted" },
+    generateText: async () => "[]",
+  };
+  const active = capture.publish("active", binding);
+  await next;
+  const queued = Array.from({ length: 64 }, (_, i) =>
+    capture.publish(`queued-${i}`, binding),
+  );
+  await capture.publish("overflow", binding);
+  let finished = false;
+  const settling = capture.settle().then(() => {
+    finished = true;
+  });
+  capture.close();
+  await Promise.all(queued);
+  expect(finished).toBe(false);
+  expect(
+    readEvidenceLog().some(
+      (row) =>
+        row.ev === "auto_capture_skipped" &&
+        row.harness === "pi" &&
+        row.reason === "queue_full",
+    ),
+  ).toBe(true);
+  expect(
+    readEvidenceLog().filter(
+      (row) =>
+        row.ev === "auto_capture_skipped" &&
+        row.harness === "pi" &&
+        row.reason === "host_shutdown",
+    ),
+  ).toHaveLength(64);
+  // Only the consumer, after finishing the pass, may acknowledge this item.
+  await iterator.next();
+  await Promise.all([active, settling]);
+  expect(finished).toBe(true);
+});
+
 describe("Pi native normalization", () => {
   test("shell receipts require finite structured exits and exclude failed reads", () => {
     for (const toolName of ["bash", "powershell"])

@@ -1,5 +1,11 @@
 import { afterAll, afterEach, beforeAll, expect, test } from "bun:test";
-import { mkdirSync, realpathSync, rmSync } from "node:fs";
+import {
+  mkdirSync,
+  realpathSync,
+  rmSync,
+  readFileSync,
+  readdirSync,
+} from "node:fs";
 import { delimiter, dirname, join } from "node:path";
 import {
   MEMORY_TOOLS,
@@ -12,17 +18,58 @@ import {
   type Guest,
 } from "../../e2e/support/harness.ts";
 import { PULL_HEADER } from "../../src/inject/pull.ts";
+import { parseLine } from "../../src/core/logfmt/format.ts";
 
 let fake: Fake;
+let proxy: ReturnType<typeof Bun.serve>;
+let captureDelay: number | "hang" = 0;
+let captureAborted = false;
+let slowCaptures = 0;
 const guests: Guest[] = [];
 beforeAll(async () => {
   fake = await startFake();
+  proxy = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    async fetch(req) {
+      const body = await req.text();
+      if (body.includes("You mine one coding-agent session transcript")) {
+        if (captureDelay === "hang") {
+          await new Promise<void>((resolve) => {
+            const cancelled = () => {
+              captureAborted = true;
+              resolve();
+            };
+            if (req.signal.aborted) cancelled();
+            else
+              req.signal.addEventListener("abort", cancelled, { once: true });
+          });
+          return new Response(null, { status: 499 });
+        }
+        if (captureDelay > 0) slowCaptures++;
+        await Bun.sleep(captureDelay);
+      }
+      const route = new URL(req.url);
+      return fetch(
+        `http://127.0.0.1:${fake.port}${route.pathname}${route.search}`,
+        {
+          method: req.method,
+          headers: { "content-type": "application/json" },
+          body:
+            req.method === "GET" || req.method === "HEAD" ? undefined : body,
+        },
+      );
+    },
+  });
 });
 afterEach(() => {
   for (const g of guests.splice(0))
     rmSync(g.root, { recursive: true, force: true });
 });
-afterAll(() => fake.stop());
+afterAll(() => {
+  proxy.stop(true);
+  fake.stop();
+});
 
 const CLI = join(
   import.meta.dir,
@@ -114,7 +161,7 @@ test("a packed plugin installs into a fresh pi home and shares memory after proc
       providers: {
         fixture: {
           api: "openai-completions",
-          baseUrl: `http://127.0.0.1:${fake.port}/v1`,
+          baseUrl: `http://127.0.0.1:${proxy.port}/v1`,
           apiKey: "fake-key",
           models: [
             {
@@ -249,7 +296,7 @@ export default createPiMemory({ options: {
       join(import.meta.dir, "workflows-runner.ts"),
       g.projDir,
       agentDir,
-      `http://127.0.0.1:${fake.port}/v1`,
+      `http://127.0.0.1:${proxy.port}/v1`,
       join(installed, packed.exports["./pi"]),
     ],
     g.projDir,
@@ -265,6 +312,8 @@ export default createPiMemory({ options: {
   expect(foreign.stdout).not.toInclude(FACT);
   expect(JSON.stringify(foreign.initial.messages[0])).not.toInclude(FACT);
   await Bun.write(join(other, "observations.txt"), FACT);
+  // The real print CLI must join a provider slower than all former drain bounds.
+  captureDelay = 3400;
   const captured = await cliTurn(
     [call("read", { path: join(other, "observations.txt") })],
     other,
@@ -275,11 +324,41 @@ export default createPiMemory({ options: {
   );
   expect(captured.captures, captured.stderr).toHaveLength(1);
   expect(captured.captures[0].tools ?? []).toHaveLength(0);
+  expect(slowCaptures).toBe(1);
+  captureDelay = 0;
   const capturedRecall = await cliTurn(
     [call("memory_recall", { query: "azurite deployment cobalt queue" })],
     other,
   );
   expect(capturedRecall.stdout).toInclude(FACT);
+  // A never-answering request must end by its own deadline, with a transport
+  // abort and a persisted reason, rather than an empty store and silent exit.
+  captureDelay = "hang";
+  await Bun.write(settings, JSON.stringify({ captureRequestTimeoutMs: 1000 }));
+  const hungProject = join(g.root, "hung-project");
+  mkdirSync(hungProject);
+  await Bun.write(join(hungProject, "observations.txt"), FACT);
+  await cliTurn(
+    [call("read", { path: join(hungProject, "observations.txt") })],
+    hungProject,
+    [],
+    "[]",
+  );
+  expect(captureAborted).toBe(true);
+  const evidenceDir = join(g.env.OPENCODE_MEMORY_DIR, "evidence");
+  const evidence = readdirSync(evidenceDir).flatMap((file) =>
+    readFileSync(join(evidenceDir, file), "utf8").split("\n").map(parseLine),
+  );
+  expect(
+    evidence.some(
+      (row) =>
+        row?.ev === "auto_capture_finish" &&
+        row.harness === "pi" &&
+        row.reason === "request_timeout",
+    ),
+  ).toBe(true);
+  captureDelay = 0;
+  rmSync(settings);
   await run([process.execPath, CLI, "remove", installed], g.projDir, env);
   const removed = await run([process.execPath, CLI, "list"], g.projDir, env);
   expect(removed.stdout).not.toInclude("opencode-self-improvement");

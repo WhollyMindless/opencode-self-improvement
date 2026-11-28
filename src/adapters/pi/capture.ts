@@ -1,4 +1,6 @@
 import { AsyncLocalStorage } from "node:async_hooks";
+import { withHarness } from "../../telemetry/harness.ts";
+import { recordSyncBestEffort } from "../../telemetry/record.ts";
 import type {
   CaptureTranscript,
   MemoryCaptureHost,
@@ -31,10 +33,24 @@ export function createPiCapture() {
   let closed = false;
   let subscribed = false;
   const current = () => scoped.getStore() ?? active;
+  const dropped = (
+    sessionID: string,
+    reason: "host_shutdown" | "capture_unavailable" | "queue_full",
+  ) =>
+    withHarness(harness, () =>
+      recordSyncBestEffort(
+        "auto_capture_skipped",
+        { reason },
+        false,
+        sessionID,
+      ),
+    );
   const close = () => {
     closed = true;
-    active?.done.resolve();
-    for (const item of queue.splice(0)) item.done.resolve();
+    for (const item of queue.splice(0)) {
+      dropped(item.sessionID, "host_shutdown");
+      item.done.resolve();
+    }
     wake.resolve();
   };
   const host: MemoryCaptureHost = {
@@ -118,30 +134,22 @@ export function createPiCapture() {
         () => run(transcript),
       );
     },
-    async settle(timeoutMs: number): Promise<void> {
-      const pending = [
+    async settle(): Promise<void> {
+      await Promise.allSettled([
         ...[...(active ? [active] : []), ...queue].map(
           (item) => item.done.promise,
         ),
         ...compactions,
-      ];
-      if (!pending.length) return;
-      let timer: ReturnType<typeof setTimeout> | undefined;
-      try {
-        await Promise.race([
-          Promise.allSettled(pending),
-          new Promise<void>((resolve) => {
-            timer = setTimeout(resolve, timeoutMs);
-          }),
-        ]);
-      } finally {
-        clearTimeout(timer);
-      }
+      ]);
     },
     publish(sessionID: string, binding: PiCaptureBinding): Promise<void> {
       // Invalid capture configuration may never subscribe. Host callbacks must
       // still finish, including events arriving during partial initialization.
-      if (closed || !subscribed) return Promise.resolve();
+      if (closed) return Promise.resolve();
+      if (!subscribed) {
+        dropped(sessionID, "capture_unavailable");
+        return Promise.resolve();
+      }
       // Coalesce repeated notifications while retaining the first snapshot.
       const existing =
         active?.sessionID === sessionID
@@ -149,7 +157,10 @@ export function createPiCapture() {
           : queue.find((item) => item.sessionID === sessionID);
       if (existing) return existing.done.promise;
       // Backpressure is bounded even for a host dispatching callbacks concurrently.
-      if (queue.length >= 64) return Promise.resolve();
+      if (queue.length >= 64) {
+        dropped(sessionID, "queue_full");
+        return Promise.resolve();
+      }
       const item: Snapshot = {
         sessionID,
         transcript: decodeTranscript(binding.messages),
