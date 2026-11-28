@@ -15,6 +15,13 @@ or harness-specific extension in this foundation.
 
 ## Required semantics
 
+The dependency boundary is enforced by `test/host/import-boundary.test.ts` in the
+normal unit/CI suite. Shared `src/` modules cannot import or re-export adapters,
+including through type-only imports, literal dynamic imports, `require`, or the
+package entry forwarders. `src/adapters/` owns host-specific dependencies;
+`src/index.ts` is the explicit production entry-point exception. New shared
+directories are covered automatically.
+
 - **Tools:** register the fourteen shared definitions once, retain their JSON
   schemas, pass raw arguments to the shared validator, and return its text.
   Host-native command installation and payload translation stay at the boundary.
