@@ -1,6 +1,7 @@
 import { afterAll, afterEach, beforeAll, expect, test } from "bun:test";
-import { mkdirSync, rmSync } from "node:fs";
+import { mkdirSync, readFileSync, readdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
+import { parseLine } from "../../src/core/logfmt/format.ts";
 import {
   MEMORY_TOOLS,
   REPO,
@@ -374,6 +375,62 @@ test("real oh-my-pi captures through a strict provider and OpenCode recalls the 
   ]);
   expect(JSON.stringify(foreign.messages)).not.toInclude(fact);
 }, 240_000);
+
+for (const scenario of [
+  { name: "30-second response", delayMs: 30_000 },
+  { name: "3,000 reasoning tokens", reasoningTokens: 3_000 },
+])
+  test(`real oh-my-pi capture uses session defaults: ${scenario.name}`, async () => {
+    const g = guest();
+    const fact = "The nightly archive job keeps fourteen days of tarballs.";
+    await Bun.write(join(g.projDir, "archive.txt"), fact);
+    const started = performance.now();
+    const completed = await omp(
+      g,
+      [call("read", { path: join(g.projDir, "archive.txt") })],
+      "We finished the archive change. Remember that the nightly archive job keeps fourteen days of tarballs. The batch importer respects the staging rate limit per key, which matters while wiring the importer tooling.",
+      {
+        ...scenario,
+        content: JSON.stringify([
+          { type: "context", scope: "batch", content: fact, status: "settled" },
+        ]),
+      },
+    );
+    if (scenario.delayMs !== undefined)
+      expect(performance.now() - started).toBeGreaterThanOrEqual(
+        scenario.delayMs,
+      );
+    const requests = await fake.requests();
+    const captures = requests.filter((r) =>
+      JSON.stringify(r.messages?.[0]).includes(
+        "You mine one coding-agent session transcript",
+      ),
+    );
+    expect(captures, completed.stderr).toHaveLength(1);
+    const ordinary = requests.find((r) => r.tools?.length > 0);
+    expect(ordinary).toBeDefined();
+    expect(captures[0].model).toBe(ordinary.model);
+    for (const key of ["max_tokens", "max_completion_tokens"])
+      expect(captures[0][key], key).toEqual(ordinary[key]);
+    const served = (await fake.served()).find((r: any) =>
+      r.served.includes("#capture"),
+    );
+    expect(served?.chunk.choices?.[0]?.finish_reason).toBe("stop");
+    if ("reasoningTokens" in scenario)
+      expect(
+        served?.chunk.usage?.completion_tokens_details?.reasoning_tokens,
+      ).toBe(3_000);
+    const dir = join(g.memoryDir, "evidence");
+    const evidence = readdirSync(dir)
+      .flatMap((file) =>
+        readFileSync(join(dir, file), "utf8").trim().split("\n"),
+      )
+      .map(parseLine);
+    expect(
+      evidence.some((row) => row?.ev === "auto_capture_promoted"),
+      completed.stderr,
+    ).toBe(true);
+  }, 100_000);
 
 test("a tool-call capture response from the real SDK cannot create memory", async () => {
   const { writer, peer } = sharedGuests();

@@ -162,7 +162,10 @@ export function createOhMyPiMemory<C extends OmpContext = OmpContext>(
                   ? capture.publish(sessionID, binding)
                   : undefined;
                 await reportUsage(sessionID, ctx);
-                await captured;
+                // Native handlers have a 30-second budget. Keep model work in
+                // the capture queue; shutdown already grants a bounded drain.
+                // Controlled test bindings can join capture deterministically.
+                if (config.capture) await captured;
               });
               for (const name of [
                 "session_switch",

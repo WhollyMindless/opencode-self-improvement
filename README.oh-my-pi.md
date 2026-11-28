@@ -124,7 +124,10 @@ tool check are separate steps. This README is guidance, not an auto-install hook
 
 ## Limits and removal
 
-Normal capture calls have a 20-second abort deadline. On cooperative shutdown the
+Capture uses the host SDK's default output budget for the selected model and the
+shared runtime's cancellation signal, without an adapter-specific token cap or
+generation deadline. Turn-end capture runs in the background so it does not hold
+the native extension callback open. On cooperative shutdown the
 adapter allows up to 500 ms for pending capture to settle, then cancels unanswered
 generation and uses the shared bounded write drain. Slow captures can therefore
 be lost on immediate exit; forced process termination cannot guarantee persistence.
