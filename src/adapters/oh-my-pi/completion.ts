@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { completionFailure, providerRequest } from "../completion-error.ts";
+import { completionFailure, providerRequest } from "./completion-error.ts";
 import type { OmpContext } from "./context.ts";
 import type { OmpCaptureBinding } from "./capture.ts";
 
