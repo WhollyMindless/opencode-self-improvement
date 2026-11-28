@@ -18,6 +18,7 @@ export async function awaitCapture(memoryDir: string): Promise<void> {
     if (
       events.some(
         (event) =>
+          event?.ev === "auto_capture_finish" ||
           event?.ev === "capture_lag" ||
           (event?.ev === "auto_capture_refused" &&
             event.reason === "capture_threw"),

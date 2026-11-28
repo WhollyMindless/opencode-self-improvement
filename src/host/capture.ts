@@ -1,4 +1,5 @@
 import type { SessionModelRef } from "../capture/session-model.ts";
+import type { CaptureLifetime } from "./capture-lifetime.ts";
 
 /** Public conversation text only; a blank slot preserves the transcript cursor. */
 export interface CaptureMessage {
@@ -20,6 +21,11 @@ export interface CaptureTurnEnd {
 }
 
 export interface MemoryCaptureHost {
+  readonly lifetime?: CaptureLifetime;
+  /** Finite only when this invocation must finish inside a verified host grant. */
+  requestGrantMs?: (sessionID: string) => number | null;
+  /** Explicit host cancellation; cooperative disposal alone does not cancel. */
+  readonly cancellation?: AbortSignal;
   /** Diagnostic names of the host events, not shared dispatch vocabulary. */
   readonly subscribedEvents: readonly string[];
   /** Optional diagnostic labels only; capabilities come from the methods below. */

@@ -3,7 +3,13 @@ import { mkdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { makeGuest, REPO, startFake } from "../../e2e/support/harness.ts";
 
-for (const scenario of ["answered", "unanswered"]) {
+for (const scenario of [
+  "answered",
+  "unanswered",
+  "request-timeout",
+  "short-grant",
+  "false-grant",
+]) {
   test(`default capture respects real SDK shutdown: ${scenario}`, async () => {
     const fake = await startFake();
     const guest = makeGuest(fake, REPO);

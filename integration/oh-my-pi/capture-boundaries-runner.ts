@@ -1,3 +1,5 @@
+import * as dispatcher from "@oh-my-pi/pi-coding-agent/extensibility/extensions/runner";
+import { verifyOhMyPiLifetime } from "../../src/adapters/oh-my-pi/lifetime.ts";
 import assert from "node:assert/strict";
 import { join } from "node:path";
 import type { ExtensionFactory } from "@oh-my-pi/pi-coding-agent";
@@ -52,6 +54,10 @@ const proxy = Bun.serve({
 const extension: ExtensionFactory = async (pi) => {
   const host: OmpAPI = pi;
   await createOhMyPiMemory({
+    captureLifetime: {
+      shutdownGrantMs: dispatcher.SESSION_SHUTDOWN_HANDLER_TIMEOUT_MS,
+      verify: () => verifyOhMyPiLifetime(dispatcher),
+    },
     options: { captureOnCompact: scenario !== "compact-disabled" },
   })({
     registerTool: (tool) => pi.registerTool(tool),
@@ -116,14 +122,24 @@ try {
     else await session.compact();
     if (scenario.startsWith("compact-shutdown")) {
       await compactCapture.promise;
-      const started = performance.now();
+      if (scenario === "compact-shutdown-answered") {
+        const deadline = Date.now() + 5000;
+        while (!(await loadAll()).length && Date.now() < deadline)
+          await Bun.sleep(10);
+      }
       await session.dispose();
-      assert.ok(
-        performance.now() - started < 1900,
-        "shutdown exceeded its budget",
-      );
       release.resolve();
-      await Bun.sleep(150);
+      assert.ok(
+        readEvidenceLog().some(
+          (row) =>
+            row.ev === "auto_capture_finish" &&
+            row.trigger === "compaction" &&
+            row.reason ===
+              (scenario === "compact-shutdown-answered"
+                ? "completed"
+                : "host_shutdown"),
+        ),
+      );
       assert.deepEqual(
         (await loadAll()).map((row) => row.content),
         scenario === "compact-shutdown-answered" ? [fact] : [],

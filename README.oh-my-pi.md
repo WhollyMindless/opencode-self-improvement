@@ -10,7 +10,9 @@ by this adapter. The implementation is under consideration in
 [PR #561](https://github.com/abogartz/opencode-self-improvement/pull/561);
 it is not yet in the published npm release.
 
-**Auto-capture is enabled by default.** It can make an additional call to your
+**Auto-capture is enabled by default in interactive/RPC sessions.** Print/JSON
+runs must fit the host shutdown grant; the default request deadline does not fit
+oh-my-pi 19.2.1, so those runs record a refusal before generation (see Limits). It can make an additional call to your
 selected model using conversation text after a best-effort credential scrub.
 Thinking blocks and raw tool results are excluded. Normal provider charges apply.
 Use `autoCapture: false` below to turn those calls off.
@@ -124,13 +126,24 @@ tool check are separate steps. This README is guidance, not an auto-install hook
 
 ## Limits and removal
 
-Capture uses the host SDK's default output budget for the selected model and the
-shared runtime's cancellation signal, without an adapter-specific token cap or
-generation deadline. Turn-end capture runs in the background so it does not hold
-the native extension callback open. On cooperative shutdown the
-adapter allows up to 500 ms for pending capture to settle, then cancels unanswered
-generation and uses the shared bounded write drain. Slow captures can therefore
-be lost on immediate exit; forced process termination cannot guarantee persistence.
+Capture uses the host SDK's default output budget. The shared request deadline
+is 60 seconds, configurable with `"captureRequestTimeoutMs": 60000`; it starts
+with the capture request, independently of shutdown. A timeout aborts the request
+and records `request_timeout`.
+
+In interactive/RPC sessions, capture runs in the background. oh-my-pi 19.2.1 grants
+shutdown handlers two seconds. Startup verifies that grant against the installed
+dispatcher (about two seconds once per process). On exit, unfinished requests are
+aborted and recorded as `host_shutdown`; completed answers finish their writes.
+There is no additional 500 ms or 1 second cleanup race.
+
+Print/JSON runs cannot assume the session will remain open. The core refuses a
+capture whose request deadline does not fit the verified host grant, recording
+`insufficient_host_grant` without making a provider call. With the default deadline,
+this means no automatic capture in oh-my-pi print/JSON mode. A deliberately shorter
+request deadline can opt into that limited allowance. Forced termination cannot
+guarantee persistence or a final receipt. `/memory-report` shows terminal reasons.
+
 Compaction capture uses a snapshot taken before summarization and starts only
 after successful compaction. Cancelled attempts do not start capture. The native
 commands run without a model turn; OpenCode's interactive memory panel is specific

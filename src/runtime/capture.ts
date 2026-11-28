@@ -6,6 +6,11 @@ import type {
   MemoryCaptureHost,
 } from "../host/capture.ts";
 import { existsSync } from "node:fs";
+import {
+  CaptureRequestError,
+  captureRequestTimeout,
+  createCaptureRequest,
+} from "../capture/request.ts";
 import { cmpTs } from "../core/cmp-ts.ts";
 import { evidenceDir } from "../core/config/paths.ts";
 import { session, setCurrent } from "../core/state.ts";
@@ -198,117 +203,109 @@ export function configureAutoCapture(
       );
     } else {
       const controller = new AbortController();
-      // passes in flight, tracked so teardown can stop them.
-      // Aborting the subscription is not enough on its own: some hosts cannot
-      // cancel generation, so a pass parked mid-model-call when the
-      // host disposes this instance wakes up afterwards and used to run the
-      // whole write gate against a store its caller had already torn down —
-      // gate receipts, promoted rows, supersession. The contract is bounded
-      // and explicit:
-      //   1. cleanup aborts the subscription, so no NEW pass starts;
-      //   2. every pass checks its own abandonment flag after the model call and
-      //      between candidates, and stops BEFORE the next gate run — a gate
-      //      already mutating is never cut in half, because a half-applied gate is
-      //      worse than a late one;
-      //   3. cleanup then drains the tracked passes up to DRAIN_LIMIT_MS, so
-      //      a caller that removes the store right after cleanup sees nothing
-      //      straggling. A pass still working when the bound expires is abandoned
-      //      there and then, so it stops at its next candidate boundary; a
-      //      generate that outlives the bound is covered by (2), not by the
-      //      drain: teardown never waits on the model.
-      //
-      // Teardown distinguishes two phases (docs/adr/0005). A pass PARKED in
-      // `generate.text` when the host disposes must never write — the caller
-      // may remove the store the moment cleanup resolves. A pass that already
-      // HOLDS its model answer is different work: the answer exists, the gate
-      // is milliseconds of local work, and on `opencode run` nothing is being
-      // removed at all — the process simply exits. Aborting past-model passes
-      // is why most real CLI passes recorded `capture_cost` and no row (9 of
-      // 12 in one sample, 6 of 12 in a controlled A/B). Past-model passes are
-      // bounded by the drain instead, which is what the drain is for.
-      const DRAIN_LIMIT_MS = 1000;
-      type PassPhase = {
-        /** Set the instant `generate.text` resolves. */
-        pastModel: boolean;
-        /** Set by cleanup, and only for a pass that has not answered yet. */
-        abandoned: boolean;
-      };
+      const requestTimeoutMs = captureRequestTimeout(options);
       const inFlight = new Set<Promise<unknown>>();
-      const passPhases = new Set<PassPhase>();
-      // Observability counters, read at disposal. `turnEndSeen` counts the
-      // turn-end events this instance's subscription actually received; `passesStarted`
-      // counts the capture passes that began. Together they make the silent state
-      // interpretable: a process that exits with `turnEndSeen === 0 && passesStarted
-      // === 0` never got the event, which is a different fact from "a pass ran and
-      // found nothing" (a `capture_cost` line) and from "disabled" (the `plugin_load`
-      // heartbeat). Both are process-wide for this setup instance, not per-session:
-      // the question they answer is "did capture get a chance at all on this host."
       let turnEndSeen = 0;
       let passesStarted = 0;
-      function newPhase(): PassPhase {
-        return { pastModel: false, abandoned: false };
-      }
-      function track<T>(pass: Promise<T>, phase?: PassPhase): Promise<T> {
-        const wrapped = pass.finally(() => {
-          inFlight.delete(wrapped);
-          if (phase) passPhases.delete(phase);
-        });
-        if (phase) passPhases.add(phase);
+      function track<T>(pass: Promise<T>): Promise<T> {
+        const wrapped = pass.finally(() => inFlight.delete(wrapped));
         inFlight.add(wrapped);
         return wrapped;
       }
-      /**
-       * Teardown, in two phases (docs/adr/0005).
-       *
-       * 1. Abandon every pass that has not answered yet, then drain what is
-       *    left, bounded. A parked `generate.text` can outlive any bound, so
-       *    abandoning it is what makes the bound mean something: the caller
-       *    may remove the store the moment cleanup resolves.
-       * 2. A pass that already holds its answer is never abandoned. It is
-       *    drained instead, because its remaining work is the gate — local,
-       *    milliseconds — and killing it is what lost most real CLI captures
-       *    (9 of 12 in one sample, 6 of 12 in a controlled A/B).
-       *
-       * The residual risk is a stated constant, not an accident. If the bound
-       * expires while a past-model pass is still working, cleanup returns and at
-       * most the gate run already in progress can land afterwards — the drain
-       * abandons the pass so its remaining candidates stop at the next boundary.
-       * Without the phase split the residual was unbounded in a different way:
-       * a generate that outlived the bound woke up and ran the whole gate.
-       * Neither version ever cuts a gate in half.
-       *
-       * Nothing here writes. The tested contract is that a disposed instance
-       * leaves no trace at all after cleanup, and an abandonment receipt would
-       * break it in all four of that contract's cases — `appendLog` calls
-       * `ensureDir`, so the receipt resurrects a directory the caller deleted.
-       * An abandoned pass is instead identified by the gap it leaves: a
-       * `capture_cost` line with no later `capture_lag` is an unresolved outcome.
-       * It does not prove loss: a store write can precede its completion receipt.
-       */
+      // Stop admission separately from request cancellation. Disposal joins each
+      // pass, including its terminal evidence and any gate already in progress.
       async function drainInFlight(): Promise<void> {
-        for (const phase of passPhases) {
-          if (!phase.pastModel) phase.abandoned = true;
+        await Promise.allSettled([...inFlight]);
+      }
+      type CapturePass = {
+        request: ReturnType<typeof createCaptureRequest>;
+        started: boolean;
+      };
+      async function runPass(
+        sid: string,
+        trigger: "idle" | "compaction",
+        gate: GateContext,
+        messages?: CaptureTranscript,
+      ): Promise<void> {
+        const grant = host.requestGrantMs?.(sid);
+        if (
+          grant !== undefined &&
+          grant !== null &&
+          (!Number.isSafeInteger(grant) ||
+            grant <= requestTimeoutMs ||
+            host.lifetime?.shutdownGrantMs == null ||
+            grant > host.lifetime.shutdownGrantMs)
+        ) {
+          await recordBestEffort(
+            "auto_capture_refused",
+            {
+              session: sid,
+              trigger,
+              reason: "insufficient_host_grant",
+              request_timeout_ms: requestTimeoutMs,
+              host_grant_ms: grant,
+            },
+            true,
+            sid,
+            gate.evidenceContext,
+          );
+          return;
         }
-        if (!inFlight.size) return;
-        let timedOut = false;
-        let timer: ReturnType<typeof setTimeout> | undefined;
-        const bound = new Promise<void>((resolve) => {
-          timer = setTimeout(() => {
-            timedOut = true;
-            resolve();
-          }, DRAIN_LIMIT_MS);
-        });
-        await Promise.race([Promise.allSettled([...inFlight]), bound]).finally(
-          () => clearTimeout(timer),
-        );
-        // The bound expired, so cleanup is returning while a pass still works.
-        // Abandon it now: it is past the model, so it may not be stopped inside a
-        // gate run, but it stops at the next candidate boundary instead of
-        // running an unbounded list against a process that is on its way out.
-        // That makes the residual risk a stated constant — at most the one gate
-        // run already in progress can land after cleanup returns — rather than a
-        // function of how many candidates the model returned.
-        if (timedOut) for (const phase of passPhases) phase.abandoned = true;
+        const pass: CapturePass = {
+          request: createCaptureRequest(requestTimeoutMs, host.cancellation),
+          started: false,
+        };
+        let reason = "completed";
+        try {
+          await captureSession(
+            sid,
+            flattenTranscript(messages),
+            trigger,
+            messages,
+            gate,
+            pass,
+          );
+        } catch (error) {
+          reason =
+            error instanceof CaptureRequestError
+              ? error.reason
+              : "capture_threw";
+          // Include preparation failures, even when generation never started.
+          await recordBestEffort(
+            "auto_capture_refused",
+            {
+              session: sid,
+              trigger,
+              reason,
+              ...(error instanceof CaptureRequestError
+                ? {}
+                : { error: safeErrorMessage(error) }),
+            },
+            true,
+            sid,
+            gate.evidenceContext,
+          );
+          if (!(error instanceof CaptureRequestError)) {
+            if (trigger === "compaction") throw error;
+            console.warn(
+              `[opencode-self-improvement] auto-capture (idle) hook failed (ignored): ${safeErrorMessage(error)}`,
+            );
+          }
+        } finally {
+          pass.request.finish();
+          if (pass.started)
+            await recordBestEffort(
+              "auto_capture_finish",
+              {
+                session: sid,
+                trigger,
+                reason,
+              },
+              true,
+              sid,
+              gate.evidenceContext,
+            );
+        }
       }
       const turnEndEvents = host.turnEndEvents;
       const generateText = host.generateText;
@@ -354,21 +351,12 @@ export function configureAutoCapture(
         sid: string,
         seeded: string,
         trigger: "idle" | "compaction",
-        seededMsgs?: CaptureTranscript,
-        // Frozen by the trigger before its first await, so a session move
-        // cannot re-stamp this operation's receipts. Optional for direct
-        // callers, which bind here instead.
-        gate?: GateContext,
-        // Teardown phase, owned by the caller that `track()`s this pass. Both
-        // production triggers pass one. The default is for direct callers —
-        // tests, and any future seam that runs a pass outside the subscription —
-        // and reads "not drainable, so not abandonable": an untracked pass is
-        // not in `inFlight`, so cleanup could neither wait for it nor stop it
-        // safely, and killing work the drain cannot bound is the failure mode
-        // this parameter exists to avoid.
-        phase: PassPhase = { pastModel: true, abandoned: false },
+        seededMsgs: CaptureTranscript | undefined,
+        // Frozen before the first await so a session move cannot re-stamp receipts.
+        gate: GateContext,
+        pass: CapturePass,
       ): Promise<void> {
-        const captureGate = gate ?? bindCapture(sid);
+        const captureGate = gate;
         const binding = sessionBindingToken(sid);
         const bindingChanged = () => {
           if (sessionBindingToken(sid) === binding) return false;
@@ -390,8 +378,9 @@ export function configureAutoCapture(
         // the real answer to the cost-surprise concern that justified the
         // required captureModel). Resolution itself is token-free.
         const model =
-          modelRef ?? sessionModel(sid) ?? (await host.defaultModel?.(sid));
-        if (controller.signal.aborted) return;
+          modelRef ??
+          sessionModel(sid) ??
+          (await pass.request.run(() => host.defaultModel?.(sid)));
         // Ownership is frozen, but the transcript has not been read yet.
         if (bindingChanged()) return;
         const modelTag = model ? `${model.providerID}/${model.id}` : undefined;
@@ -449,13 +438,7 @@ export function configureAutoCapture(
         // the window below is the whole context, mined from the beginning.
         let deltaRestart = false;
         if (transcript.length < 200) {
-          msgs = await readTranscript(sid);
-          // disposed while the host was answering. The drain in cleanup()
-          // waits a bound, not forever, so this is the normal outcome of a
-          // teardown during a slow context read — and everything below writes:
-          // the thin-transcript receipt below, then the model call. Silent, for
-          // the same reason the post-model check is.
-          if (controller.signal.aborted) return;
+          msgs = await pass.request.run(() => readTranscript(sid));
           if (bindingChanged()) return;
           readMsgs = msgs;
           transcript = flattenTranscript(msgs);
@@ -535,11 +518,10 @@ export function configureAutoCapture(
         // out of rendered text. Everything that vouches for "these
         // are the user's own words" goes through this.
         const userTurns = userTurnText(msgs);
-        // Hoisted out of the prompt literal so the disposal check below runs
-        // BEFORE the model call: this read is awaited, so it is its own window
-        // into a teardown.
-        const knownRows = await knownRowsFor(captureReader);
-        if (controller.signal.aborted) return;
+        // Read known rows within the request deadline, before calling the model.
+        const knownRows = await pass.request.run(() =>
+          knownRowsFor(captureReader),
+        );
         // S1: the ledger's unrecovered gate failures, in the same window the
         // signal policy just approved. Rendered into the prompt so the model
         // can cite one, and kept here so the citation can be checked against
@@ -606,6 +588,7 @@ export function configureAutoCapture(
         // call — observability cannot be allowed to cause the loss it exists to
         // detect.
         passesStarted++;
+        pass.started = true;
         recordSyncBestEffort(
           "auto_capture_start",
           {
@@ -616,22 +599,15 @@ export function configureAutoCapture(
           sid,
           captureGate.evidenceContext,
         );
-        const text = await generateText({
-          sessionID: sid,
-          model,
-          prompt: capturePrompt,
-          signal: controller.signal,
-        });
-        // The phase boundary. From here the answer exists, so cleanup stops
-        // abandoning this pass and drains it instead. Set before the next
-        // await, so a disposal during anything below cannot be missed.
-        phase.pastModel = true;
-        // abandoned while the model call was in flight. Stop here — the
-        // gate, the rows and the receipts below all write to a store the
-        // caller may already have removed. Silent on purpose: a receipt here
-        // is the ENOENT teardown noise this check exists to eliminate, and
-        // the drain in cleanup means the pass is finished, not lost mid-air.
-        if (phase.abandoned) return;
+        const text = await pass.request.run((signal) =>
+          generateText({
+            sessionID: sid,
+            model,
+            prompt: capturePrompt,
+            signal,
+          }),
+        );
+        pass.request.finish();
         // bill our own call. `generate.text` resolves to `{ text }` and
         // nothing else — no `usage`, no `tokens` (probed against the running
         // host) — and capture is not part of any session's event stream, so a
@@ -639,10 +615,6 @@ export function configureAutoCapture(
         // estimate and the line says `receipt=none` so it can never be quoted
         // as a provider number.
         //
-        // Deliberately AFTER the teardown check above: a disposed pass has no
-        // store left to write to. Its tokens therefore go unbilled here, which
-        // undercounts by one call at teardown rather than throwing ENOENT out
-        // of a receipt path that must never break a session.
         await recordBestEffort(
           "capture_cost",
           {
@@ -842,11 +814,6 @@ export function configureAutoCapture(
             captureGate.evidenceContext,
           );
         for (const c of candidates) {
-          // Between candidates, never inside a gate run: a supersession that
-          // half-applied is a store the next session cannot trust. The phase
-          // flag, not the signal: this loop only runs once the answer exists,
-          // and cleanup stops abandoning such a pass.
-          if (phase.abandoned) return;
           // A candidate the working tree already states, or whose only content
           // is a command the project already declares, is REFUSED here — before
           // the gate, before the store. The next session can read it from the
@@ -1176,18 +1143,12 @@ export function configureAutoCapture(
                 true,
                 sid,
               );
-              // Created before the first await so cleanup can see this pass in the
-              // window before the model call, still applies in full.
-              const phase = newPhase();
               opGate = bindCapture(sid);
-              await track(
-                captureSession(sid, "", "idle", undefined, opGate, phase),
-                phase,
-              );
+              await track(runPass(sid, "idle", opGate));
             } catch (err) {
               // Teardown is not a capture failure: after cleanup the store may
               // be gone, and a receipt here would be the ENOENT noise
-              // reports. The abort check inside captureSession is the signal.
+              // reports. Admitted-pass failures have already recorded their outcome.
               if (controller.signal.aborted) return;
               // The console line is the primary trace and the receipt is the
               // copy: when the evidence log is the broken channel, the receipt
@@ -1234,10 +1195,8 @@ export function configureAutoCapture(
         }
       })();
       captureCleanup = async () => {
-        // The signal stops NEW passes (the subscription checks it before
-        // dispatch, and the compaction seam checks it before starting). Passes
-        // already started are handled by drainInFlight in two phases: abandon
-        // the unanswered ones, drain the answered ones.
+        // End admission, then await requests, gates and terminal receipts.
+        // A request timeout remains measured from request start, not shutdown.
         controller.abort();
         await drainInFlight();
         // Disposal flush: the one capture signal that does not depend on a
@@ -1281,28 +1240,10 @@ export function configureAutoCapture(
           // Same freeze as the idle trigger, and for the same reason: sync,
           // before guarded() starts awaiting.
           const opGate = bindCapture(sid);
-          // Tracked, not just fired: cleanup must be able to drain this pass
-          //, which is the only reason the seam keeps the promise.
-          const phase = newPhase();
           return track(
-            // The predicate, not just the checks inside the pass: a rejection
-            // from the awaited model call skips every abort check that follows
-            // it and lands in the generic reporter, which would append
-            // `hook_error` to a store cleanup() has already released.
-            guarded(
-              "session.compaction (auto-capture)",
-              () =>
-                captureSession(
-                  sid,
-                  flattenTranscript(messages),
-                  "compaction",
-                  messages,
-                  opGate,
-                  phase,
-                ),
-              () => !controller.signal.aborted,
+            guarded("session.compaction (auto-capture)", () =>
+              runPass(sid, "compaction", opGate, messages),
             ),
-            phase,
           );
         };
       }

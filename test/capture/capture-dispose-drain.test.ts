@@ -1,24 +1,4 @@
-// Contract (LIFE-1): auto-capture work that is in flight when the host
-// disposes the plugin instance must not keep running the write gate.
-//
-// The reproducer is checked in: the failure cannot come back untested.
-// `generate.text` does not take the abort signal, so before the fix a pass
-// parked mid-model-call woke up after `cleanup()` and ran the whole gate
-// against a store its caller had already torn down — gate_start, ref_stale_scan,
-// write_blocked/auto_capture_*_promoted, capture_lag, all with timestamps AFTER
-// disposal. A passing candidate (or a GATE-2 supersession) mutates the store
-// there, and the same gap produced the `hook failed (ignored): ENOENT
-// .../evidence/<date>.logfmt` noise in security-capture-crop's teardown.
-//
-// The contract, as implemented in src/capture/runtime.ts:
-//   1. cleanup aborts the subscription — no NEW pass starts;
-//   2. a pass checks the signal after EACH await that can outlive teardown —
-//      the context read, the known-rows read, the model call — and between
-//      candidates, and stops BEFORE the next gate run (a gate already mutating
-//      is never cut in half);
-//   3. cleanup drains the tracked passes up to a bound, so a caller that
-//      removes the store right after cleanup sees nothing straggling.
-// Hermetic: temp OPENCODE_MEMORY_DIR / OPENCODE_COMMANDS_DIR.
+// Disposal awaits admitted work; request deadlines protect against hung hosts.
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import {
   existsSync,
@@ -199,10 +179,11 @@ function ownEvidenceLog(): Fields[] {
     .filter((f): f is Fields => f !== null);
 }
 
-test("compaction pass disposed mid-model-call never reaches the write gate", async () => {
+test("request timeout during compaction prevents late answers reaching the write gate", async () => {
   const loaded = await loadPlugin(root, {
     autoCapture: true,
     captureModel: "fake/model",
+    captureRequestTimeoutMs: 1000,
   });
   plugin = loaded;
   const sid = "ses-dispose";
@@ -230,6 +211,7 @@ test("control: the same pass with no disposal does promote (so the check is what
   const loaded = await loadPlugin(root, {
     autoCapture: true,
     captureModel: "fake/model",
+    captureRequestTimeoutMs: 1000,
   });
   plugin = loaded;
   const sid = "ses-alive";
@@ -248,23 +230,11 @@ test("control: the same pass with no disposal does promote (so the check is what
   expect(rows[0]?.content).toContain("fourteen days of tarballs");
 });
 
-// the other side of the same teardown. The pass above is parked IN the
-// model call when cleanup runs, so abandoning it is right. A pass that already
-// HOLDS its answer is different work — the gate is local and milliseconds — and
-// on `opencode run` nothing is being torn down at all: the process exits. The
-// old single-signal drain abandoned those passes too, which is how between a
-// quarter and three quarters of real CLI captures recorded `capture_cost` and no
-// row (A/B/A on 2026-11-13: 12/12 fixed, 6/12 reverted, 12/12 fixed).
-//
-// What this pins that the real-host scenario cannot: that `cleanup()` resolves
-// with the row already in the store. The scenario asserts the user-visible
-// contract — the row survives the host exiting — but that is a race. Here the
-// ordering is forced by parking the model and releasing it at a known point, and
-// the assertion is checked before any sleep.
 test("a pass that already holds its answer is drained, not abandoned", async () => {
   const loaded = await loadPlugin(root, {
     autoCapture: true,
     captureModel: "fake/model",
+    captureRequestTimeoutMs: 1000,
   });
   plugin = loaded;
   const sid = "ses-survive";
@@ -305,6 +275,7 @@ test("a queued turn-end event is discarded when cleanup aborts before dispatch",
   const loaded = await loadPlugin(root, {
     autoCapture: true,
     captureModel: "fake/model",
+    captureRequestTimeoutMs: 1000,
   });
   plugin = loaded;
   await waitFor(() => loaded.capture.events.subscribeCalls === 2);
@@ -324,15 +295,11 @@ test("a queued turn-end event is discarded when cleanup aborts before dispatch",
   expect(loaded.capture.context.calls).toEqual([]);
 });
 
-// The pre-model path : the first abort check sat after the model
-// call, so a pass parked in `session.context` woke up AFTER cleanup() returned
-// (the drain expires at its bound rather than hanging on a call that will never
-// land) and then either appended a skip receipt or started a model call against
-// a store its caller had already torn down.
-test("pass disposed during the context read neither receipts nor generates", async () => {
+test("request timeout during the context read prevents generation and late receipts", async () => {
   const loaded = await loadPlugin(root, {
     autoCapture: true,
     captureModel: "fake/model",
+    captureRequestTimeoutMs: 1000,
   });
   plugin = loaded;
   loaded.capture.context.messages = thickMessages();
@@ -355,15 +322,11 @@ test("pass disposed during the context read neither receipts nor generates", asy
   expect(appendedSince(mark)).toBe("");
 });
 
-// The same teardown, reached through the OTHER trigger. The idle path catches
-// its own failure and checks the signal there; the compaction path runs through
-// the generic `guarded()` reporter, so a rejection that wakes after cleanup
-// bypassed every abort check and appended a `hook_error` line to a store its
-// caller had already torn down.
-test("compaction pass whose model call fails after disposal reports nothing", async () => {
+test("compaction provider rejection after request timeout cannot append after disposal", async () => {
   const loaded = await loadPlugin(root, {
     autoCapture: true,
     captureModel: "fake/model",
+    captureRequestTimeoutMs: 1000,
   });
   plugin = loaded;
   const sid = "ses-compact-dead";
@@ -393,6 +356,7 @@ test("control: a compaction failure with no disposal still reports hook_error", 
   const loaded = await loadPlugin(root, {
     autoCapture: true,
     captureModel: "fake/model",
+    captureRequestTimeoutMs: 1000,
   });
   plugin = loaded;
   const sid = "ses-compact-alive";
@@ -413,10 +377,11 @@ test("control: a compaction failure with no disposal still reports hook_error", 
   expect(String(errors[0]?.hook)).toContain("compaction");
 });
 
-test("idle pass whose model call fails after disposal writes no failure receipt", async () => {
+test("idle provider rejection after request timeout cannot append after disposal", async () => {
   const loaded = await loadPlugin(root, {
     autoCapture: true,
     captureModel: "fake/model",
+    captureRequestTimeoutMs: 1000,
   });
   plugin = loaded;
   loaded.capture.context.messages = thickMessages();
@@ -436,5 +401,47 @@ test("idle pass whose model call fails after disposal writes no failure receipt"
   await sleep(100);
 
   // No auto_capture_refused, no capture_lag, nothing at all after cleanup.
+  expect(appendedSince(mark)).toBe("");
+});
+
+test("cleanup awaits a slow unanswered capture beyond both former teardown bounds", async () => {
+  const loaded = await loadPlugin(root, {
+    autoCapture: true,
+    captureModel: "fake/model",
+    captureRequestTimeoutMs: 10_000,
+  });
+  plugin = loaded;
+  const sid = "slow-capture";
+  await ground(loaded, sid);
+  const park = parked();
+  loaded.capture.generate.park = park.promise;
+  loaded.capture.generate.response = CANDIDATE;
+  await loaded.sessionHooks.compaction?.({
+    sessionID: sid,
+    system: [],
+    messages: thickMessages(),
+  });
+  await waitFor(() => loaded.capture.generate.calls.length === 1);
+  let disposed = false;
+  const cleanup = Promise.resolve(loaded.cleanup()).then(() => {
+    disposed = true;
+  });
+  try {
+    await sleep(1700);
+    expect(disposed).toBe(false);
+  } finally {
+    park.release();
+    await cleanup;
+  }
+  expect((await capturedRows()).map((r) => r.content)).toEqual([
+    "The nightly archive job keeps fourteen days of tarballs.",
+  ]);
+  expect(
+    ownEvidenceLog()
+      .filter((l) => l.ev === "auto_capture_finish")
+      .map((l) => l.reason),
+  ).toEqual(["completed"]);
+  const mark = evidenceBytes();
+  await sleep(50);
   expect(appendedSince(mark)).toBe("");
 });

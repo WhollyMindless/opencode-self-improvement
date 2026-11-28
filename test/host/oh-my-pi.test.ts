@@ -3,7 +3,9 @@ import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { loadAll } from "../../src/store/files/load.ts";
 import { withStoreLock } from "../../src/store/lock.ts";
-import extension from "../../src/adapters/oh-my-pi/extension.ts";
+import { createOhMyPiMemory } from "../../src/adapters/oh-my-pi/extension.ts";
+// The structural fake has no native SDK or provider. Native setup is tested in integration.
+const extension = createOhMyPiMemory({ capture: () => undefined });
 import type {
   OmpAPI,
   OmpContext,

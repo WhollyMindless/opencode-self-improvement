@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
-import memory from "../../src/adapters/oh-my-pi/extension.ts";
+import { createOhMyPiMemory } from "../../src/adapters/oh-my-pi/extension.ts";
+const memory = createOhMyPiMemory({ capture: () => undefined });
 import type {
   OmpContext,
   OmpTool,
