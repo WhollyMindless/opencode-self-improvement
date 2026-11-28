@@ -10,17 +10,10 @@ import type { MemoryTool } from "../../host/contracts.ts";
 import type { LifecycleHandlers } from "../../host/lifecycle.ts";
 import type { MemoryRuntime } from "../../host/runtime.ts";
 import { setupMemory } from "../../runtime/setup.ts";
-import {
-  createPiCapture,
-  type PiCaptureBinding,
-} from "../pi-family/capture.ts";
-import { memoryOptions } from "../pi-family/config.ts";
-import {
-  appendPull,
-  observedToolResults,
-  textContent,
-} from "../pi-family/delivery.ts";
-import { sessionUsage } from "../pi-family/usage.ts";
+import { createPiCapture, type PiCaptureBinding } from "./capture.ts";
+import { memoryOptions } from "./config.ts";
+import { appendPull, observedToolResults, textContent } from "./delivery.ts";
+import { sessionUsage } from "./usage.ts";
 import { bindCompletion } from "./completion.ts";
 import { compactWithMemory } from "./compaction.ts";
 import { piCapabilities } from "./capabilities.ts";
@@ -45,7 +38,7 @@ export async function installPiMemory(pi: PiAPI, config: PiMemoryConfig) {
     configEnv: "PI_MEMORY_CONFIG",
   });
   const namespace = `pi:${randomUUID()}:`;
-  const capture = createPiCapture("pi", "agent_settled");
+  const capture = createPiCapture();
   const pending = new Set<Promise<unknown>>();
   const tools = new Map<string, MemoryTool>();
   const compactions = new Map<

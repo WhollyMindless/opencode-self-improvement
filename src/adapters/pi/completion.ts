@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { completionFailure, providerRequest } from "../completion-error.ts";
-import type { PiCaptureBinding } from "../pi-family/capture.ts";
+import { completionFailure, providerRequest } from "./completion-error.ts";
+import type { PiCaptureBinding } from "./capture.ts";
 
 /** Freeze model, history and provider routing before yielding to another session. */
 export function bindCompletion(

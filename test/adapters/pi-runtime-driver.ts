@@ -4,7 +4,7 @@ import type {
   ExtensionToolContext,
   ToolDefinition,
 } from "@earendil-works/pi-coding-agent";
-import { textContent } from "../../src/adapters/pi-family/delivery.ts";
+import { textContent } from "../../src/adapters/pi/delivery.ts";
 import type { MemorySetupOptions } from "../../src/host/runtime.ts";
 import type { LifecycleHandlers } from "../../src/host/lifecycle.ts";
 import type { MemoryTool } from "../../src/host/contracts.ts";

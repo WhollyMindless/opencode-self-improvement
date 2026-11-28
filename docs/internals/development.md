@@ -84,9 +84,11 @@ supported host and announce how long the existing coverage will remain.
 ## Upstream Pi adapter
 
 The Pi binding is `src/adapters/pi/`, tested against upstream Pi 1.7.0 under
-Bun 1.4.4. `src/adapters/pi-family/` holds the capture queue, text decoder,
-delivery, usage and configuration mechanics shared with oh-my-pi. Native
-lifecycle and model/compaction bindings remain in each adapter.
+Bun 1.4.4. Its capture queue, transcript decoder, delivery, usage, configuration
+and provider diagnostics belong to this adapter. The oh-my-pi adapter owns
+independent copies of equivalent helpers; no shared Pi-family implementation
+is required to extract either adapter. Native lifecycle and model/compaction
+bindings remain local as well.
 
 `test/runtime/pi-runtime-contract.test.ts` runs the same eight shared scenarios.
 It uses controlled capture and summary bindings, requiring no live host.

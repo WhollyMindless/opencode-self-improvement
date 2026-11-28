@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { toolMetadata } from "../../src/adapters/pi/runtime.ts";
-import { sessionUsage } from "../../src/adapters/pi-family/usage.ts";
-import { memoryOptions } from "../../src/adapters/pi-family/config.ts";
+import { sessionUsage } from "../../src/adapters/pi/usage.ts";
+import { memoryOptions } from "../../src/adapters/pi/config.ts";
 import { withTempStore } from "../helpers/temp-store.ts";
 import { piRuntimeDriver } from "../adapters/pi-runtime-driver.ts";
 import { readEvidenceLog } from "../helpers/logfmt.ts";

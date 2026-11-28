@@ -20,7 +20,9 @@ interface Snapshot {
   done: ReturnType<typeof Promise.withResolvers<void>>;
 }
 
-export function createPiCapture(harness = "pi", turnEndEvent = "agent_end") {
+export function createPiCapture() {
+  const harness = "pi";
+  const turnEndEvent = "agent_settled";
   const scoped = new AsyncLocalStorage<Omit<Snapshot, "done">>();
   const queue: Snapshot[] = [];
   const compactions = new Set<Promise<void>>();
