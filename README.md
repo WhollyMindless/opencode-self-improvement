@@ -4,6 +4,22 @@
 
 Save your repo’s test command once, and OpenCode can recall it the next time you ask how to run tests. The plugin brings relevant memories into context automatically and stores them locally, scoped to your repo by default. You can inspect what it recalled and correct or undo a memory as the project changes.
 
+<!-- Stub for final polish. The setup guides are named, not linked: a relative link here must resolve in the checkout and ship in the published files list, and both guides arrive with the adapters. -->
+
+## Your memory is not tied to one agent
+
+Memories are plain files in one directory outside your repository, scoped to your project by its git remote. Pi and oh-my-pi read and write the same store, so a convention saved in an OpenCode session is there when you open the same repo in either of them, and explicit global memories follow you across projects. Run the harnesses in the same project with the same `OPENCODE_MEMORY_DIR`.
+
+| Harness | Tested with | Notes |
+| --- | --- | --- |
+| OpenCode | 2.0.26+ | Reference harness. Ships the terminal memory panel. |
+| Pi | 1.7.0 | Launch under Bun. Setup: `README.pi.md` |
+| oh-my-pi | 19.2.1 | Launch under Bun. Setup: `README.oh-my-pi.md` |
+
+Adding a harness you use yourself means implementing one TypeScript interface: six members, two of them optional, in `src/host/runtime.ts`, with the Pi-family adapters as worked examples. MIT licensed, local files, no account and no server.
+
+Read and write paths are shared by every harness. How much each one captures per turn depends on what its host allows at shutdown.
+
 ## Quick start
 
 **Before you install.** Auto-capture is on by default. At turn-end and compaction it can send conversation content to your configured model after a best-effort credential scrub. [See what it sends and how to opt out](#auto-capture).
