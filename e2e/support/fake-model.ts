@@ -4,7 +4,8 @@
 // turn runs — real host, real plugin, real tool execution — with zero API
 // keys. Scenario steps live in <SMOKE_DIR>/steps.json (hot-reloaded per
 // request): keys are marker tokens embedded in the user prompt, values are
-// arrays of scripted assistant replies ({content?, tool_calls?}) served in
+// arrays of scripted assistant replies ({content?, tool_calls?, delayMs?,
+// reasoningTokens?}) served in
 // order per marker. Requests that carry no tools array or look like title
 // generation get a canned reply WITHOUT consuming a scenario step.
 //
@@ -142,6 +143,8 @@ function readJsonl(file: string): unknown[] {
 const server = Bun.serve({
   hostname: "127.0.0.1",
   port,
+  // Capture-parity fixtures deliberately wait 30 seconds before responding.
+  idleTimeout: 60,
   async fetch(req) {
     const url = new URL(req.url);
     if (url.pathname === "/healthz") return new Response("ok");
@@ -158,8 +161,22 @@ const server = Bun.serve({
     if (url.pathname.endsWith("/chat/completions") && req.method === "POST") {
       const body = await req.json();
       appendFile(logFile, JSON.stringify(body) + "\n", () => {});
+      if (
+        process.env.FAKE_REQUIRE_USER_MESSAGE === "1" &&
+        !body.messages?.some((m: { role: string }) => m.role === "user")
+      )
+        return Response.json(
+          {
+            error: {
+              message: "No user query found in messages.",
+              type: "invalid_request_error",
+            },
+          },
+          { status: 400 },
+        );
       const { step, served } = stepFor(body);
       console.log(`served ${served}`);
+      if (step.delayMs) await Bun.sleep(step.delayMs);
       const base = {
         id: "chatcmpl-fake",
         object: "chat.completion.chunk",
@@ -178,6 +195,35 @@ const server = Bun.serve({
         choices: [{ index: 0, delta, finish_reason: null }],
       };
       const final = finalChunk(base, step);
+      const reasoning = [];
+      if (step.reasoningTokens) {
+        // Synthetic provider token accounting: a small requested output budget
+        // is exhausted by reasoning before any answer, as on thinking models.
+        const budget =
+          body.max_completion_tokens ?? body.max_tokens ?? Infinity;
+        const count = Math.min(step.reasoningTokens, budget);
+        for (let n = 0; n < count; n++)
+          reasoning.push({
+            ...base,
+            choices: [
+              {
+                index: 0,
+                delta: { reasoning_content: `${n.toString(36)} ` },
+                finish_reason: null,
+              },
+            ],
+          });
+        const truncated = budget < step.reasoningTokens + 22;
+        if (truncated) {
+          delete delta.content;
+          final.choices[0]!.finish_reason = "length";
+        }
+        final.usage.completion_tokens = truncated ? budget : count + 22;
+        final.usage.total_tokens = 111 + final.usage.completion_tokens;
+        Object.assign(final.usage, {
+          completion_tokens_details: { reasoning_tokens: count },
+        });
+      }
       // The provider side of the #395 premise, recorded from the object that
       // was actually written rather than restated: delete `usage` from
       // finalChunk() above and this log records a chunk without it, which is
@@ -191,7 +237,7 @@ const server = Bun.serve({
           chunk: final,
         })}\n`,
       );
-      return sse([first, final]);
+      return sse([...reasoning, first, final]);
     }
     return new Response("not found", { status: 404 });
   },

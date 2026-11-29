@@ -184,6 +184,13 @@ export function captureLines(c: CaptureHealth): string[] {
         "  auto-capture: switch_mismatch — captureOnCompact is on but autoCapture is false; nothing fires",
       ];
     case "on": {
+      if (
+        c.lastTerminal &&
+        (!c.lastStarted || c.lastTerminal.at >= c.lastStarted)
+      )
+        return [
+          `  auto-capture: on, last outcome ${c.lastTerminal.reason}, ${c.rows} rows, ${c.blocked} refused`,
+        ];
       // Inert means NO execution evidence at all: no candidate line and no
       // `capture_lag` completion receipt. A successful capture whose model
       // returned `[]` writes only the receipt, and is alive, not inert

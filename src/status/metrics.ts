@@ -195,6 +195,8 @@ export interface CaptureHealth {
    * a completed run (a `capture_lag` receipt).
    */
   lastStarted?: string | null;
+  /** Explicit terminal/refusal receipt; legacy stores may not have one. */
+  lastTerminal?: { at: string; reason: string };
   /**
    * Newest `auto_capture_seen` arrival receipt in the window whose
    * `discard=none`: an event reached the plugin, the dispatch loop skipped
@@ -246,6 +248,7 @@ export function captureHealth(
   let lastMissed: string | null = null;
   let lastArrived: string | null = null;
   let lastSkipped = "";
+  let lastTerminal: CaptureHealth["lastTerminal"];
   for (const line of lines) {
     const f = parseLine(line);
     if (!f) continue;
@@ -278,6 +281,20 @@ export function captureHealth(
         lastStarted = ts;
       continue;
     }
+    if (
+      (ev === "auto_capture_finish" || ev === "auto_capture_refused") &&
+      ts >= cutoff &&
+      [
+        "completed",
+        "request_timeout",
+        "host_cancelled",
+        "host_shutdown",
+        "capture_threw",
+        "insufficient_host_grant",
+      ].includes(String(f.reason)) &&
+      (!lastTerminal || ts >= lastTerminal.at)
+    )
+      lastTerminal = { at: ts, reason: String(f.reason) };
     if (ev === "auto_capture_dispose") {
       // The disposal flush: armed, disposed, never a turn-end event.
       if (ts && ts >= cutoff && (!lastMissed || ts > lastMissed))
@@ -338,6 +355,7 @@ export function captureHealth(
     lastFired,
     lastExecuted,
     lastStarted,
+    ...(lastTerminal ? { lastTerminal } : {}),
     lastMissed,
     lastArrived,
     arrivedWithoutStart: lastArrived !== null && lastArrived > lastOutcome,

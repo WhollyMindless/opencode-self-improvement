@@ -56,13 +56,42 @@ directories are covered automatically.
   provider stopped generating or billing. The shared runtime must also reject
   abandoned late answers when a host cannot cancel the underlying operation.
   Shared policy owns
-  cooldowns, model selection, redaction, write gates and bounded abandonment.
+  cooldowns, model selection, redaction, write gates and request deadlines.
 - **Usage:** distinguish cumulative versus incremental receipts and update the
   same message instead of double-counting streaming revisions. Unknown reasoning
   tokens remain unknown. Token receipts are not a billing ledger or delivery proof.
 - **Shutdown:** stop admission synchronously, release registrations and join the
-  cleanup promise when the host permits it. Answered capture has a bounded drain;
-  unanswered work can be abandoned. Forced exit may bypass every callback.
+  cleanup promise when the host permits it. Disposal awaits every admitted pass
+  and its terminal evidence; no teardown duration decides whether a row survives.
+  The request owns `captureRequestTimeoutMs` (default 60,000 ms, a positive integer),
+  covering host lookup/transcript reads and isolated generation. Its signal reaches
+  the provider API. A legacy SDK that drops the signal may continue remote work,
+  but its late answer cannot enter the write gate. Local gates are joined, never
+  interrupted halfway through a write. Explicit host cancellation is separate
+  from cooperative disposal. Forced exit may bypass every callback.
+
+A finite capture lifetime declares `shutdownGrantMs` and supplies `verify()` from
+its installed host. Setup verifies the declaration before registering tools.
+`requestGrantMs(sessionID)` names a finite invocation allowance only when a
+verified lifetime exists; the core refuses a request whose deadline does not fit,
+with `insufficient_host_grant` evidence and no model call. This is admission data,
+not a timer in cleanup. Long-lived background work can use an unbounded invocation
+allowance while still having a request deadline; a bounded host must explicitly
+cancel unfinished background work when it exits. An answered pass finishes writing.
+
+Every started model pass writes `auto_capture_finish` with `completed`,
+`request_timeout`, `host_cancelled`, `host_shutdown`, or `capture_threw`. A completed
+pass may still yield zero accepted memories. Refusals before model admission have
+an `auto_capture_refused` reason; queue overflow and unavailable subscriptions are
+reported as skips. Evidence remains best-effort on unwritable disks. Status uses
+explicit terminal reasons when present and retains inference for legacy records.
+
+The oh-my-pi installer exercises its real dispatcher with an isolated, token-free
+shutdown handler and compares the observed timeout with the SDK export and adapter
+declaration. A shortened dispatcher budget fails installation, not just a test of
+a copied constant. This adds about two seconds to the first capture-enabled setup
+in a process. Other capability declarations still require their behavioral suites;
+this check does not claim to verify every host capability.
 
 ## Capabilities and attribution
 
