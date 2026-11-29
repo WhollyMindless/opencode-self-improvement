@@ -7,9 +7,14 @@
 import { stat } from "node:fs/promises";
 import { readFile, writeFile } from "node:fs/promises";
 
-/** UTF-8 whole-file read. Throws like `readFile`; callers already handle it. */
+/**
+ * UTF-8 whole-file read. Throws like `readFile`; callers already handle it.
+ * Like `Bun.file(p).text()` and unlike raw `readFile(p, "utf8")`, a leading
+ * BOM is stripped: a JSON file saved by a Windows editor must still parse.
+ */
 export async function readTextFile(path: string | URL): Promise<string> {
-  return readFile(path, "utf8");
+  const text = await readFile(path, "utf8");
+  return text.charCodeAt(0) === 0xfeff ? text.slice(1) : text;
 }
 
 /**

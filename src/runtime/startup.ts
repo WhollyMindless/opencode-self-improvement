@@ -1,6 +1,6 @@
 import type { MemoryCaptureHost } from "../host/capture.ts";
 import { fileURLToPath } from "node:url";
-import { readFile } from "node:fs/promises";
+import { readTextFile } from "../core/runtime/fs.ts";
 import { guarded } from "../core/hooks.ts";
 import { injectBudget } from "../core/config/budgets.ts";
 import { loadAll } from "../store/files/load.ts";
@@ -22,7 +22,7 @@ export async function recordStartup(
     let entryDir = "unknown";
     try {
       const pkg = JSON.parse(
-        await readFile(new URL("../../package.json", import.meta.url), "utf8"),
+        await readTextFile(new URL("../../package.json", import.meta.url)),
       ) as { version?: unknown };
       if (typeof pkg?.version === "string") pluginVersion = pkg.version;
     } catch {

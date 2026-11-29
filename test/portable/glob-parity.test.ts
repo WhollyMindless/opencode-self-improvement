@@ -35,6 +35,7 @@ for (const n of names) writeFileSync(join(root, n), "x\n");
 mkdirSync(join(root, "sub.logfmt")); // a DIRECTORY matching the day pattern
 writeFileSync(join(root, "sub.logfmt", "nested.logfmt"), "x\n");
 symlinkSync(join(root, "today.logfmt"), join(root, "link.logfmt"));
+writeFileSync(join(root, "bom.json"), "\uFEFF{}\n");
 
 afterAll(() => rmSync(root, { recursive: true, force: true }));
 
@@ -102,6 +103,13 @@ describe("readTextFile / fileExists parity with Bun.file", () => {
     expect(await readTextFile(join(root, "today.logfmt"))).toBe(
       await Bun.file(join(root, "today.logfmt")).text(),
     );
+  });
+  test("a leading BOM is stripped, as Bun.file().text() strips it", async () => {
+    const p = join(root, "bom.json");
+    const want = await Bun.file(p).text();
+    const got = await readTextFile(p);
+    expect(got).toBe(want);
+    expect(got.charCodeAt(0)).not.toBe(0xfeff);
   });
   test("exists agrees for file, directory, symlink and miss", async () => {
     for (const p of [
