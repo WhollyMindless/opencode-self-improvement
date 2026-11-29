@@ -5,30 +5,31 @@
 // own compatibility verification.
 import { randomUUID } from "node:crypto";
 import { isAbsolute } from "node:path";
-import type { LifecycleHandlers } from "../../host/lifecycle.ts";
-import type { MemoryRuntime } from "../../host/runtime.ts";
-import { setupMemory } from "../../runtime/setup.ts";
+import type {
+  LifecycleHandlers,
+  MemoryRuntime,
+  MemoryTool,
+} from "opencode-self-improvement/host";
+import {
+  type CaptureLifetime,
+  reportCaptureDisabled,
+  setupMemory,
+  verifyCaptureLifetime,
+} from "opencode-self-improvement/host";
+import { ohMyPiCapabilities } from "./capabilities.ts";
+import { createOhMyPiCapture, type OmpCaptureBinding } from "./capture.ts";
+import { bindCompletion } from "./completion.ts";
+import { memoryOptions } from "./config.ts";
 import type {
   OmpAPI,
   OmpContent,
   OmpContext,
-  OmpEvents,
   OmpEventResult,
+  OmpEvents,
 } from "./context.ts";
-import { createOhMyPiCapture, type OmpCaptureBinding } from "./capture.ts";
 import { appendPull, observedToolResults, textContent } from "./delivery.ts";
-import { sessionUsage } from "./usage.ts";
-import { bindCompletion } from "./completion.ts";
-import { memoryOptions } from "./config.ts";
-import { ohMyPiCapabilities } from "./capabilities.ts";
 import { ohMyPiCaptureLifetime } from "./lifetime.ts";
-import {
-  type CaptureLifetime,
-  verifyCaptureLifetime,
-} from "../../host/capture-lifetime.ts";
-import { recordSyncBestEffort } from "../../telemetry/record.ts";
-import { withHarness } from "../../telemetry/harness.ts";
-import type { MemoryTool } from "../../host/contracts.ts";
+import { sessionUsage } from "./usage.ts";
 
 export function createOhMyPiMemory<C extends OmpContext = OmpContext>(
   config: {
@@ -58,13 +59,7 @@ export function createOhMyPiMemory<C extends OmpContext = OmpContext>(
         console.warn(
           "[opencode-self-improvement] oh-my-pi auto-capture disabled: shutdown contract could not be verified. Memory tools, recall and injection remain available. Check the installed oh-my-pi version before re-enabling capture.",
         );
-        withHarness("oh-my-pi", () =>
-          recordSyncBestEffort(
-            "auto_capture_disabled",
-            { reason: "unverified_host_lifetime" },
-            false,
-          ),
-        );
+        reportCaptureDisabled("oh-my-pi");
       }
     }
     const tools = new Map<string, MemoryTool>();

@@ -1,4 +1,4 @@
-import type { HostCapabilities } from "../../host/capabilities.ts";
+import type { HostCapabilities } from "opencode-self-improvement/host";
 
 export const piCapabilities: Omit<HostCapabilities, "capture"> = {
   tools: true,

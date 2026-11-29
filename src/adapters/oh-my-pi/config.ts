@@ -1,13 +1,13 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { memoryRoot } from "../../core/config/paths.ts";
+import { memoryDirectory } from "opencode-self-improvement/host";
 
 export function memoryOptions(
   overrides: Record<string, unknown> = {},
   host = { name: "oh-my-pi", configEnv: "OMP_MEMORY_CONFIG" },
 ): Record<string, unknown> {
   const explicit = process.env[host.configEnv];
-  const file = explicit || join(memoryRoot(), `${host.name}.json`);
+  const file = explicit || join(memoryDirectory(), `${host.name}.json`);
   let text = "{}";
   try {
     text = readFileSync(file, "utf8");

@@ -1,9 +1,14 @@
+export type { SessionModelRef } from "../capture/session-model.ts";
 export { setupMemory } from "../runtime/setup.ts";
+export type { HostCapabilities } from "./capabilities.ts";
 export type {
-  MemoryHost,
-  MemoryRuntime,
-  MemorySetupOptions,
-} from "./runtime.ts";
+  CaptureMessage,
+  CaptureTranscript,
+  CaptureTurnEnd,
+  MemoryCaptureHost,
+} from "./capture.ts";
+export type { CaptureLifetime } from "./capture-lifetime.ts";
+export { verifyCaptureLifetime } from "./capture-lifetime.ts";
 export type {
   MemoryTool,
   MemoryToolEditor,
@@ -22,13 +27,17 @@ export type {
   ToolEvent,
   ToolResultEvent,
 } from "./lifecycle.ts";
-export type {
-  CaptureMessage,
-  CaptureTranscript,
-  CaptureTurnEnd,
-  MemoryCaptureHost,
-} from "./capture.ts";
-export type { CaptureLifetime } from "./capture-lifetime.ts";
-export type { HostCapabilities } from "./capabilities.ts";
 export type { SessionIdentity, SessionUsage } from "./observations.ts";
-export type { SessionModelRef } from "../capture/session-model.ts";
+export type {
+  MemoryHost,
+  MemoryRuntime,
+  MemorySetupOptions,
+} from "./runtime.ts";
+export {
+  type CaptureSkipReason,
+  type MemoryCommand,
+  memoryDirectory,
+  readMemoryCommand,
+  reportCaptureDisabled,
+  reportCaptureSkipped,
+} from "./services.ts";

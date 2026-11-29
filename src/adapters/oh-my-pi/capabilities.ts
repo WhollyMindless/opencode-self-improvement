@@ -1,4 +1,4 @@
-import type { HostCapabilities } from "../../host/capabilities.ts";
+import type { HostCapabilities } from "opencode-self-improvement/host";
 
 /** Surfaces implemented against the oh-my-pi extension API. */
 export const ohMyPiCapabilities: Omit<HostCapabilities, "capture"> = {

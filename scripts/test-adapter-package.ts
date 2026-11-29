@@ -11,6 +11,10 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
+import {
+  installExtractedAdapter,
+  removeBundledAdapters,
+} from "../integration/adapter/package.ts";
 
 const root = resolve(import.meta.dir, "..");
 const parent = realpathSync(tmpdir());
@@ -105,6 +109,53 @@ try {
       join(work, mode === "foreign" ? "other" : "project"),
     ]);
   }
+  const adapters = [];
+  for (const adapter of ["pi", "oh-my-pi", "opencode"] as const) {
+    adapters.push(
+      await installExtractedAdapter({
+        adapter,
+        consumer,
+        engineTarball: tarball,
+        env,
+      }),
+    );
+  }
+  // Host SDKs are needed to typecheck the real adapters, not to load the engine.
+  const sdkNames = [
+    "@earendil-works/pi-coding-agent",
+    "@earendil-works/pi-ai",
+    "@oh-my-pi/pi-ai",
+    "@oh-my-pi/pi-catalog",
+    "@opencode/plugin",
+    "@opentui/core",
+    "@opentui/solid",
+    "solid-js",
+  ];
+  const omp = await Bun.file(
+    join(root, "integration/oh-my-pi/package.json"),
+  ).json();
+  await run("Install native SDK types", [
+    process.execPath,
+    "add",
+    "--dev",
+    "--ignore-scripts",
+    ...sdkNames.map((name) => `${name}@${manifest.devDependencies[name]}`),
+    `@oh-my-pi/pi-coding-agent@${omp.dependencies["@oh-my-pi/pi-coding-agent"]}`,
+  ]);
+  removeBundledAdapters(consumer);
+  const config = await Bun.file(join(consumer, "tsconfig.json")).json();
+  config.compilerOptions.jsx = "preserve";
+  config.compilerOptions.jsxImportSource = "@opentui/solid";
+  config.include.push(
+    ...adapters.map(({ name }) => `node_modules/${name}/src/**/*`),
+  );
+  await Bun.write(join(consumer, "tsconfig.json"), JSON.stringify(config));
+  await run("Typecheck every extracted adapter including OpenCode TUI", [
+    process.execPath,
+    join(consumer, "node_modules/typescript/bin/tsc"),
+    "--project",
+    "tsconfig.json",
+  ]);
 } finally {
   assert.equal(dirname(realpathSync(work)), parent);
   assert.equal(realpathSync(work), work);

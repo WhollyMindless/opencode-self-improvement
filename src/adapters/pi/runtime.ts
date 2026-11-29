@@ -3,20 +3,22 @@ import { isAbsolute } from "node:path";
 import type {
   ExtensionAPI,
   ExtensionContext,
-  ToolResultEvent,
   ToolDefinition,
+  ToolResultEvent,
 } from "@earendil-works/pi-coding-agent";
-import type { MemoryTool } from "../../host/contracts.ts";
-import type { LifecycleHandlers } from "../../host/lifecycle.ts";
-import type { MemoryRuntime } from "../../host/runtime.ts";
-import { setupMemory } from "../../runtime/setup.ts";
+import type {
+  LifecycleHandlers,
+  MemoryRuntime,
+  MemoryTool,
+} from "opencode-self-improvement/host";
+import { setupMemory } from "opencode-self-improvement/host";
+import { piCapabilities } from "./capabilities.ts";
 import { createPiCapture, type PiCaptureBinding } from "./capture.ts";
+import { compactWithMemory } from "./compaction.ts";
+import { bindCompletion } from "./completion.ts";
 import { memoryOptions } from "./config.ts";
 import { appendPull, observedToolResults, textContent } from "./delivery.ts";
 import { sessionUsage } from "./usage.ts";
-import { bindCompletion } from "./completion.ts";
-import { compactWithMemory } from "./compaction.ts";
-import { piCapabilities } from "./capabilities.ts";
 
 export interface PiMemoryConfig {
   options?: Record<string, unknown>;

@@ -1,4 +1,7 @@
-import type { CaptureMessage, CaptureTranscript } from "../../host/capture.ts";
+import type {
+  CaptureMessage,
+  CaptureTranscript,
+} from "opencode-self-improvement/host";
 
 /** Public text only. Every source message keeps its cursor slot. */
 export function decodeTranscript(

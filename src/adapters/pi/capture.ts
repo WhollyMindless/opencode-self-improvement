@@ -1,11 +1,10 @@
 import { AsyncLocalStorage } from "node:async_hooks";
-import { withHarness } from "../../telemetry/harness.ts";
-import { recordSyncBestEffort } from "../../telemetry/record.ts";
 import type {
   CaptureTranscript,
   MemoryCaptureHost,
-} from "../../host/capture.ts";
-import type { SessionModelRef } from "../../capture/session-model.ts";
+  SessionModelRef,
+} from "opencode-self-improvement/host";
+import { reportCaptureSkipped } from "opencode-self-improvement/host";
 import { decodeTranscript } from "./transcript.ts";
 
 /** The caller binds the host's model and credentials synchronously at turn end. */
@@ -36,15 +35,7 @@ export function createPiCapture() {
   const dropped = (
     sessionID: string,
     reason: "host_shutdown" | "capture_unavailable" | "queue_full",
-  ) =>
-    withHarness(harness, () =>
-      recordSyncBestEffort(
-        "auto_capture_skipped",
-        { reason },
-        false,
-        sessionID,
-      ),
-    );
+  ) => reportCaptureSkipped(harness, sessionID, reason);
   const close = () => {
     closed = true;
     for (const item of queue.splice(0)) {

@@ -1,6 +1,5 @@
 import assert from "node:assert/strict";
 import {
-  setupMemory,
   type ContextEvent,
   type HostCapabilities,
   type LifecycleHandlers,
@@ -8,10 +7,25 @@ import {
   type MemoryRuntime,
   type MemorySetupOptions,
   type MemoryTool,
+  memoryDirectory,
+  readMemoryCommand,
   type SessionIdentity,
+  setupMemory,
   type ToolCallContext,
   type ToolResultEvent,
 } from "opencode-self-improvement/host";
+import {
+  memoryStatusPaths,
+  readBlockedWrites,
+  readStatus,
+} from "opencode-self-improvement/status";
+
+assert.equal(memoryDirectory(), process.env.OPENCODE_MEMORY_DIR);
+assert.equal(memoryStatusPaths().root, memoryDirectory());
+for (const command of ["repo-init", "memory-report"] as const)
+  assert((await readMemoryCommand(command)).length > 100);
+assert.deepEqual(await readBlockedWrites({}), []);
+assert.equal(await readStatus("never-created"), null);
 
 const directory = process.argv[3];
 assert(directory, "The consumer needs an isolated project directory");

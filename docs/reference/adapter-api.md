@@ -91,41 +91,75 @@ verification failure must do so before calling setup, while retaining its other
 ports. See the [host contract](../internals/host-contract.md) for the complete
 identity, context, capture, usage and disposal obligations.
 
+## Supporting operations
+
+`/host` also exports the operations used by the maintained adapters:
+
+- `memoryDirectory()` resolves the configured store using the engine's existing
+  permissions policy. Adapter-specific settings can live beneath this directory.
+- `readMemoryCommand(name)` returns the shipped `repo-init` or `memory-report`
+  command text. Adapters choose where/how to register it without reaching into
+  the engine's package files.
+- `verifyCaptureLifetime(lifetime)` checks a host's lifetime declaration against
+  its `verify()` probe.
+  `reportCaptureDisabled(harness)` records a failed probe without its raw error.
+- `reportCaptureSkipped(harness, sessionID, reason)` reports queue refusals with
+  attribution. Reasons are restricted to `host_shutdown`, `capture_unavailable`
+  and `queue_full`; this is not a general-purpose telemetry writer.
+
+`opencode-self-improvement/status` is the optional, same-machine status API used
+by OpenCode's TUI. It exports `readStatus(sessionID?)`, `readBlockedWrites({
+directory?, sessionID?, limit? })`, and `memoryStatusPaths()` for watching local
+changes. Missing repository ownership in `readBlockedWrites` is global-only,
+never an administrative view. `readStatus()` without a session reads the latest
+machine-wide snapshot; pass a session ID for an active-session panel. These are
+local filesystem operations, not remote server RPC or an authorization boundary.
+
+This entry also exports `StatusPayload`, `BlockedRow`, `Measured`, `StoreCounts`,
+`SessionStats`, `CacheHealth` and the presentation helpers `cacheHealth`,
+`cacheRate`, `fmtBytes`, `fmtMs`, `ledgerIsYoung`, `attributionLines`, `cacheLines`,
+`contextLines`, `evidenceWriteLines` and `windowLines`. The status schema and
+formatters share the engine's experimental versioning policy. UI rendering,
+native command registration and SDK translation remain adapter-owned.
+
 ## Verify the package boundary
 
 Run `bun run test:adapter-package` in the engine checkout. It packs this revision,
 installs it into an independent temporary consumer with its own TypeScript/Bun
-types, and typechecks an adapter importing only the public subpath. Fresh Bun
+types, and typechecks an adapter importing only public subpaths. Fresh Bun
 processes write a gated memory, recall and inject it after restart, verify that
-another project cannot see it, and check idempotent cleanup. No vendor host SDK,
-source link or live model is required.
+another project cannot see it, and check idempotent cleanup. This initial stage
+requires no vendor host SDK, source link or live model.
 
-This checks packaging and the shared engine through an external consumer. It
-does not certify a real host's event delivery, capture or shutdown behavior.
-The broader reference/conformance suite remains repository-local; it is not
-exported as an external test kit by this API. Each real adapter still needs
-tests against its native loader, events, model API and lifecycle. Native commands
-and UI integrations remain the adapter's responsibility.
+The same command then copies each production adapter's sources unchanged into
+its own package, packs and installs those packages beside the engine, installs
+their native SDK types, and typechecks every adapter including OpenCode's TUI.
+The engine's bundled adapter directory is removed first, so a private import or
+fallback to a bundled adapter cannot make this test pass. No checkout aliases or
+linked source trees are available to the consumer.
 
-## Existing adapter migration gaps
+## Maintained adapters exercise the public API
 
-The maintained adapters still import setup and contract types from their
-internal source paths. Those imports can use this public entry point, but
-moving the complete adapters to separate packages requires more API design:
+Pi, oh-my-pi and OpenCode import the engine only through `/host` and `/status`,
+including type-only imports. Their relative imports stay within their own
+adapter directory. `test/host/import-boundary.test.ts` enforces this policy for
+static imports, exports, type references, require calls and lazy imports.
 
-- Pi and oh-my-pi load their configuration relative to the internal `memoryRoot`
-  helper and use internal attribution/evidence writers for dropped captures.
-- oh-my-pi also calls the internal `verifyCaptureLifetime` helper before setup
-  so a failed probe can disable capture without preventing memory tools from
-  loading. This entry point exports the lifetime type, not that helper.
-- OpenCode's server-side setup and contract imports fit this API, but its TUI
-  reads internal store paths, status payloads, status files and report helpers.
-  Its command installer also reads command assets from the engine's package
-  layout; extracting it needs an explicit resource-delivery arrangement.
+- `bun run test:pi` and `bun run test:oh-my-pi` exercise their real native SDKs.
+  Installation scenarios run for both bundled and separately packed adapters,
+  checking all tools, restart recall and injection, configuration, native command
+  workflows, repository isolation, capture, uninstall and shared-store readback.
+- `bun test e2e/load.test.ts` checks native OpenCode loading from source, the
+  engine tarball and a separately packed adapter, shipped commands and the TUI
+  JSX runtime. The separate adapter also writes, recalls and injects after a
+  process restart, and excludes that memory from a different project.
+- `bun run test:e2e` exercises OpenCode's host behavior; `bun test ./test/` covers
+  the shared runtime and adapters' behavioral conformance.
 
-These dependencies have not been made public or migrated by this change.
-The packaged consumer demonstrates a small independent integration, not parity
-with every maintained adapter. Before extracting a production adapter, decide
-which missing operations belong in a supported engine API and which belong
-inside that adapter, then verify the complete adapter against an installed
-engine package with no private imports.
+The native extraction tests also remove the engine's bundled adapters. This
+proves those production sources can consume the published boundary. They remain
+bundled for distribution; the fixtures do not publish separate adapter packages.
+The broader reference/conformance suite remains repository-local, not an
+exported test kit. A new adapter still needs native host tests for its own events,
+model access and shutdown guarantees; existing adapters do not certify a new
+host's behavior.

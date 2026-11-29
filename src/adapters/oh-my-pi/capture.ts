@@ -1,12 +1,11 @@
-import { withHarness } from "../../telemetry/harness.ts";
-import { recordSyncBestEffort } from "../../telemetry/record.ts";
-import type { CaptureLifetime } from "../../host/capture-lifetime.ts";
 import { AsyncLocalStorage } from "node:async_hooks";
 import type {
+  CaptureLifetime,
   CaptureTranscript,
   MemoryCaptureHost,
-} from "../../host/capture.ts";
-import type { SessionModelRef } from "../../capture/session-model.ts";
+  SessionModelRef,
+} from "opencode-self-improvement/host";
+import { reportCaptureSkipped } from "opencode-self-improvement/host";
 import { decodeTranscript } from "./transcript.ts";
 
 /** The caller binds the host's model and credentials synchronously at turn end. */
@@ -39,15 +38,7 @@ export function createOhMyPiCapture(lifetime?: CaptureLifetime) {
   const dropped = (
     sessionID: string,
     reason: "host_shutdown" | "capture_unavailable" | "queue_full",
-  ) =>
-    withHarness("oh-my-pi", () =>
-      recordSyncBestEffort(
-        "auto_capture_skipped",
-        { reason },
-        false,
-        sessionID,
-      ),
-    );
+  ) => reportCaptureSkipped("oh-my-pi", sessionID, reason);
   const close = () => {
     closed = true;
     for (const item of queue.splice(0)) {
