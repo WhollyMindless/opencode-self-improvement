@@ -4,11 +4,13 @@
 // version-divergent failure modes — e.g. DirHandle.close() behaves differently
 // on some Bun+Windows combos — so an old host shows up as odd memory errors,
 // not as a clean "unsupported" signal. MIN_BUN is the lower bound of the Bun
-// versions this repo has actually been run against: 1.3.10 and 1.4.4. Pure
+// versions this repo has actually been run against. The store imports
+// `node:sqlite`, which Bun first ships in 1.4.0, so the floor is the lowest
+// version the store can load, not merely the lowest ever run here. Pure
 // module: nothing here reads the environment; the caller (src/runtime/setup.ts)
 // injects the version string, so these helpers are unit-testable anywhere.
 
-export const MIN_BUN: readonly [number, number, number] = [1, 3, 0];
+export const MIN_BUN: readonly [number, number, number] = [1, 4, 0];
 
 // Pulls the first x.y.z triple out of a version string: "1.4.4",
 // "v1.4.4-canary" and "bun-v1.4.4" all parse; junk or a partial version
