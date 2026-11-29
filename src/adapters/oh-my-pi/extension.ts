@@ -22,7 +22,12 @@ import { bindCompletion } from "./completion.ts";
 import { memoryOptions } from "./config.ts";
 import { ohMyPiCapabilities } from "./capabilities.ts";
 import { ohMyPiCaptureLifetime } from "./lifetime.ts";
-import type { CaptureLifetime } from "../../host/capture-lifetime.ts";
+import {
+  type CaptureLifetime,
+  verifyCaptureLifetime,
+} from "../../host/capture-lifetime.ts";
+import { recordSyncBestEffort } from "../../telemetry/record.ts";
+import { withHarness } from "../../telemetry/harness.ts";
 import type { MemoryTool } from "../../host/contracts.ts";
 
 export function createOhMyPiMemory<C extends OmpContext = OmpContext>(
@@ -35,11 +40,35 @@ export function createOhMyPiMemory<C extends OmpContext = OmpContext>(
 ) {
   return async function ohMyPiMemory(pi: OmpAPI<C>): Promise<void> {
     const options = memoryOptions(config.options);
-    const lifetime = config.captureLifetime ?? ohMyPiCaptureLifetime;
+    let lifetime: CaptureLifetime | undefined;
+    let captureUnavailable = false;
+    if (!config.capture && options.autoCapture !== false) {
+      try {
+        const declared =
+          config.captureLifetime ?? (await ohMyPiCaptureLifetime());
+        await verifyCaptureLifetime(declared);
+        const shutdownGrantMs = declared.shutdownGrantMs;
+        lifetime = {
+          shutdownGrantMs,
+          verify: async () => ({ shutdownGrantMs }),
+        };
+      } catch {
+        captureUnavailable = true;
+        options.autoCapture = false;
+        console.warn(
+          "[opencode-self-improvement] oh-my-pi auto-capture disabled: shutdown contract could not be verified. Memory tools, recall and injection remain available. Check the installed oh-my-pi version before re-enabling capture.",
+        );
+        withHarness("oh-my-pi", () =>
+          recordSyncBestEffort(
+            "auto_capture_disabled",
+            { reason: "unverified_host_lifetime" },
+            false,
+          ),
+        );
+      }
+    }
     const tools = new Map<string, MemoryTool>();
-    const capture = createOhMyPiCapture(
-      !config.capture && options.autoCapture !== false ? lifetime : undefined,
-    );
+    const capture = createOhMyPiCapture(lifetime);
     const compactions = new Map<
       string,
       { binding: OmpCaptureBinding; signal: AbortSignal }
@@ -173,7 +202,7 @@ export function createOhMyPiMemory<C extends OmpContext = OmpContext>(
                   (ctx.mode === "print" || ctx.mode === "json") &&
                   !config.capture
                 )
-                  binding.requestGrantMs = lifetime.shutdownGrantMs;
+                  binding.requestGrantMs = lifetime?.shutdownGrantMs;
                 const captured = binding
                   ? capture.publish(sessionID, binding)
                   : undefined;
@@ -277,7 +306,7 @@ export function createOhMyPiMemory<C extends OmpContext = OmpContext>(
                     (ctx.mode === "print" || ctx.mode === "json") &&
                     !config.capture
                   )
-                    binding.requestGrantMs = lifetime.shutdownGrantMs;
+                    binding.requestGrantMs = lifetime?.shutdownGrantMs;
                   if (binding)
                     compactions.set(sessionID, {
                       binding,
@@ -329,7 +358,7 @@ export function createOhMyPiMemory<C extends OmpContext = OmpContext>(
               };
             },
           },
-          capture: capture.host,
+          capture: captureUnavailable ? { subscribedEvents: [] } : capture.host,
         },
         {
           options: {

@@ -4,7 +4,10 @@ import { openSession } from "./session.ts";
 import { readFileSync, readdirSync } from "node:fs";
 import { parseLine } from "../../src/core/logfmt/format.ts";
 import { awaitCapture } from "../support/await-capture.ts";
-import { testSetSessionShutdownHandlerTimeoutMs } from "@oh-my-pi/pi-coding-agent/extensibility/extensions/runner";
+import {
+  SESSION_SHUTDOWN_HANDLER_TIMEOUT_MS,
+  testSetSessionShutdownHandlerTimeoutMs,
+} from "@oh-my-pi/pi-coding-agent/extensibility/extensions/runner";
 import { loadAll } from "../../src/store/files/load.ts";
 
 const [cwd, agentDir, baseUrl, extensionPath, scenario] = process.argv.slice(2);
@@ -39,14 +42,57 @@ await Bun.write(join(cwd, "archive.txt"), fact);
 if (scenario === "false-grant") {
   testSetSessionShutdownHandlerTimeoutMs(50);
   try {
-    await assert.rejects(
-      openSession(cwd, agentDir, `http://127.0.0.1:${proxy.port}/v1`, {
+    const { session } = await openSession(
+      cwd,
+      agentDir,
+      `http://127.0.0.1:${proxy.port}/v1`,
+      {
         extensionPath,
-      }),
-      /does not honor its exported shutdown grant/,
+      },
     );
+    try {
+      // The false grant is only the startup fault; normal disposal must still
+      // have the real host's allowance for unrelated usage/status writes.
+      testSetSessionShutdownHandlerTimeoutMs(
+        SESSION_SHUTDOWN_HANDLER_TIMEOUT_MS,
+      );
+      assert.ok(session.extensionRunner?.getCommand("repo-init"));
+      assert.ok(session.extensionRunner?.getCommand("memory-report"));
+      await session.prompt(
+        `SHUTDOWN::turn Read archive.txt and confirm its policy.`,
+      );
+      await session.prompt("/memory-report");
+      assert.ok(
+        session.messages.some(
+          (message) =>
+            message.role === "custom" && message.customType === "memory-report",
+        ),
+      );
+      assert.equal(
+        modelCalls,
+        0,
+        "unverified capture must never call the provider",
+      );
+      const evidenceDir = join(process.env.OPENCODE_MEMORY_DIR!, "evidence");
+      const evidence = readdirSync(evidenceDir).flatMap((file) =>
+        readFileSync(join(evidenceDir, file), "utf8")
+          .split("\n")
+          .map(parseLine),
+      );
+      assert.ok(
+        evidence.some(
+          (row) =>
+            row?.ev === "auto_capture_disabled" &&
+            row.reason === "unverified_host_lifetime",
+        ),
+      );
+      assert.ok(!evidence.some((row) => row?.ev === "auto_capture_start"));
+    } finally {
+      await session.dispose();
+    }
     console.log(`CAPTURE-SHUTDOWN-PASS ${scenario}`);
   } finally {
+    testSetSessionShutdownHandlerTimeoutMs(SESSION_SHUTDOWN_HANDLER_TIMEOUT_MS);
     proxy.stop(true);
   }
   process.exit(0);
