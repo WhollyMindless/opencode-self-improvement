@@ -1,5 +1,7 @@
 import type { ObservedToolResult } from "../../host/lifecycle.ts";
-import type { OmpContent } from "./context.ts";
+export type PiContent =
+  | { type: "text"; text: string }
+  | { type: "image"; data: string; mimeType: string };
 
 export function textContent(content: unknown): string {
   if (!Array.isArray(content)) return "";
@@ -11,10 +13,10 @@ export function textContent(content: unknown): string {
 
 /** Return replacement content without changing the event or losing image blocks. */
 export function appendPull(
-  content: readonly OmpContent[],
+  content: readonly PiContent[],
   before: string,
   after: string,
-): OmpContent[] | undefined {
+): PiContent[] | undefined {
   if (!after.startsWith(before)) return undefined;
   const suffix = after.slice(before.length);
   if (!suffix) return undefined;
