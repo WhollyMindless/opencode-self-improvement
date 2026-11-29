@@ -316,8 +316,11 @@ export function runtimeHostContract(
     expect((await loadAll()).map((r) => r.content)).toContain(FACT);
   });
 
-  test("cleanup rejects late capture results and stops new lifecycle delivery", async () => {
-    const d = await seat("project", { autoCapture: true });
+  test("request timeout rejects late capture results and cleanup stops new lifecycle delivery", async () => {
+    const d = await seat("project", {
+      autoCapture: true,
+      captureRequestTimeoutMs: 1000,
+    });
     await d.ground("capture");
     d.transcripts.set("capture", [
       {
@@ -329,8 +332,7 @@ export function runtimeHostContract(
     const turn = d.turnEnd("capture");
     await model.entered;
     const cleanup = d.dispose();
-    // A cooperative host may allow a bounded grace period. The answer here is
-    // late even for that host: it arrives only after disposal has completed.
+    // The request deadline, not a teardown deadline, terminates this pass.
     await cleanup;
     model.resolve(
       JSON.stringify([

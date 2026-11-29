@@ -56,6 +56,7 @@ export interface RequestCopy {
 
 /** A programmable host of the real shared engine. No vendor SDK or model service. */
 export class TestHost {
+  readonly captureCancellation = new AbortController();
   readonly tools = new Map<string, MemoryTool>();
   readonly transcripts = new Map<string, CaptureTranscript>();
   readonly directories = new Map<string, string>();
@@ -197,6 +198,7 @@ export class TestHost {
         },
       },
       capture: {
+        cancellation: this.captureCancellation.signal,
         subscribedEvents: ["simulator.turn-end"],
         turnEndEvents:
           config.capabilities?.events === false
@@ -436,6 +438,7 @@ export class TestHost {
     return this.runtime?.dispose() ?? Promise.resolve();
   }
   async close(): Promise<void> {
+    this.captureCancellation.abort();
     const cleanup = this.dispose();
     void cleanup.catch(() => {});
     this.generation.close();

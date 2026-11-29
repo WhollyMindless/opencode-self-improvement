@@ -159,7 +159,7 @@ test("dispose during a paused transcript ignores queued turn ends and late hooks
     const before = readEvidenceLog();
     await h.emit("compact", { sessionID: "writer", transcript: messages });
     await h.turnEnd("writer");
-    expect(h.generation.calls).toHaveLength(0);
+    expect(h.generation.calls).toHaveLength(1);
     expect(await loadAll()).toEqual([]);
     expect(readEvidenceLog()).toEqual(before);
     expect(s.trace.entries.some((e) => e.event === "compact.dropped")).toBe(

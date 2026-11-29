@@ -24,6 +24,7 @@ Set them in the object form of the plugin entry in `opencode.json(c)`:
 | `notifyBlocked` | `true` | Terminal (TUI) only: toast when a write gate blocks a write. Blocks are always in `memory_evidence` either way. |
 | `autoCapture` | `true` | Master switch for auto-capture. On, so a plain install mines turn ends and compactions. Set `false` for no capture model call at all. |
 | `captureModel` | inherits | `"provider/id"` model used for auto-capture. Unset means the model the session is using, else the host default. An explicit value that is not `provider/id` disables capture with a startup warning rather than substituting a model. |
+| `captureRequestTimeoutMs` | `60000` | Positive integer deadline for a capture request, including host reads and generation. Aborts the provider request on expiry; independent of disposal. Local writes are awaited after an answer. Finite host grants may refuse requests that do not fit. |
 | `captureMax` | `3` | Maximum candidates proposed per capture pass. |
 | `captureOnCompact` | `true` | When auto-capture is armed, also mine the transcript at compaction, before the summarizer replaces it. Its 5-minute cooldown is separate from the turn-end one, so the two triggers' hit-rates stay measurable. Setting it while `autoCapture` is `false` does nothing and reports `switch_mismatch` on the `plugin_load` line. |
 | `captureGuidedRules` | `false` | POC: deterministic guided-candidate pre-pass. The user's own lines decide which stated values or rules are guided (numbers, rates, currency, explicit rule assertions) and attach the verbatim quote; the capture model may phrase such a row but cannot clear the flag or the quote, and a guided quote the user never wrote is refused at the write boundary instead of silently stripped. Fires alongside the model pass only — no extra model calls. |
@@ -84,8 +85,8 @@ getting to buy reach it could have had for free.
 | `OPENCODE_MEMORY_INJECT_BUDGET` | Fallback for `injectBudget`. |
 | `OPENCODE_MEMORY_FRONTIER_BUDGET` | Fallback for `frontierBudget`. |
 | `OPENCODE_COMMANDS_DIR` | Where the plugin mirrors its slash commands (default `~/.config/opencode/commands`). |
-| `OPENCODE_VIEWER_HOST` | Interface the editor binds to (default `127.0.0.1`). A non-loopback bind serves the store over plain HTTP with no authentication — only do it on a network you control. |
+| `OPENCODE_VIEWER_HOST` | Interface the editor binds to (default `127.0.0.1`). A non-loopback bind requires token authentication. Traffic is still plain HTTP; use only on a network you control. See [Browser editor](surfaces.md#browser-editor) for login and API authentication. |
 | `OPENCODE_VIEWER_PORT` | Admin editor port (default `8787`). |
-| `OPENCODE_VIEWER_ALLOWED_HOSTS` | Comma-separated hosts beyond loopback. |
+| `OPENCODE_VIEWER_ALLOWED_HOSTS` | Comma-separated hosts beyond loopback. Any non-loopback hostname also requires token authentication, even when the bind address is loopback. See [Browser editor](surfaces.md#browser-editor). |
 
 `OPENCODE_MEMORY_DEDUP`, `OPENCODE_MEMORY_SYMPTOM` and `OPENCODE_MEMORY_QUERY_GATE` are documented separately in [docs/reference/flags.md](flags.md): they switch behaviour that a measurement decided, so the evidence behind each one matters more than the default.
