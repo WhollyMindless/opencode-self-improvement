@@ -28,6 +28,9 @@ function isAdapter(target: string): boolean {
 
 function violations(file: string, source: string): string[] {
   const found: string[] = [];
+  const owner = relative(ROOT, file)
+    .replaceAll("\\", "/")
+    .match(/^src\/adapters\/([^/]+)\//)?.[1];
   const tree = parse(source, {
     sourceType: "unambiguous",
     plugins: ["typescript", "jsx"],
@@ -42,6 +45,7 @@ function violations(file: string, source: string): string[] {
       "/",
     );
     // Entry forwarders are another route into an adapter, not a core API.
+    if (owner && target.startsWith(`src/adapters/${owner}/`)) return;
     if (
       isAdapter(target) ||
       forwarders.has(target) ||
@@ -96,6 +100,31 @@ test("shared source cannot depend on adapters or their entry forwarders", () => 
       return violations(path, readFileSync(path, "utf8"));
     }),
   ).toEqual([]);
+});
+
+test("each adapter owns its implementation without cross-adapter imports", () => {
+  const files = [
+    ...new Bun.Glob("**/*.{ts,tsx,js,jsx,mts,cts,mjs,cjs}").scanSync({
+      cwd: join(SRC, "adapters"),
+    }),
+  ].map((file) => file.replaceAll("\\", "/"));
+  expect(files).toContain("opencode/plugin.ts");
+  for (const file of files) {
+    expect(file.split("/").length).toBeGreaterThan(1);
+    const path = join(SRC, "adapters", file);
+    expect(violations(path, readFileSync(path, "utf8")), file).toEqual([]);
+  }
+  const file = join(SRC, "adapters/oh-my-pi/extension.ts");
+  for (const source of [
+    'import { textContent } from "../pi/delivery.ts";',
+    'export * from "../pi-family/capture.ts";',
+    'import type { PluginCtx } from "../opencode/context.ts";',
+    'const lazy = import("../pi/runtime.ts");',
+    'import "../../../index.ts";',
+  ])
+    expect(violations(file, source), source).toHaveLength(1);
+  expect(violations(file, 'import "./capture.ts";')).toEqual([]);
+  expect(violations(file, 'import "../../host/runtime.ts";')).toEqual([]);
 });
 
 test("boundary inspection covers values, types, re-exports and lazy dependencies", () => {

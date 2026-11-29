@@ -137,7 +137,7 @@ test("lifecycle errors reach diagnostics before cleanup and are dropped afterwar
   }
 });
 
-test("disposal during asynchronous model resolution prevents transcript reads and generation", async () => {
+test("disposal joins asynchronous model resolution before finishing the admitted pass", async () => {
   await runScenario("dispose during model lookup", async (s) => {
     const h = s.host("host", {
       directory: store.root,
@@ -150,7 +150,7 @@ test("disposal during asynchronous model resolution prevents transcript reads an
     const cleanup = h.dispose();
     model.resolve({ providerID: "fixture", id: "capture" });
     await Promise.all([cleanup, turn]);
-    expect(h.transcriptReads.calls).toHaveLength(0);
+    expect(h.transcriptReads.calls).toHaveLength(1);
     expect(h.generation.calls).toHaveLength(0);
     expect(await loadAll()).toEqual([]);
   });

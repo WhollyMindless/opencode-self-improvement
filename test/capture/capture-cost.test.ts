@@ -316,16 +316,13 @@ describe("capture bills its own call end-to-end", () => {
     await loaded.cleanup();
   });
 
-  test("a pass disposed mid-model-call writes no cost line, because its store is gone", async () => {
-    //stops a disposed pass before it touches a store the caller may have
-    // removed, and the cost receipt sits after that check on purpose. So this
-    // call's tokens go unbilled: the count undercounts by one at teardown. That
-    // is asserted rather than assumed, because an unaccounted call is exactly
-    // the hole this pin exists to close — if it ever starts writing, this test
-    // is where the trade-off gets renegotiated.
+  test("a request that times out writes no cost estimate for an unseen answer", async () => {
+    // A timed-out request has no answer to estimate. Its terminal receipt
+    // explains the missing cost instead of treating it as silent abandonment.
     const loaded = await loadPlugin(liveRoot, {
       autoCapture: true,
       captureModel: "fake/model",
+      captureRequestTimeoutMs: 1000,
     });
     let release: () => void = () => {};
     loaded.capture.generate.park = new Promise<void>((r) => {

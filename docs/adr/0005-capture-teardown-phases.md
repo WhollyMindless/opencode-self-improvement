@@ -1,6 +1,14 @@
 # ADR 0005 — Two-phase teardown for capture passes
 
-Status: accepted (2026-11). Code: `src/runtime/capture.ts` (`PassPhase`, `DRAIN_LIMIT_MS`).
+Status: superseded by issue #578 (2026-11-28). The decision below is historical.
+
+Current behavior: `src/runtime/capture.ts` stops admission and awaits admitted
+capture passes, including their write gates and terminal receipts. There is no
+teardown timer. `src/capture/request.ts` bounds host reads and generation from
+request start (`captureRequestTimeoutMs`, default 60 seconds) and forwards a
+request-owned abort signal. A timeout or explicit host cancellation rejects late
+answers; an answered pass finishes its local writes before disposal resolves.
+See [the host contract](../internals/host-contract.md) for finite host grants.
 
 ## Decision
 
