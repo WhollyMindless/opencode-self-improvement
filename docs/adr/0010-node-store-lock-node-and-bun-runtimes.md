@@ -68,6 +68,12 @@ Pi loaded the TypeScript under Node without complaint; the primitives were.
 
 ## Consequences
 
+- oh-my-pi's published launcher is itself a Bun program (`#!/usr/bin/env bun`
+  in the 19.2.1 bundle, with its own `MIN_BUN_VERSION`), so its users never
+  faced Pi's Node cliff; what this port buys them is that the engine no
+  longer branches on the host runtime at all. Bun's `node:sqlite` and the
+  shim semantics they now run on are pinned by the parity test and the
+  oh-my-pi integration suite.
 - Users on Node below 22.19 are excluded from Pi by Pi itself, not by this
   plugin; the plugin's floor is Pi's floor, stated in the READMEs.
 - Node 22 prints `ExperimentalWarning: SQLite` once per process on stderr.
