@@ -268,12 +268,15 @@ test("the console line and the failure receipt render one failure the same way",
       data: { sessionID: "ses-warn" },
     });
     await waitFor(() => loaded.capture.generate.calls.length === 1);
-    // The warn lands first, the receipt after it. Wait for the log line so the
-    // pair below is settled rather than raced.
-    await waitFor(() =>
-      readEvidenceLog().some(
-        (l) => l.ev === "auto_capture_refused" && l.reason === "capture_threw",
-      ),
+    // Observe both channels before restoring the spy; receipt/console ordering
+    // is not part of the rendering contract.
+    await waitFor(
+      () =>
+        warned.some((line) => line.startsWith(prefix)) &&
+        readEvidenceLog().some(
+          (l) =>
+            l.ev === "auto_capture_refused" && l.reason === "capture_threw",
+        ),
     );
   } finally {
     warn.mockRestore();
