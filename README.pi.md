@@ -24,7 +24,7 @@ runtime of this repository; users never need it.)
 From a published package:
 
 ```sh
-pi install opencode-self-improvement
+pi install npm:opencode-self-improvement
 ```
 
 From this checkout:
