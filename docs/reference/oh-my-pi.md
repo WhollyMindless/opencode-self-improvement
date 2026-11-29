@@ -2,7 +2,7 @@
 
 This document describes memory tools and selected memory context for
 **oh-my-pi 19.2.1**, published since 0.40.0. It is not a claim of support for
-upstream Pi (see [README.pi.md](../README.pi.md)), other derivatives, or dsh.
+upstream Pi (see [README.pi.md](../../README.pi.md)), other derivatives, or dsh.
 The engine runs on Node and on Bun: `node:sqlite` provides the store lock and
 the file, glob and process primitives are Node-native (ADR 0010), so the host
 runtime is never an install cliff.
