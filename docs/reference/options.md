@@ -84,8 +84,8 @@ getting to buy reach it could have had for free.
 | `OPENCODE_MEMORY_INJECT_BUDGET` | Fallback for `injectBudget`. |
 | `OPENCODE_MEMORY_FRONTIER_BUDGET` | Fallback for `frontierBudget`. |
 | `OPENCODE_COMMANDS_DIR` | Where the plugin mirrors its slash commands (default `~/.config/opencode/commands`). |
-| `OPENCODE_VIEWER_HOST` | Interface the editor binds to (default `127.0.0.1`). A non-loopback bind serves the store over plain HTTP with no authentication — only do it on a network you control. |
+| `OPENCODE_VIEWER_HOST` | Interface the editor binds to (default `127.0.0.1`). A non-loopback bind requires token authentication. Traffic is still plain HTTP; use only on a network you control. See [Browser editor](surfaces.md#browser-editor) for login and API authentication. |
 | `OPENCODE_VIEWER_PORT` | Admin editor port (default `8787`). |
-| `OPENCODE_VIEWER_ALLOWED_HOSTS` | Comma-separated hosts beyond loopback. |
+| `OPENCODE_VIEWER_ALLOWED_HOSTS` | Comma-separated hosts beyond loopback. Any non-loopback hostname also requires token authentication, even when the bind address is loopback. See [Browser editor](surfaces.md#browser-editor). |
 
 `OPENCODE_MEMORY_DEDUP`, `OPENCODE_MEMORY_SYMPTOM` and `OPENCODE_MEMORY_QUERY_GATE` are documented separately in [docs/reference/flags.md](flags.md): they switch behaviour that a measurement decided, so the evidence behind each one matters more than the default.

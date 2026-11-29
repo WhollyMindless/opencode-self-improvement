@@ -30,9 +30,20 @@ The terminal slots do not exist there, so use the self-installed
 
 `bun memory-view`, then http://127.0.0.1:8787. Bound to loopback; requests are
 checked against `Host` and `Origin`, so other hosts must be listed explicitly in
-`OPENCODE_VIEWER_ALLOWED_HOSTS`. Listing a non-loopback host serves the store over
-plain HTTP with no authentication — only do it on a network you control.
-`OPENCODE_VIEWER_HOST` changes the bind interface.
+`OPENCODE_VIEWER_ALLOWED_HOSTS`. `OPENCODE_VIEWER_HOST` changes the bind interface.
+
+Loopback-only access needs no token. If the bind address or any allowed hostname
+is non-loopback, every request requires authentication; missing or invalid
+credentials receive HTTP 401. The viewer creates or reuses the token in
+`<memory-root>/viewer.token` and prints a URL containing `?token=...` at startup.
+Open that URL to authenticate the browser: the `/` route sets the `osi-viewer`
+cookie, which subsequent requests carry automatically. Treat the URL and token
+as credentials. For API requests, send `Authorization: Bearer <token>`; query
+tokens are accepted only on `/`, not on API routes.
+
+The connection still uses plain HTTP — authentication does not encrypt traffic.
+Use it only on a network you control. The token's lifecycle and storage rules
+are documented in [ADR 0004](../adr/0004-viewer-startup-token.md).
 
 The viewer is a trusted admin seat. Its edits and deleted-entry restores skip the
 model-facing grounding and deduplication gates but honor the same value
