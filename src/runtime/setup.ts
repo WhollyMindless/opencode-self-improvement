@@ -5,6 +5,7 @@ import type {
   MemorySetupOptions,
 } from "../host/runtime.ts";
 import type { CompactCapture } from "../host/capture.ts";
+import { verifyCaptureLifetime } from "../host/capture-lifetime.ts";
 import { registerHooks, type RideAt } from "./events.ts";
 import { forgetUsage } from "../status/usage.ts";
 import { guarded, setGuardedFailureReporter } from "../core/hooks.ts";
@@ -48,6 +49,9 @@ async function setupAttributedMemory(
   host: MemoryHost,
   { directory: setupRoot, options = {} }: MemorySetupOptions = {},
 ): Promise<MemoryRuntime> {
+  if (host.capture.lifetime) await verifyCaptureLifetime(host.capture.lifetime);
+  if (host.capture.requestGrantMs && !host.capture.lifetime)
+    throw new Error("Capture request grants require a verified host lifetime");
   // Identity vs verification tree are separate concerns: the repo STAMP is
   // resolved per session from the event stream (never from process.cwd(),
   // which is the server launch dir and poisons rows invisibly); cwd remains

@@ -126,7 +126,7 @@ test("a normalized host cannot bypass behavior grounding", async () => {
   }
 });
 
-test("cleanup abandons an unanswered normalized generation and rejects later compaction", async () => {
+test("cleanup joins an unanswered normalized generation and rejects later compaction", async () => {
   const answer = Promise.withResolvers<string>();
   const f = fixture({ answer: answer.promise });
   try {
@@ -142,7 +142,7 @@ test("cleanup abandons an unanswered normalized generation and rejects later com
     await f.completed.promise;
     f.capture.onCompactCapture?.("writer", transcript);
     expect(f.calls).toHaveLength(1);
-    expect(await loadAll()).toEqual([]);
+    expect((await loadAll()).map((row) => row.content)).toEqual([FACT]);
   } finally {
     answer.resolve("[]");
     await f.capture.cleanup?.();
