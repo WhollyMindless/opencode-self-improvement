@@ -17,8 +17,8 @@
 // the gold loss.
 //
 // What the caller keeps: an explicit `limit` overrides the default, the header
-// still reports the full match count, and non-positive limits are coerced to
-// the default — slice(0, -n) would otherwise return MORE rows, not fewer.
+// still reports the full match count, and non-positive or fractional limits
+// fall back to the default instead of widening or emptying the window.
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -70,15 +70,57 @@ describe("the recall window default", () => {
     expect(out).toContain("Found 12 (12 total)");
   });
 
-  test("an explicit limit still overrides the default", async () => {
-    const { tool } = await loadPlugin(root);
-    await seedTwelve();
-    const out = await tool.memory_recall!.execute({
-      query: "deploys",
-      limit: 12,
-    });
-    expect(rendered(out)).toBe(12);
-  });
+  test.each([1, "1", 12, "12"])(
+    "a positive integer limit %j overrides the default on both paths",
+    async (limit) => {
+      const loaded = await loadPlugin(root);
+      try {
+        await seedTwelve();
+        for (const args of [{ query: "deploys" }, { scope: "deploys" }]) {
+          const out = await loaded.tool.memory_recall!.execute({
+            ...args,
+            limit,
+          });
+          expect(rendered(out)).toBe(Number(limit));
+        }
+      } finally {
+        await loaded.cleanup();
+      }
+    },
+  );
+
+  for (const lookup of [
+    { name: "query", args: { query: "deploys" } },
+    { name: "filter-only", args: { scope: "deploys" } },
+  ]) {
+    test.each([0.5, "0.5", 1.5, "1.5", 12.5, "12.5"])(
+      `${lookup.name}: fractional limit %j uses the default window`,
+      async (limit) => {
+        const savedDedup = process.env.OPENCODE_MEMORY_DEDUP;
+        const loaded = await loadPlugin(root);
+        try {
+          await seedTwelve();
+          for (const dedup of ["0", "0.8"]) {
+            process.env.OPENCODE_MEMORY_DEDUP = dedup;
+            const expected = await loaded.tool.memory_recall!.execute(
+              lookup.args,
+            );
+            expect(rendered(expected)).toBe(5);
+            const out = await loaded.tool.memory_recall!.execute({
+              ...lookup.args,
+              limit,
+            });
+            expect(out).toBe(expected);
+          }
+        } finally {
+          if (savedDedup === undefined)
+            delete process.env.OPENCODE_MEMORY_DEDUP;
+          else process.env.OPENCODE_MEMORY_DEDUP = savedDedup;
+          await loaded.cleanup();
+        }
+      },
+    );
+  }
 
   test("a negative or zero limit cannot widen the window", async () => {
     // slice(0, -1) drops one row and slice(-(-1)) drops none: an unclamped
