@@ -9,6 +9,8 @@
 // the user's repository was a supply-chain surface with no consumer.
 import { join } from "node:path";
 import { existsSync } from "node:fs";
+import { readTextFile } from "../core/runtime/fs.ts";
+import { runCommandSync } from "../core/runtime/proc.ts";
 
 export interface ScriptRecord {
   key: string;
@@ -34,7 +36,7 @@ function isNotable(key: string): boolean {
 
 function runSync(cmd: string[], cwd: string): { ok: boolean; out: string } {
   try {
-    const p = Bun.spawnSync(cmd, { cwd, stdout: "pipe", stderr: "pipe" });
+    const p = runCommandSync(cmd, { cwd });
     const out = p.stdout?.toString() ?? "";
     const err = p.stderr?.toString() ?? "";
     return { ok: p.exitCode === 0, out: (out || err).trim() };
@@ -57,7 +59,7 @@ async function readText(root: string, file: string): Promise<string | null> {
   const p = join(root, file);
   if (!existsSync(p)) return null;
   try {
-    return await Bun.file(p).text();
+    return await readTextFile(p);
   } catch {
     return null;
   }

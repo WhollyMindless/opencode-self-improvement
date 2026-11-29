@@ -1,9 +1,11 @@
 # Experimental oh-my-pi installation
 
-This branch provides memory tools and selected memory context for **oh-my-pi
-19.2.1**, tested with **Bun 1.4.4**. It is an unreleased adapter, not a claim of
-support for upstream Pi, other derivatives, or dsh. These changes are not yet in
-the published npm release; install from this work branch or a package built from it.
+This document describes memory tools and selected memory context for
+**oh-my-pi 19.2.1**, published since 0.40.0. It is not a claim of support for
+upstream Pi (see [README.pi.md](../README.pi.md)), other derivatives, or dsh.
+The engine runs on Node and on Bun: `node:sqlite` provides the store lock and
+the file, glob and process primitives are Node-native (ADR 0010), so the host
+runtime is never an install cliff.
 
 The normal installation registers fourteen memory tools, injects relevant
 memories before an agent turn, and appends relevant memories to successful

@@ -5,10 +5,9 @@ fourteen memory tools, relevant context, automatic turn-end and compaction captu
 native memory commands, and per-harness statistics. Memories can be shared with
 OpenCode using the same store and project directory.
 
-Tested with **oh-my-pi 19.2.1 and Bun 1.4.4**. Upstream Pi and dsh are not supported
-by this adapter. The implementation is under consideration in
-[PR #561](https://github.com/abogartz/opencode-self-improvement/pull/561);
-it is not yet in the published npm release.
+Tested with **oh-my-pi 19.2.1**; published since 0.40.0 (the adapter landed in
+PR #561). Upstream Pi is served by [the Pi adapter](README.pi.md); dsh is not
+supported by this adapter.
 
 **Auto-capture is enabled by default in interactive/RPC sessions.** Print/JSON
 runs must fit the host shutdown grant; the default request deadline does not fit

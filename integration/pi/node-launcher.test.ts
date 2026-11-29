@@ -1,19 +1,27 @@
 // Pi's published launcher is a Node program: `bin.pi` points at
 // dist/bundle/cli.js, whose shebang is `#!/usr/bin/env node`, and the manifest
-// declares engines.node >=22.19.0. The memory engine needs `bun:sqlite` for
-// store locking, so this file pins what happens when the two meet — a new user
-// installs the package and then launches Pi the way Pi told them to.
+// declares engines.node >=22.19.0. A new user installs this package and then
+// launches Pi the way Pi told them to — with Node. (#612)
 //
-// The adapter must decline to load and say why. Throwing is not an option: Pi
-// treats an extension load failure as fatal for the session, exits non-zero, and
-// its only suggestion is to start Pi with extensions disabled.
+// This file pins that contract: the Node-launched session must come up with
+// memory ON. The store runs on `node:sqlite` and the file, glob and process
+// primitives are Node-native, so no Bun is involved anywhere in this test's
+// session — the suite's runner being Bun is an accident of the dev machine,
+// not part of the runtime story.
 //
-// The Bun-launched control is installation.test.ts: it installs the same packed
-// tarball and asserts every name in MEMORY_TOOLS is offered. Here the assertion
-// is the opposite — the session runs and no memory tool appears.
+// The Bun-launched control is installation.test.ts: it installs the same
+// packed tarball and asserts every name in MEMORY_TOOLS is offered. This file
+// asserts the SAME thing through the Node interpreter. If these two ever
+// disagree, the difference is the bug.
 
 import { afterAll, beforeAll, expect, test } from "bun:test";
-import { mkdirSync, realpathSync, rmSync } from "node:fs";
+import {
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { delimiter, dirname, join } from "node:path";
 import {
   type Fake,
@@ -23,7 +31,6 @@ import {
   REPO,
   startFake,
 } from "../../e2e/support/harness.ts";
-import { bunRequiredWarning } from "../../src/adapters/pi/extension.ts";
 
 let fake: Fake;
 const guests: Guest[] = [];
@@ -87,7 +94,7 @@ async function run(args: string[], cwd: string, env: Record<string, string>) {
   }
 }
 
-test("the Node launcher starts with the plugin installed: session alive, memory off, reason on stderr", async () => {
+test("the Node launcher starts with the plugin installed: session alive, memory ON", async () => {
   const g = makeGuest(fake, REPO);
   guests.push(g);
   const agentDir = join(g.root, "agent");
@@ -106,7 +113,9 @@ test("the Node launcher starts with the plugin installed: session alive, memory 
   };
 
   // Packed and installed, not linked from the checkout: the published tarball
-  // is the artifact a new user gets, and the load path differs.
+  // is the artifact a new user gets, and the load path differs. In particular
+  // the extension loads from INSIDE node_modules, so anything that only works
+  // from a source checkout fails here.
   const archive = join(g.root, "memory.tgz");
   await run([process.execPath, "pm", "pack", "--filename", archive], REPO, env);
   await Bun.write(
@@ -145,7 +154,35 @@ test("the Node launcher starts with the plugin installed: session alive, memory 
     }),
   );
 
-  fake.setSteps({ "NODELAUNCH::turn": [{ content: "NODE-OK" }] });
+  // The grounded write: `read` puts a token into a session tool result, and
+  // `memory_remember` quotes it, so the write gate can honour the row. This
+  // single turn exercises the whole write chain INSIDE the Node process:
+  // tool dispatch, the gate, the store lock on node:sqlite (BEGIN IMMEDIATE
+  // is the correctness mechanism), and the atomic publish + rename. Before
+  // #612 this turn was the failure mode in #571: print mode could not write.
+  const token = `node-grounded-${Date.now()}`;
+  const groundFile = join(g.projDir, "ground.txt");
+  writeFileSync(groundFile, `ground token: ${token}\n`);
+  const toolCall = (id: string, name: string, args: unknown) => ({
+    tool_calls: [
+      {
+        id,
+        type: "function",
+        function: { name, arguments: JSON.stringify(args) },
+      },
+    ],
+  });
+  fake.setSteps({
+    "NODELAUNCH::turn": [
+      toolCall("node-read", "read", { path: groundFile }),
+      toolCall("node-remember", "memory_remember", {
+        type: "learning",
+        scope: "pi-node",
+        content: `When a Pi session runs on Node, the store is writable: ${token}.`,
+      }),
+      { content: "NODE-OK" },
+    ],
+  });
   await fake.reset();
   const turn = await run(
     [
@@ -166,16 +203,15 @@ test("the Node launcher starts with the plugin installed: session alive, memory 
     env,
   );
 
-  // The host must come up. Before this change the child exited 1 with zero
-  // events and "Hint: Start without extensions using \"pi -ne\"".
+  // The host must come up. Two failure eras are pinned by this one expect:
+  // the adapter throwing at load (exit 1, zero events, "Hint: Start without
+  // extensions"), and the adapter declining to load on Node (exit 0 with a
+  // warning and no memory — the #615 stopgap this PR retires).
   expect(turn.exit, `stdout:\n${turn.stdout}\nstderr:\n${turn.stderr}`).toBe(0);
   expect(turn.stdout).toInclude("NODE-OK");
+  expect(turn.stderr).not.toInclude("disabled");
 
-  expect(turn.stderr).toInclude(bunRequiredWarning(realpathSync(CLI)));
-
-  // Declining has to be total: a half-registered plugin is the degraded state
-  // this repo refuses elsewhere. Native tools must still be present, or the
-  // empty-memory-tool assertion would also pass on a session with no tools.
+  // Memory ON: the same MEMORY_TOOLS set installation.test.ts pins under Bun.
   const requests = await fake.requests();
   const offered = requests.flatMap((r: any) =>
     (r.tools ?? []).map((t: any) => t.function?.name ?? ""),
@@ -184,5 +220,20 @@ test("the Node launcher starts with the plugin installed: session alive, memory 
     offered.length,
     JSON.stringify(requests).slice(0, 500),
   ).toBeGreaterThan(0);
-  expect(offered.filter((n: string) => MEMORY_TOOLS.includes(n))).toEqual([]);
+  for (const name of MEMORY_TOOLS)
+    expect(
+      offered.includes(name),
+      `missing ${name} from ${offered.join(",")}`,
+    ).toBe(true);
+
+  // The row landed: a day file in the guest store carries the token, written
+  // by the Node process through node:sqlite lock + atomic publish.
+  const rows = readdirSync(g.memoryDir)
+    .filter((n) => n.endsWith(".logfmt"))
+    .flatMap((n) => readFileSync(join(g.memoryDir, n), "utf8").split("\n"))
+    .filter((l) => l.includes(token));
+  expect(
+    rows.length,
+    `token ${token} not found in store; files: ${readdirSync(g.memoryDir).join(",")}`,
+  ).toBeGreaterThan(0);
 });

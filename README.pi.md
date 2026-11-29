@@ -6,55 +6,45 @@ automatic turn-end and compaction capture, `/repo-init`, `/memory-report` and
 and store as OpenCode and oh-my-pi.
 
 Development baseline: **upstream Pi 1.7.0**
-(`@earendil-works/pi-coding-agent`, from `earendil-works/pi`) and **Bun 1.4.4**.
+(`@earendil-works/pi-coding-agent`, from `earendil-works/pi`); the adapter's
+integration suite runs under Bun 1.4.4 and under Node.
 The older `@mariozechner/pi-coding-agent` package and earlier Pi releases have
-not been validated. This adapter is unreleased; use this checkout or a packed
-copy, not the existing npm release of opencode-self-improvement.
+not been validated. Published since 0.40.0; the npm package and this checkout
+install the same way.
 
-## Run Pi with Bun
+## Requirements
 
-This project's shared engine requires Bun, including `bun:sqlite`. Start Pi's
-JavaScript CLI with Bun. The usual Node-based `pi` launcher cannot load this
-adapter; its entry point reports that requirement before importing the engine.
+The adapter runs in Pi's own Node runtime — plain `pi`, no Bun anywhere. Pi
+1.7.0 declares `engines.node >=22.19.0`, and the memory store locks through
+`node:sqlite`, which that floor provides. (Bun is the development and test
+runtime of this repository; users never need it.)
 
-For a global installation of `@earendil-works/pi-coding-agent@1.7.0`, use:
+## Install
 
-```powershell
-$piCli = Join-Path (npm root -g) '@earendil-works/pi-coding-agent/dist/bundle/cli.js'
-bun $piCli --version
-```
-
-On macOS/Linux:
+From a published package:
 
 ```sh
-PI_CLI="$(npm root -g)/@earendil-works/pi-coding-agent/dist/bundle/cli.js"
-bun "$PI_CLI" --version
+pi install opencode-self-improvement
 ```
 
-For a local Pi installation, use that installation's absolute
-`node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js` path instead.
-Use this Bun invocation for both installation commands and ordinary sessions.
+From this checkout:
 
-## Install this checkout
-
-From the checkout, with `$piCli` set as above:
-
-```powershell
-bun install --frozen-lockfile
-bun $piCli install .
-bun $piCli list
-bun $piCli
+```sh
+npm install --omit=dev   # or `bun install`; runtime deps must resolve in place
+pi install .
+pi list
+pi
 ```
 
-Use `bun "$PI_CLI"` in place of `bun $piCli` on macOS/Linux. Pi links a local
-directory, so retain it. The package's `pi.extensions` manifest selects the Pi
-adapter; its `omp.extensions` manifest separately selects oh-my-pi. OpenCode
-keeps the default package entry point. Restart Pi after installing or updating.
+Pi links a local directory, so retain it. The package's `pi.extensions`
+manifest selects the Pi adapter; its `omp.extensions` manifest separately
+selects oh-my-pi. OpenCode keeps the default package entry point. Restart Pi
+after installing or updating.
 
-For a packed copy: run `bun pm pack --filename /absolute/path/memory.tgz` in
-this checkout, create an installation directory with a private `package.json`,
-and run `bun add --ignore-scripts /absolute/path/memory.tgz` there. Then run
-`bun $piCli install /absolute/path/to/installation/node_modules/opencode-self-improvement`.
+For a packed copy: run `npm pack` (or `bun pm pack`) in this checkout, create
+an installation directory with a private `package.json`, run
+`npm install --ignore-scripts /absolute/path/memory.tgz` there, then
+`pi install /absolute/path/to/installation/node_modules/opencode-self-improvement`.
 Keep that installation directory. Host SDKs are development dependencies and
 are not shipped as runtime dependencies of the plugin.
 
@@ -69,7 +59,7 @@ OpenCode.
 
 ```powershell
 $env:OPENCODE_MEMORY_DIR = 'C:\Users\YourName\agent-memory'
-bun $piCli
+pi
 ```
 
 Pi reads `pi.json` in that memory directory (default:
@@ -117,15 +107,15 @@ that file with `-e`; load only one memory entry point per session.
    to confirm that project memories stay scoped and explicitly global ones remain
    eligible.
 
-Remove a local registration with `bun $piCli remove /absolute/path/to/installed/package`,
-using the same source path shown by `bun $piCli list`. Removal leaves the store
+Remove a local registration with `pi remove /absolute/path/to/installed/package`,
+using the same source path shown by `pi list`. Removal leaves the store
 intact. Restart Pi after registration changes.
 
 An agent can follow this installation request:
 
 > Install the upstream Pi adapter from this checkout. Read README.pi.md first.
-> Verify the Pi and Bun versions and locate the installed Pi CLI. Run Pi through
-> Bun, register this package using its Pi manifest, and retain its directory.
+> Verify the Pi version and locate the installed Pi CLI. Register this package
+> using its Pi manifest, and retain its directory.
 > Use my selected existing memory directory for shared project/global memories.
 > Verify tools and recall with an isolated test fact. Report the selected store,
 > configuration, and whether automatic capture is enabled.

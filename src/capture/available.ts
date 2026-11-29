@@ -53,6 +53,7 @@
 // measured benefit capture has. Every uncertainty keeps the candidate.
 import { lstatSync, readFileSync } from "node:fs";
 import { join, relative } from "node:path";
+import { runCommandSync, type SyncResult } from "../core/runtime/proc.ts";
 import {
   figureExtent,
   literalCommandArgs,
@@ -348,12 +349,10 @@ function extOf(name: string): string {
 }
 
 function listed(repoDir: string): string[] | null {
-  let p: ReturnType<typeof Bun.spawnSync>;
+  let p: SyncResult;
   try {
-    p = Bun.spawnSync(["git", "ls-files", "-z"], {
+    p = runCommandSync(["git", "ls-files", "-z"], {
       cwd: repoDir,
-      stdout: "pipe",
-      stderr: "pipe",
       timeout: LIST_TIMEOUT_MS,
     });
   } catch {

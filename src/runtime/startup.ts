@@ -1,5 +1,6 @@
 import type { MemoryCaptureHost } from "../host/capture.ts";
 import { fileURLToPath } from "node:url";
+import { readFile } from "node:fs/promises";
 import { guarded } from "../core/hooks.ts";
 import { injectBudget } from "../core/config/budgets.ts";
 import { loadAll } from "../store/files/load.ts";
@@ -20,9 +21,9 @@ export async function recordStartup(
     // so "is my change live?" is one grep instead of an afternoon.
     let entryDir = "unknown";
     try {
-      const pkg = await Bun.file(
-        new URL("../../package.json", import.meta.url),
-      ).json();
+      const pkg = JSON.parse(
+        await readFile(new URL("../../package.json", import.meta.url), "utf8"),
+      ) as { version?: unknown };
       if (typeof pkg?.version === "string") pluginVersion = pkg.version;
     } catch {
       // a heartbeat with an unknown version still beats no heartbeat

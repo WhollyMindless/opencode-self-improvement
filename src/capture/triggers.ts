@@ -2,6 +2,7 @@
 // tool results, never by a model decision. Nothing here injects into chat.
 import { existsSync } from "node:fs";
 import { join } from "node:path";
+import { listGlob } from "../core/runtime/glob.ts";
 import { recordBestEffort } from "../telemetry/record.ts";
 import { evidenceDir } from "../core/config/paths.ts";
 import { parseLine } from "../core/logfmt/format.ts";
@@ -414,8 +415,7 @@ export async function recentConvergenceSummary(limit = 6): Promise<string> {
   const dir = evidenceDir();
   if (!existsSync(dir)) return "";
   const files: string[] = [];
-  for await (const f of new Bun.Glob("*.logfmt").scan(dir))
-    files.push(join(dir, f));
+  for (const f of await listGlob(dir, "*.logfmt")) files.push(join(dir, f));
   files.sort();
   // sid -> tap turn from frontier_tapped rows (late taps lost from rollups).
   const lateTaps = new Map<string, number>();

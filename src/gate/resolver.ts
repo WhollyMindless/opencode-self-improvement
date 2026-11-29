@@ -5,6 +5,8 @@ import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { join, posix } from "node:path";
 import { opendir } from "node:fs/promises";
+import { listGlobSync } from "../core/runtime/glob.ts";
+import { fileExists, readTextFile } from "../core/runtime/fs.ts";
 import { parser as markdown } from "@lezer/markdown";
 import { type Memory } from "../store/model/memory.ts";
 
@@ -319,10 +321,7 @@ async function isDirectory(path: string): Promise<boolean> {
   try {
     // A listing that yields even one entry proves liveRoot is a real tree;
     // a missing path throws ENOENT/ENOTDIR and fails open (nothing verifiable).
-    for (const _ of new Bun.Glob("*").scanSync({
-      onlyFiles: false,
-      cwd: path,
-    })) {
+    for (const _ of listGlobSync(path, "*", { onlyFiles: false })) {
       void _;
       return true;
     }
@@ -494,7 +493,7 @@ async function textOf(index: TreeIndex, abs: string): Promise<string | null> {
   const cached = index.texts.get(abs);
   if (cached !== undefined) return cached;
   try {
-    const text = await Bun.file(abs).text();
+    const text = await readTextFile(abs);
     index.texts.set(abs, text);
     return text;
   } catch {
@@ -617,8 +616,7 @@ export async function gate1(input: ResolveInput): Promise<Gate1Result> {
   );
   if (live.length && (await isDirectory(input.liveRoot))) {
     for (const ref of new Set(liveSpans(live).map((s) => s.ref))) {
-      if (!(await Bun.file(join(input.liveRoot, ref)).exists()))
-        missingPaths.add(ref);
+      if (!(await fileExists(join(input.liveRoot, ref)))) missingPaths.add(ref);
     }
   }
 
