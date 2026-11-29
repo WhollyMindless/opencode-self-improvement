@@ -1,0 +1,117 @@
+import assert from "node:assert/strict";
+import {
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
+
+const root = resolve(import.meta.dir, "..");
+const parent = realpathSync(tmpdir());
+const work = mkdtempSync(join(parent, "osi-external-adapter-"));
+const consumer = join(work, "consumer");
+const manifest = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
+const env = { ...process.env };
+for (const key of Object.keys(env)) {
+  if (/^(GIT_|OPENCODE_|NODE_PATH$|BUN_OPTIONS$)/.test(key)) delete env[key];
+}
+env.OPENCODE_MEMORY_DIR = join(work, "memory");
+env.OPENCODE_COMMANDS_DIR = join(work, "commands");
+
+async function run(label: string, args: string[], cwd = consumer) {
+  const process = Bun.spawn(args, { cwd, env, stdout: "pipe", stderr: "pipe" });
+  const [code, stdout, stderr] = await Promise.all([
+    process.exited,
+    new Response(process.stdout).text(),
+    new Response(process.stderr).text(),
+  ]);
+  assert.equal(code, 0, `${label}\n${stdout}\n${stderr}`);
+  console.log(`${label}: passed`);
+}
+
+try {
+  mkdirSync(consumer);
+  for (const project of ["project", "other"]) mkdirSync(join(work, project));
+  const tarball = join(work, "memory.tgz");
+  await run(
+    "Pack",
+    [process.execPath, "pm", "pack", "--filename", tarball],
+    root,
+  );
+  writeFileSync(
+    join(consumer, "package.json"),
+    JSON.stringify({
+      name: "external-memory-adapter-fixture",
+      private: true,
+      type: "module",
+      dependencies: { "opencode-self-improvement": `file:${tarball}` },
+      devDependencies: {
+        typescript: manifest.devDependencies.typescript,
+        "@types/bun": manifest.devDependencies["@types/bun"],
+      },
+    }),
+  );
+  writeFileSync(
+    join(consumer, "tsconfig.json"),
+    JSON.stringify({
+      compilerOptions: {
+        target: "ESNext",
+        module: "ESNext",
+        moduleResolution: "bundler",
+        types: ["bun"],
+        strict: true,
+        noEmit: true,
+        skipLibCheck: true,
+        allowImportingTsExtensions: true,
+        verbatimModuleSyntax: true,
+      },
+      include: ["consumer.ts"],
+    }),
+  );
+  copyFileSync(
+    join(root, "integration/adapter/consumer.ts"),
+    join(consumer, "consumer.ts"),
+  );
+  await run("Install consumer dependencies", [
+    process.execPath,
+    "install",
+    "--ignore-scripts",
+  ]);
+  const installed = join(consumer, "node_modules/opencode-self-improvement");
+  assert.equal(realpathSync(installed), installed);
+  for (const sdk of [
+    "@opencode/plugin",
+    "@earendil-works/pi-coding-agent",
+    "@oh-my-pi/pi-ai",
+  ])
+    assert.equal(existsSync(join(consumer, "node_modules", sdk)), false, sdk);
+  await run("Typecheck public API", [
+    process.execPath,
+    join(consumer, "node_modules/typescript/bin/tsc"),
+    "--project",
+    "tsconfig.json",
+  ]);
+  for (const mode of ["write", "read", "foreign"]) {
+    await run(`Fresh-process ${mode}`, [
+      process.execPath,
+      "consumer.ts",
+      mode,
+      join(work, mode === "foreign" ? "other" : "project"),
+    ]);
+  }
+} finally {
+  assert.equal(dirname(realpathSync(work)), parent);
+  assert.equal(realpathSync(work), work);
+  rmSync(work, {
+    recursive: true,
+    force: true,
+    maxRetries: 5,
+    retryDelay: 100,
+  });
+}

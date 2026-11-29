@@ -54,6 +54,8 @@ jobs:
       - run: bun install --frozen-lockfile
       - name: Tests
         run: bun run test
+      - name: External adapter package
+        run: bun run test:adapter-package
 
   test-windows:
     runs-on: windows-latest
@@ -67,6 +69,8 @@ jobs:
       - run: bun install --frozen-lockfile
       - name: Tests
         run: bun run test
+      - name: External adapter package
+        run: bun run test:adapter-package
 
   # Terminal merge gate: boots the pinned real opencode CLI in fully isolated
   # XDG dirs (fresh db + fresh store) against a scripted fake model, and runs

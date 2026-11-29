@@ -1,7 +1,9 @@
 # Host interface and reference implementation
 
-`src/host/` defines the internal interface supplied to `setupMemory` in
-`src/runtime/setup.ts`. The shared runtime owns tools, write gates, selection,
+`src/host/` defines the interface supplied to `setupMemory` in
+`src/runtime/setup.ts`. External adapters import setup and its types through the
+[public adapter API](../reference/adapter-api.md), `opencode-self-improvement/host`.
+The shared runtime owns tools, write gates, selection,
 capture policy, receipts and disposal. The programmable host in `test/simulator/`
 is the reference implementation: it runs that real engine without a vendor SDK.
 
@@ -153,8 +155,8 @@ Remaining inherited assumptions include engagement tools named
 metadata, default pull tools `read/grep/glob`, and transcript positions counting
 source slots. Adapters must normalize genuine semantics rather than relabel
 failed operations as successful evidence. Default paths and some status wording
-retain OpenCode names for compatibility. This is not a public adapter SDK or
-proof that an arbitrary harness satisfies the protocol.
+retain OpenCode names for compatibility. The public API remains experimental;
+importing it is not proof that an arbitrary harness satisfies the protocol.
 
 ## Reference host and verification
 
