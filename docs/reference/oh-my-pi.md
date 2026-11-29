@@ -265,6 +265,11 @@ the limitations below remain explicit.
   generation when its request deadline exceeds that verified allowance; the default
   60-second request does not fit oh-my-pi 19.2.1's two-second grant. The explicit
   `insufficient_host_grant` receipt distinguishes this from a missing event.
+  The budget is read from the installed SDK rather than pinned to two seconds.
+  Failed verification disables capture with a content-free warning and
+  `auto_capture_disabled reason=unverified_host_lifetime` evidence; tools,
+  commands, recall and injection remain operational. It does not relax the shared
+  contract's rejection of unverified lifetime declarations.
   Runtime-registered providers and session transitions are covered by real SDK
   tests. Forced exit, live hosted-provider behavior and billing are not guaranteed.
 - CLI installation, discovery, configuration, restart, recall/injection, project isolation,

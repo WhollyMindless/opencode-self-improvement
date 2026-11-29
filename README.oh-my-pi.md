@@ -137,6 +137,14 @@ dispatcher (about two seconds once per process). On exit, unfinished requests ar
 aborted and recorded as `host_shutdown`; completed answers finish their writes.
 There is no additional 500 ms or 1 second cleanup race.
 
+The allowance comes from the installed SDK, so a verified host budget change
+does not require an adapter update. If the export is absent or the dispatcher
+cannot verify it, startup disables automatic capture and reports
+`unverified_host_lifetime` in evidence plus a console warning. Memory tools,
+commands, recall and context injection remain available. Check host compatibility
+and restart after correcting the mismatch; no capture request starts while the
+contract is unverified.
+
 Print/JSON runs cannot assume the session will remain open. The core refuses a
 capture whose request deadline does not fit the verified host grant, recording
 `insufficient_host_grant` without making a provider call. With the default deadline,

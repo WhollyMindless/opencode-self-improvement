@@ -55,11 +55,16 @@ export async function verifyOhMyPiLifetime(installedSDK?: unknown): Promise<{
 }
 
 let verification: ReturnType<typeof verifyOhMyPiLifetime> | undefined;
-/** Verified against the running SDK before the memory tools are installed. */
-export const ohMyPiCaptureLifetime: CaptureLifetime = {
-  shutdownGrantMs: 2_000,
-  async verify() {
-    verification ??= verifyOhMyPiLifetime();
-    return verification;
-  },
-};
+/** The installed SDK supplies the allowance; the adapter does not pin it. */
+export async function ohMyPiCaptureLifetime(
+  installedSDK?: unknown,
+): Promise<CaptureLifetime> {
+  if (!installedSDK) verification ??= verifyOhMyPiLifetime();
+  const actual = await (installedSDK
+    ? verifyOhMyPiLifetime(installedSDK)
+    : verification!);
+  return {
+    shutdownGrantMs: actual.shutdownGrantMs,
+    verify: async () => ({ ...actual }),
+  };
+}
