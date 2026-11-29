@@ -11,7 +11,10 @@ import type {
   MemoryRuntime,
   MemoryTool,
 } from "opencode-self-improvement/host";
-import { setupMemory } from "opencode-self-improvement/host";
+import {
+  assertAdapterApiVersion,
+  setupMemory,
+} from "opencode-self-improvement/host";
 import { piCapabilities } from "./capabilities.ts";
 import { createPiCapture, type PiCaptureBinding } from "./capture.ts";
 import { compactWithMemory } from "./compaction.ts";
@@ -19,6 +22,8 @@ import { bindCompletion } from "./completion.ts";
 import { memoryOptions } from "./config.ts";
 import { appendPull, observedToolResults, textContent } from "./delivery.ts";
 import { sessionUsage } from "./usage.ts";
+
+const REQUIRED_API_VERSION = "0.1.0";
 
 export interface PiMemoryConfig {
   options?: Record<string, unknown>;
@@ -35,6 +40,7 @@ export type PiAPI = Pick<
 
 /** Native Pi lifecycle glue. Policy, tools, storage and capture gates are shared. */
 export async function installPiMemory(pi: PiAPI, config: PiMemoryConfig) {
+  assertAdapterApiVersion(REQUIRED_API_VERSION);
   const options = memoryOptions(config.options, {
     name: "pi",
     configEnv: "PI_MEMORY_CONFIG",
@@ -101,6 +107,7 @@ export async function installPiMemory(pi: PiAPI, config: PiMemoryConfig) {
       runtime = await setupMemory(
         {
           harness: "pi",
+          apiVersion: REQUIRED_API_VERSION,
           capabilities: piCapabilities,
           tools: {
             directories: {},

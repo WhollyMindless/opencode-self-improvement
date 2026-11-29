@@ -5,6 +5,8 @@ import type { HostCapabilities } from "./capabilities.ts";
 
 /** The ports needed to assemble the shared memory engine in one host instance. */
 export interface MemoryHost {
+  /** Contract this adapter was written against; never copy the engine's constant. */
+  readonly apiVersion: string;
   /** Stable adapter identifier for telemetry; never a memory ownership boundary. */
   harness?: string;
   /** Capture availability is derived from its optional methods at inspection time. */

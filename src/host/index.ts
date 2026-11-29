@@ -1,5 +1,6 @@
 export type { SessionModelRef } from "../capture/session-model.ts";
 export { setupMemory } from "../runtime/setup.ts";
+export { ADAPTER_API_VERSION, assertAdapterApiVersion } from "./api-version.ts";
 export type { HostCapabilities } from "./capabilities.ts";
 export type {
   CaptureMessage,

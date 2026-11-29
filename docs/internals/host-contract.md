@@ -16,6 +16,13 @@ installation belong to the adapter. Shared policy remains in `src/runtime/`.
 
 ## Required semantics
 
+`MemoryHost.apiVersion` declares the adapter's expected public contract. Shared
+setup checks it before touching the other ports. The experimental version is
+`0.1.0`, shared with the public status API; adapters keep that expectation as a
+literal rather than borrowing the installed engine's version constant. See the
+[version policy](../reference/adapter-api.md#experimental-version-policy) for
+early native-registration checks and status snapshot compatibility.
+
 The dependency boundary is enforced by `test/host/import-boundary.test.ts` in the
 normal unit/CI suite. Shared `src/` modules cannot import or re-export adapters,
 including through type-only imports, literal dynamic imports, `require`, or the

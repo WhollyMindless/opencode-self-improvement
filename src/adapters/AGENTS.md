@@ -27,6 +27,10 @@ Check `test/host/import-boundary.test.ts` when changing dependencies. Its static
 checks enforce part of this policy; an import that escapes detection is still
 prohibited. Keep the same obligations for OpenCode and additional harnesses.
 
-The public API is experimental and versioned with the engine package. Test
-extracted adapters against the packed engine; do not infer portability from
-in-repository imports or promise compatibility across untested engine versions.
+The experimental public API has its own contract version. Each adapter owns a
+literal expected version and declares it on `MemoryHost`; never copy the
+installed engine's version constant into that declaration. Check the version
+before native registration or engine services that precede shared setup. Test
+extracted adapters against the packed engine and retain versioned consumer
+fixtures; do not infer portability from in-repository imports or promise
+compatibility across untested engine versions.

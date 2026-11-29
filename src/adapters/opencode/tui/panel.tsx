@@ -13,6 +13,7 @@ import { For, Show, createSignal } from "solid-js";
 import { Plugin, usePlugin } from "@opencode/plugin/tui";
 import type { PanelInput } from "@opencode/plugin/tui/context";
 import {
+  assertAdapterApiVersion,
   memoryStatusPaths,
   readBlockedWrites,
   readStatus,
@@ -54,6 +55,7 @@ function Section(props: { t: string }) {
 export default Plugin.define({
   id: "self-improvement.tui",
   setup(context) {
+    assertAdapterApiVersion("0.1.0");
     const notifyBlocked = context.options?.notifyBlocked !== false;
     const [status, setStatus] = createSignal<StatusPayload | null>(null);
     const [blocked, setBlocked] = createSignal<BlockedRow[]>([]);

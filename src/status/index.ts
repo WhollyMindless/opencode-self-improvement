@@ -1,5 +1,17 @@
 import { evidenceDir, memoryRoot } from "../core/config/paths.ts";
-import { blockedReaderFor, blockedRecent, statusDir } from "./write.ts";
+import { ADAPTER_API_VERSION } from "../host/api-version.ts";
+import type { StatusPayload as StoredStatusPayload } from "./payload.ts";
+import {
+  blockedReaderFor,
+  blockedRecent,
+  readStatus as readStoredStatus,
+  statusDir,
+} from "./write.ts";
+
+export {
+  ADAPTER_API_VERSION,
+  assertAdapterApiVersion,
+} from "../host/api-version.ts";
 
 export {
   type CacheHealth,
@@ -13,7 +25,6 @@ export type {
   BlockedRow,
   Measured,
   SessionStats,
-  StatusPayload,
   StoreCounts,
 } from "./payload.ts";
 export {
@@ -23,7 +34,19 @@ export {
   evidenceWriteLines,
   windowLines,
 } from "./report.ts";
-export { readStatus } from "./write.ts";
+export type StatusPayload = StoredStatusPayload & {
+  apiVersion: typeof ADAPTER_API_VERSION;
+};
+
+/** An incompatible or unversioned snapshot is unavailable, never guessed at. */
+export async function readStatus(
+  sessionID?: string,
+): Promise<StatusPayload | null> {
+  const snapshot = await readStoredStatus(sessionID);
+  return snapshot?.apiVersion === ADAPTER_API_VERSION
+    ? (snapshot as StatusPayload)
+    : null;
+}
 
 /** Same-machine locations for change notifications, not a remote transport. */
 export function memoryStatusPaths() {

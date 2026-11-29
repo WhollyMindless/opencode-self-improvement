@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
 import {
+  ADAPTER_API_VERSION,
+  assertAdapterApiVersion,
   type ContextEvent,
   type HostCapabilities,
   type LifecycleHandlers,
@@ -15,11 +17,18 @@ import {
   type ToolResultEvent,
 } from "opencode-self-improvement/host";
 import {
+  ADAPTER_API_VERSION as STATUS_API_VERSION,
+  assertAdapterApiVersion as assertStatusApiVersion,
   memoryStatusPaths,
   readBlockedWrites,
   readStatus,
 } from "opencode-self-improvement/status";
 
+assert.equal(ADAPTER_API_VERSION, "0.1.0");
+assert.equal(STATUS_API_VERSION, "0.1.0");
+assertAdapterApiVersion("0.1.0");
+assertStatusApiVersion("0.1.0");
+assert.throws(() => assertStatusApiVersion("0.2.0"), /Adapter API mismatch/);
 assert.equal(memoryDirectory(), process.env.OPENCODE_MEMORY_DIR);
 assert.equal(memoryStatusPaths().root, memoryDirectory());
 for (const command of ["repo-init", "memory-report"] as const)
@@ -48,6 +57,7 @@ const capabilities: Omit<HostCapabilities, "capture"> = {
   shutdown: { cooperative: "awaited", forcedExit: "no-cleanup" },
 };
 const host: MemoryHost = {
+  apiVersion: "0.1.0",
   harness: "external-fixture",
   capabilities,
   tools: {
@@ -72,6 +82,12 @@ const config: MemorySetupOptions = {
   directory,
   options: { autoCapture: false },
 };
+await assert.rejects(
+  setupMemory({ ...host, apiVersion: "0.0.0" }, config),
+  /Adapter API mismatch/,
+);
+assert.equal(tools.size, 0);
+assert.equal(Boolean(handlers), false);
 const runtime: MemoryRuntime = await setupMemory(host, config);
 const fact =
   "When azurite deployment reports a stale manifest: rebuild the project manifest using the cobalt queue before retrying the release.";
@@ -120,6 +136,10 @@ try {
     };
     await handlers.context(request);
     assert.equal(system.join("\n").includes(fact), visible);
+    const status = await readStatus(identity.sessionID);
+    assert.equal(status?.apiVersion, "0.1.0");
+    assert.equal(status?.sessionID, identity.sessionID);
+    assert.equal(typeof status?.block, "string");
   }
   assert.equal(runtime.capabilities.capture.generation, false);
 } finally {

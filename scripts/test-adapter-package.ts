@@ -1,12 +1,15 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import {
   copyFileSync,
   existsSync,
+  linkSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
   realpathSync,
   rmSync,
+  unlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -78,10 +81,17 @@ try {
       include: ["consumer.ts"],
     }),
   );
-  copyFileSync(
-    join(root, "integration/adapter/consumer.ts"),
-    join(consumer, "consumer.ts"),
+  const fixture = join(root, "integration/adapter/fixtures/api-0.1.0");
+  const source = readFileSync(join(fixture, "consumer.ts"), "utf8").replaceAll(
+    "\r\n",
+    "\n",
   );
+  assert.equal(
+    createHash("sha256").update(source).digest("hex"),
+    readFileSync(join(fixture, "consumer.sha256"), "utf8").trim(),
+    "The API baseline fixture changed; retain old fixtures when evolving the contract",
+  );
+  copyFileSync(join(fixture, "consumer.ts"), join(consumer, "consumer.ts"));
   await run("Install consumer dependencies", [
     process.execPath,
     "install",
@@ -148,6 +158,11 @@ try {
   config.compilerOptions.jsxImportSource = "@opentui/solid";
   config.include.push(
     ...adapters.map(({ name }) => `node_modules/${name}/src/**/*`),
+    "reject-version.ts",
+  );
+  copyFileSync(
+    join(root, "integration/adapter/reject-version.ts"),
+    join(consumer, "reject-version.ts"),
   );
   await Bun.write(join(consumer, "tsconfig.json"), JSON.stringify(config));
   await run("Typecheck every extracted adapter including OpenCode TUI", [
@@ -155,6 +170,27 @@ try {
     join(consumer, "node_modules/typescript/bin/tsc"),
     "--project",
     "tsconfig.json",
+  ]);
+  // Fault injection is confined to the installed fixture, then loaded in a fresh process.
+  const versionFile = join(installed, "src/host/api-version.ts");
+  const versionSource = readFileSync(versionFile, "utf8");
+  assert(versionSource.includes('ADAPTER_API_VERSION = "0.1.0"'));
+  // Package managers may hardlink installs to their cache; replace this inode first.
+  const cachedVersion = join(work, "cached-version.ts");
+  linkSync(versionFile, cachedVersion);
+  unlinkSync(versionFile);
+  writeFileSync(
+    versionFile,
+    versionSource.replace(
+      'ADAPTER_API_VERSION = "0.1.0"',
+      'ADAPTER_API_VERSION = "0.2.0"',
+    ),
+  );
+  assert.equal(readFileSync(cachedVersion, "utf8"), versionSource);
+  env.OPENCODE_MEMORY_DIR = join(work, "mismatch-memory");
+  await run("Reject incompatible engine in all extracted adapters", [
+    process.execPath,
+    "reject-version.ts",
   ]);
 } finally {
   assert.equal(dirname(realpathSync(work)), parent);

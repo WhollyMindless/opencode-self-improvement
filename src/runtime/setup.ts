@@ -26,13 +26,15 @@ import { bunFloorWarning } from "../core/runtime.ts";
 import { recordStartup } from "./startup.ts";
 import { attributedHost } from "./harness.ts";
 import { harnessName, withHarness } from "../telemetry/harness.ts";
+import { assertAdapterApiVersion } from "../host/api-version.ts";
 
 let bunFloorChecked = false;
 
-export function setupMemory(
+export async function setupMemory(
   host: MemoryHost,
   config: MemorySetupOptions = {},
 ): Promise<MemoryRuntime> {
+  assertAdapterApiVersion(host.apiVersion);
   const harness = harnessName(host.harness);
   return withHarness(harness, async () => {
     const runtime = await setupAttributedMemory(attributedHost(host), config);

@@ -11,6 +11,7 @@ import type {
   MemoryTool,
 } from "opencode-self-improvement/host";
 import {
+  assertAdapterApiVersion,
   type CaptureLifetime,
   reportCaptureDisabled,
   setupMemory,
@@ -31,6 +32,8 @@ import { appendPull, observedToolResults, textContent } from "./delivery.ts";
 import { ohMyPiCaptureLifetime } from "./lifetime.ts";
 import { sessionUsage } from "./usage.ts";
 
+const REQUIRED_API_VERSION = "0.1.0";
+
 export function createOhMyPiMemory<C extends OmpContext = OmpContext>(
   config: {
     capture?: (ctx: C) => OmpCaptureBinding | undefined;
@@ -40,6 +43,7 @@ export function createOhMyPiMemory<C extends OmpContext = OmpContext>(
   } = {},
 ) {
   return async function ohMyPiMemory(pi: OmpAPI<C>): Promise<void> {
+    assertAdapterApiVersion(REQUIRED_API_VERSION);
     const options = memoryOptions(config.options);
     let lifetime: CaptureLifetime | undefined;
     let captureUnavailable = false;
@@ -142,6 +146,7 @@ export function createOhMyPiMemory<C extends OmpContext = OmpContext>(
       runtime = await setupMemory(
         {
           harness: "oh-my-pi",
+          apiVersion: REQUIRED_API_VERSION,
           capabilities: ohMyPiCapabilities,
           tools: {
             directories: {},
