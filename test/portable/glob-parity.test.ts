@@ -1,4 +1,4 @@
-// #612 acceptance: the runtime-neutral primitives that replaced Bun.file,
+// The runtime-neutral primitives that replaced Bun.file,
 // Bun.Glob and Bun.spawnSync on the store paths must behave like what they
 // replaced. This test runs on Bun (the dev/test runtime) so it can diff the
 // shims against the REAL Bun APIs on the exact patterns the store uses

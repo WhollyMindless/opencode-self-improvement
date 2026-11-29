@@ -1,13 +1,12 @@
 // Pi's published launcher is a Node program: `bin.pi` points at
 // dist/bundle/cli.js, whose shebang is `#!/usr/bin/env node`, and the manifest
 // declares engines.node >=22.19.0. A new user installs this package and then
-// launches Pi the way Pi told them to — with Node. (#612)
-//
-// This file pins that contract: the Node-launched session must come up with
-// memory ON. The store runs on `node:sqlite` and the file, glob and process
-// primitives are Node-native, so no Bun is involved anywhere in this test's
-// session — the suite's runner being Bun is an accident of the dev machine,
-// not part of the runtime story.
+// launches Pi the way Pi told them to — with Node. This file pins that
+// contract: the Node-launched session must come up with memory ON. The store
+// locks through `node:sqlite` and the file, glob and process primitives are
+// Node-native, so no Bun is involved anywhere in this test's session — the
+// suite's runner being Bun is an accident of the dev machine, not part of the
+// runtime story.
 //
 // The Bun-launched control is installation.test.ts: it installs the same
 // packed tarball and asserts every name in MEMORY_TOOLS is offered. This file
@@ -158,8 +157,9 @@ test("the Node launcher starts with the plugin installed: session alive, memory 
   // `memory_remember` quotes it, so the write gate can honour the row. This
   // single turn exercises the whole write chain INSIDE the Node process:
   // tool dispatch, the gate, the store lock on node:sqlite (BEGIN IMMEDIATE
-  // is the correctness mechanism), and the atomic publish + rename. Before
-  // #612 this turn was the failure mode in #571: print mode could not write.
+  // is the correctness mechanism), and the atomic publish + rename. A
+  // print-mode session that cannot complete this write has no store, only
+  // the appearance of one.
   const token = `node-grounded-${Date.now()}`;
   const groundFile = join(g.projDir, "ground.txt");
   writeFileSync(groundFile, `ground token: ${token}\n`);
@@ -203,10 +203,9 @@ test("the Node launcher starts with the plugin installed: session alive, memory 
     env,
   );
 
-  // The host must come up. Two failure eras are pinned by this one expect:
-  // the adapter throwing at load (exit 1, zero events, "Hint: Start without
-  // extensions"), and the adapter declining to load on Node (exit 0 with a
-  // warning and no memory — the #615 stopgap this PR retires).
+  // Both failure modes are refused by this one expect: throwing at load
+  // (exit 1, zero events, "Hint: Start without extensions"), and silently
+  // declining to load under Node (exit 0 with a warning and no memory).
   expect(turn.exit, `stdout:\n${turn.stdout}\nstderr:\n${turn.stderr}`).toBe(0);
   expect(turn.stdout).toInclude("NODE-OK");
   expect(turn.stderr).not.toInclude("disabled");

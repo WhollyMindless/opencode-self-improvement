@@ -3,10 +3,9 @@
 //
 // The engine runs on both runtimes: the store locks through `node:sqlite`,
 // and the file, glob and process primitives are Node-native, so Pi's
-// published Node launcher loads this extension as-is. The former
-// Node-declines guard (#615) retired when #612 landed the port; integration
-// /pi/node-launcher.test.ts now pins the opposite contract — a Node-launched
-// session must come up with memory ON.
+// published Node launcher loads this extension as-is — plain `pi`, no Bun.
+// integration/pi/node-launcher.test.ts pins the contract: a Node-launched
+// session comes up with memory ON.
 //
 // What still holds from the guard's reasoning: Pi treats an extension that
 // throws while loading as fatal for the session — exit 1, no model call — so
