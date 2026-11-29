@@ -44,13 +44,22 @@ random store row, ranks 2–3 at 2.4x, and ranks 11–20 at 1.16x — noise agai
 0.129 null. The old default returned 17.7 rows per call, so most of the window
 was context nobody read.
 
-At limit 5, recall@1 and recall@3 are unchanged, precision rises 4.1% → 13.1%,
-and 74% of the returned characters disappear. Every gold row the cut dropped sat
-at ranks 6–20. Pass `limit` for a wider sweep ([#409](https://github.com/abogartz/opencode-self-improvement/issues/409)).
+The corrected historical evaluation in [#416](https://github.com/abogartz/opencode-self-improvement/pull/416)
+used 404 recorded queries with adjudicated full-text relevance labels. At limit
+20, 231 queries returned an answer; at limit 5, 216 did: 15 lost answers and none
+gained. The smaller window returned 69% fewer rows and 74% fewer non-answering
+rows. These are row counts, not character or token savings. In the held-out
+227-query subset, answer-containing windows fell from 131 to 125.
+
+The earlier precision headline was withdrawn because shrinking the denominator
+hid this loss of answers. The default trades context size against recall; pass
+`limit` for a wider sweep. These measurements describe the window-size change
+alone, not the current combination of filtering and deduplication, which needs
+its own evaluation.
 
 ## Caveats on the eval
 
-The dataset is synthetic — 52 memories and 105 queries about a fictional
+The keyword-matcher benchmark above uses a synthetic dataset — 52 memories and 105 queries about a fictional
 project — its class mix is deliberately adversarial, and scoring is
 single-gold. Read the numbers as a comparison between matchers on one fixed
 set, not as a prediction about your repository.

@@ -4,6 +4,10 @@
 
 Save your repo’s test command once, and OpenCode can recall it the next time you ask how to run tests. The plugin brings relevant memories into context automatically and stores them locally, scoped to your repo by default. You can inspect what it recalled and correct or undo a memory as the project changes.
 
+## Use with your harness
+
+Memories are plain files in one directory on your machine rather than state inside one agent, so the same memory can serve more than one harness. This package ships adapters for [OpenCode](https://opencode.ai), which the quick start below installs, and for [Pi](README.pi.md) and [oh-my-pi](README.oh-my-pi.md). All three read and write the same store: point them at the same `OPENCODE_MEMORY_DIR` and a convention you save in one is waiting for you in the others. The newer adapters cover less than OpenCode, and how much each one captures per turn depends on what its host allows at shutdown, so their pages spell out what applies. Using something else? [Writing an adapter](docs/reference/adapters.md) explains the seam — one interface of six members, two of them optional, with the Pi-family adapters as worked examples.
+
 ## Quick start
 
 **Before you install.** Auto-capture is on by default. At turn-end and compaction it can send conversation content to your configured model after a best-effort credential scrub. [See what it sends and how to opt out](#auto-capture).
@@ -21,13 +25,6 @@ Restart OpenCode. For the desktop app, run `opencode service restart`.
 3. Use `/memory` in the terminal UI or `/memory-report` in chat to see what memory reached the session.
 
 To seed your repo's build, test, lint, and typecheck commands, run `/repo-init` in OpenCode. Use `/repo-init force` after a refactor. [See manual, pinned, and checkout installs](docs/reference/install.md).
-
-Upstream Pi: see [installation and compatibility](README.pi.md).
-
-An [unreleased oh-my-pi adapter](README.oh-my-pi.md) is available on this
-work branch. It shares the memory store and provides tools, prompt context, and
-contextual tool pulls, and automatic turn-end capture; the OpenCode features
-described below do not all apply to it.
 
 ![Ten-second demo: remember, recall, correct, undo](docs/assets/demo.gif)
 *Scripted turns using the real plugin and store with a fake model. Regenerate with `vhs demo.tape`.*
