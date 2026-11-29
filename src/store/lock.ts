@@ -50,7 +50,6 @@
 // correctness mechanism for the whole store, so a silently unserialised store
 // on a share was the worse option.
 
-import { Database } from "bun:sqlite";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { chmod, unlink } from "node:fs/promises";
 import {
@@ -62,6 +61,7 @@ import {
   resolve,
   sep,
 } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { ensureDir } from "../core/logfmt/publish.ts";
 import { record } from "../telemetry/record.ts";
 
@@ -209,7 +209,7 @@ function waitForTurn(waiters: Set<() => void>, ms: number): Promise<boolean> {
  * attempt).
  */
 interface Pinned {
-  db: Database;
+  db: DatabaseSync;
   /** Sections currently open on this connection; never evict while non-zero. */
   inUse: number;
 }
@@ -217,7 +217,7 @@ interface Pinned {
 const lockDbs = new Map<string, Pinned>();
 const MAX_CACHED_LOCKS = 64;
 
-function cacheLock(dbPath: string, db: Database): void {
+function cacheLock(dbPath: string, db: DatabaseSync): void {
   lockDbs.set(dbPath, { db, inUse: 0 });
   if (lockDbs.size <= MAX_CACHED_LOCKS) return;
   for (const [path, pinned] of lockDbs) {
@@ -285,12 +285,19 @@ const heldLocks = new AsyncLocalStorage<ReadonlySet<string>>();
  *
  * SQLITE_BUSY is 5 and every extension is 5 | (kind << 8), so the low byte is
  * the class.
+ *
+ * `node:sqlite` reports differently from `bun:sqlite`: every SQLite failure
+ * carries the generic name `ERR_SQLITE_ERROR` on `code` and the EXTENDED
+ * SQLite number on `errcode` (5 for plain busy, 261 for BUSY_RECOVERY). The
+ * name check therefore only consumes real `SQLITE_*` names; anything else
+ * falls to the numeric class, which both shapes agree on.
  */
 function contention(err: unknown): boolean {
-  const e = err as { code?: string; errno?: number } | null;
-  if (typeof e?.code === "string") {
+  const e = err as { code?: string; errno?: number; errcode?: number } | null;
+  if (typeof e?.code === "string" && e.code.startsWith("SQLITE_")) {
     return e.code === "SQLITE_BUSY" || e.code.startsWith("SQLITE_BUSY_");
   }
+  if (typeof e?.errcode === "number") return (e.errcode & 0xff) === 5;
   return typeof e?.errno === "number" && (e.errno & 0xff) === 5;
 }
 
@@ -312,8 +319,13 @@ function contention(err: unknown): boolean {
  * storage failure into a loop.
  */
 function staleHandle(err: unknown): boolean {
-  const e = err as { code?: string; errno?: number } | null;
-  if (typeof e?.code === "string") return e.code.startsWith("SQLITE_IOERR");
+  const e = err as { code?: string; errno?: number; errcode?: number } | null;
+  if (typeof e?.code === "string" && e.code.startsWith("SQLITE_")) {
+    return e.code.startsWith("SQLITE_IOERR");
+  }
+  // `node:sqlite` puts the extended number on `errcode`; `bun:sqlite` on
+  // `errno`. The low byte is the class in both.
+  if (typeof e?.errcode === "number") return (e.errcode & 0xff) === 10;
   // SQLITE_IOERR is 10 and its extensions keep the class in the low byte.
   return typeof e?.errno === "number" && (e.errno & 0xff) === 10;
 }
@@ -343,7 +355,7 @@ async function harden(dbPath: string): Promise<void> {
 async function lockDatabase(
   dbPath: string,
   deadline: number,
-): Promise<Database | undefined> {
+): Promise<DatabaseSync | undefined> {
   const cached = lockDbs.get(dbPath);
   if (cached) {
     // Touch: this directory is in use, so it moves to the protected end of the
@@ -353,9 +365,9 @@ async function lockDatabase(
     return cached.db;
   }
   await ensureDir(dirname(dbPath));
-  let db: Database;
+  let db: DatabaseSync;
   try {
-    db = new Database(dbPath);
+    db = new DatabaseSync(dbPath);
   } catch (err) {
     // SQLite flattens a refused open to "unable to open database file" and
     // drops the errno, so a store the user cannot write to — an ACL denial on
@@ -372,7 +384,7 @@ async function lockDatabase(
     // and would park the host's event loop for up to busy_timeout. The wait
     // policy stays ours — async, bounded, and sharing one budget with the FIFO
     // hand-off above.
-    db.run("PRAGMA busy_timeout = 0");
+    db.exec("PRAGMA busy_timeout = 0");
     if (!(await ensureLockJournal(db, dbPath, deadline))) {
       db.close();
       return undefined;
@@ -385,10 +397,13 @@ async function lockDatabase(
   await harden(dbPath);
   return db;
 }
-const journalMode = (db: Database): string =>
+const journalMode = (db: DatabaseSync): string =>
   String(
-    (db.query("PRAGMA journal_mode").get() as { journal_mode?: string } | null)
-      ?.journal_mode ?? "",
+    (
+      db.prepare("PRAGMA journal_mode").get() as {
+        journal_mode?: string;
+      } | null
+    )?.journal_mode ?? "",
   ).toLowerCase();
 
 /**
@@ -412,7 +427,7 @@ const journalMode = (db: Database): string =>
  * back per store, silently.
  */
 async function ensureLockJournal(
-  db: Database,
+  db: DatabaseSync,
   dbPath: string,
   deadline: number,
 ): Promise<boolean> {
@@ -423,7 +438,7 @@ async function ensureLockJournal(
     try {
       const mode = journalMode(db);
       if (mode === "delete") return true;
-      db.run("PRAGMA journal_mode = DELETE");
+      db.exec("PRAGMA journal_mode = DELETE");
       if (journalMode(db) === "delete") {
         // The conversion checkpoints and removes `-wal`, but `-shm` only goes
         // when the LAST WAL connection closes — and this connection, converted
@@ -481,7 +496,7 @@ async function holdLock<T>(
   let reconnected = false;
   while (db) {
     try {
-      db.run("BEGIN IMMEDIATE");
+      db.exec("BEGIN IMMEDIATE");
       break;
     } catch (err) {
       if (!contention(err)) {
@@ -521,7 +536,7 @@ async function holdLock<T>(
   } finally {
     if (pinned) pinned.inUse--;
     try {
-      db.run("ROLLBACK");
+      db.exec("ROLLBACK");
     } catch (err) {
       dropLockDatabase(dbPath);
       opts.onEvent?.("reset", Math.round(performance.now() - started));
