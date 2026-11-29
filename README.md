@@ -4,21 +4,9 @@
 
 Save your repo’s test command once, and OpenCode can recall it the next time you ask how to run tests. The plugin brings relevant memories into context automatically and stores them locally, scoped to your repo by default. You can inspect what it recalled and correct or undo a memory as the project changes.
 
-<!-- Stub for final polish. The setup guides are named, not linked: a relative link here must resolve in the checkout and ship in the published files list, and both guides arrive with the adapters. -->
+## Use with your harness
 
-## Your memory is not tied to one agent
-
-Memories are plain files in one directory outside your repository, scoped to your project by its git remote. Pi and oh-my-pi read and write the same store, so a convention saved in an OpenCode session is there when you open the same repo in either of them, and explicit global memories follow you across projects. Run the harnesses in the same project with the same `OPENCODE_MEMORY_DIR`.
-
-| Harness | Tested with | Notes |
-| --- | --- | --- |
-| OpenCode | 2.0.26+ | Reference harness. Ships the terminal memory panel. |
-| Pi | 1.7.0 | Launch under Bun. Setup: `README.pi.md` |
-| oh-my-pi | 19.2.1 | Launch under Bun. Setup: `README.oh-my-pi.md` |
-
-Adding a harness you use yourself means implementing one TypeScript interface: six members, two of them optional, in `src/host/runtime.ts`, with the Pi-family adapters as worked examples. MIT licensed, local files, no account and no server.
-
-Read and write paths are shared by every harness. How much each one captures per turn depends on what its host allows at shutdown.
+Memories are plain files in one directory on your machine rather than state inside one agent, so the same memory can serve more than one harness. This package ships adapters for [OpenCode](https://opencode.ai), which the quick start below installs, and for [Pi](README.pi.md) and [oh-my-pi](README.oh-my-pi.md). All three read and write the same store: point them at the same `OPENCODE_MEMORY_DIR` and a convention you save in one is waiting for you in the others. The newer adapters cover less than OpenCode, and how much each one captures per turn depends on what its host allows at shutdown, so their pages spell out what applies. Using something else? [Writing an adapter](docs/reference/adapters.md) explains the seam — one interface of six members, two of them optional, with the Pi-family adapters as worked examples.
 
 ## Quick start
 
@@ -37,13 +25,6 @@ Restart OpenCode. For the desktop app, run `opencode service restart`.
 3. Use `/memory` in the terminal UI or `/memory-report` in chat to see what memory reached the session.
 
 To seed your repo's build, test, lint, and typecheck commands, run `/repo-init` in OpenCode. Use `/repo-init force` after a refactor. [See manual, pinned, and checkout installs](docs/reference/install.md).
-
-Upstream Pi: see [installation and compatibility](README.pi.md).
-
-An [unreleased oh-my-pi adapter](README.oh-my-pi.md) is available on this
-work branch. It shares the memory store and provides tools, prompt context, and
-contextual tool pulls, and automatic turn-end capture; the OpenCode features
-described below do not all apply to it.
 
 ![Ten-second demo: remember, recall, correct, undo](docs/assets/demo.gif)
 *Scripted turns using the real plugin and store with a fake model. Regenerate with `vhs demo.tape`.*
