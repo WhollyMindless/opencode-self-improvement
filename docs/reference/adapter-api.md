@@ -74,9 +74,13 @@ the engine. The adapter's repository and the engine's repository can be separate
 their installed packages connect through the dependency and public export.
 
 The engine supports Node.js 22.19+ and Bun 1.4.0+, with local filesystem access
-and git. Node hosts do not need a Bun process bridge. Development and the
-package-boundary test runner use Bun; the host supplies its own SDK and model
-access. See the [runtime decision](../adr/0010-node-store-lock-node-and-bun-runtimes.md)
+and git. Public-entry consumers can typecheck with Node-only declarations;
+they do not need Bun typings or a Bun process bridge. The package exports
+TypeScript source, so Node consumers need a TypeScript loader. The package test
+uses `tsx`'s scoped `tsImport`, as the external dsh adapter does; this is a runtime
+dependency for that loading path, not a compiled-JavaScript export. Development
+and the package-boundary test runner use Bun; the host supplies its own SDK and
+model access. See the [runtime decision](../adr/0010-node-store-lock-node-and-bun-runtimes.md)
 for the supported runtime contracts.
 
 ## Setup and types
@@ -164,11 +168,14 @@ native command registration and SDK translation remain adapter-owned.
 ## Verify the package boundary
 
 Run `bun run test:adapter-package` in the engine checkout. It packs this revision,
-installs it into an independent temporary consumer with its own TypeScript/Bun
-types, and typechecks the fixed `api-0.1.0` consumer importing only public
-subpaths. Its SHA-256 digest (with LF line endings) detects fixture edits. Fresh Bun
-processes write a gated memory, recall and inject it after restart, verify that
-another project cannot see it, and check idempotent cleanup. This initial stage
+installs it into an independent temporary consumer with TypeScript and Node
+declarations, and typechecks the fixed `api-0.1.0` consumer importing only public
+subpaths with `NodeNext` resolution and `types: ["node"]`. Its SHA-256 digest
+(with LF line endings) detects fixture edits. Fresh Bun and Node processes run
+the unchanged consumer: read shipped commands, write a gated memory, recall and
+inject it after restart, verify that another project cannot see it, and check
+status and idempotent cleanup. The Node process uses a scoped `tsx` import and
+asserts that no Bun global exists. This initial stage
 requires no vendor host SDK, source link or live model.
 
 The versioned consumer fixes the expected API version, checks mismatch
@@ -180,7 +187,9 @@ compatibility between two independently released versions today.
 
 The same command then copies each production adapter's sources unchanged into
 its own package, packs and installs those packages beside the engine, installs
-their native SDK types, and typechecks every adapter including OpenCode's TUI.
+their native SDK types (including Bun types for Bun-native SDKs), and typechecks
+every adapter including OpenCode's TUI. This later SDK check is separate from
+the Node-only public-entry check.
 The engine's bundled adapter directory is removed first, so a private import or
 fallback to a bundled adapter cannot make this test pass. No checkout aliases or
 linked source trees are available to the consumer.

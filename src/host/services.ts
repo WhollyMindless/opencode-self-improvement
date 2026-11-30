@@ -1,3 +1,4 @@
+import { readFile } from "node:fs/promises";
 import { memoryRoot } from "../core/config/paths.ts";
 import { withHarness } from "../telemetry/harness.ts";
 import { recordSyncBestEffort } from "../telemetry/record.ts";
@@ -13,7 +14,7 @@ export type MemoryCommand = "repo-init" | "memory-report";
 export function readMemoryCommand(name: MemoryCommand): Promise<string> {
   if (name !== "repo-init" && name !== "memory-report")
     throw new Error("Unknown memory command");
-  return Bun.file(new URL(`../../command/${name}.md`, import.meta.url)).text();
+  return readFile(new URL(`../../command/${name}.md`, import.meta.url), "utf8");
 }
 
 export type CaptureSkipReason =

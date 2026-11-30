@@ -60,7 +60,8 @@ try {
       dependencies: { "opencode-self-improvement": `file:${tarball}` },
       devDependencies: {
         typescript: manifest.devDependencies.typescript,
-        "@types/bun": manifest.devDependencies["@types/bun"],
+        "@types/node": "24.10.1",
+        tsx: "4.21.0",
       },
     }),
   );
@@ -69,9 +70,9 @@ try {
     JSON.stringify({
       compilerOptions: {
         target: "ESNext",
-        module: "ESNext",
-        moduleResolution: "bundler",
-        types: ["bun"],
+        module: "NodeNext",
+        moduleResolution: "NodeNext",
+        types: ["node"],
         strict: true,
         noEmit: true,
         skipLibCheck: true,
@@ -105,19 +106,28 @@ try {
     "@oh-my-pi/pi-ai",
   ])
     assert.equal(existsSync(join(consumer, "node_modules", sdk)), false, sdk);
-  await run("Typecheck public API", [
+  await run("Typecheck public API with Node-only types", [
     process.execPath,
     join(consumer, "node_modules/typescript/bin/tsc"),
     "--project",
     "tsconfig.json",
   ]);
-  for (const mode of ["write", "read", "foreign"]) {
-    await run(`Fresh-process ${mode}`, [
-      process.execPath,
-      "consumer.ts",
-      mode,
-      join(work, mode === "foreign" ? "other" : "project"),
-    ]);
+  copyFileSync(
+    join(root, "integration/adapter/node-consumer.mjs"),
+    join(consumer, "node-consumer.mjs"),
+  );
+  for (const [runtime, command] of [
+    ["Bun", [process.execPath, "consumer.ts"]],
+    ["Node", ["node", "node-consumer.mjs"]],
+  ] as const) {
+    env.OPENCODE_MEMORY_DIR = join(work, `${runtime}-memory`);
+    for (const mode of ["write", "read", "foreign"]) {
+      await run(`Fresh ${runtime} process ${mode}`, [
+        ...command,
+        mode,
+        join(work, mode === "foreign" ? "other" : "project"),
+      ]);
+    }
   }
   const adapters = [];
   for (const adapter of ["pi", "oh-my-pi", "opencode"] as const) {
@@ -149,11 +159,15 @@ try {
     "add",
     "--dev",
     "--ignore-scripts",
+    `@types/bun@${manifest.devDependencies["@types/bun"]}`,
     ...sdkNames.map((name) => `${name}@${manifest.devDependencies[name]}`),
     `@oh-my-pi/pi-coding-agent@${omp.dependencies["@oh-my-pi/pi-coding-agent"]}`,
   ]);
   removeBundledAdapters(consumer);
   const config = await Bun.file(join(consumer, "tsconfig.json")).json();
+  config.compilerOptions.module = "ESNext";
+  config.compilerOptions.moduleResolution = "bundler";
+  config.compilerOptions.types = ["bun"];
   config.compilerOptions.jsx = "preserve";
   config.compilerOptions.jsxImportSource = "@opentui/solid";
   config.include.push(

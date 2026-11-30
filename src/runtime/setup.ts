@@ -93,8 +93,9 @@ async function setupAttributedMemory(
   // null = no Bun here (Pi on Node): the floor does not apply, stay silent.
   if (!bunFloorChecked) {
     bunFloorChecked = true;
+    const bun = (globalThis as { Bun?: { version?: string } }).Bun;
     const floorWarning = bunFloorWarning(
-      typeof Bun === "undefined" ? null : Bun.version,
+      bun === undefined ? null : bun.version,
     );
     if (floorWarning) console.warn(floorWarning);
   }
