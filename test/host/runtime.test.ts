@@ -47,6 +47,14 @@ describe("bunFloorWarning", () => {
     expect(bunFloorWarning("2.0.1")).toBeNull(); // future majors: not below, silent
   });
 
+  test("a host without Bun is reported as not-Bun, not as an unknown Bun", () => {
+    // Pi loads the plugin on Node. There is no Bun there, so the Bun
+    // floor is not this host's contract: passing null must stay silent, while
+    // undefined keeps meaning "on Bun, version unparseable" and still warns.
+    expect(bunFloorWarning(null)).toBeNull();
+    expect(warned(undefined)).toContain("unrecognized");
+  });
+
   test("comparison is numeric, not lexical: 1.10.0 passes the 1.4.0 floor", () => {
     expect(bunFloorWarning("1.10.0")).toBeNull();
     expect(bunFloorWarning("1.12.9")).toBeNull();

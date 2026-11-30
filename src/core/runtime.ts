@@ -30,9 +30,13 @@ function cmpTriples(a: readonly number[], b: readonly number[]): number {
 // could not be parsed; null when the version looks fine. Warn-only by design:
 // an old embedded bun should be visible, but must not stop memory from
 // loading. The caller decides how often to emit it (src/runtime/setup.ts: once).
+// `null` means the host has no Bun at all — Pi runs the plugin on Node, where
+// the Bun floor is not the host's contract and silence is the only truthful
+// answer; `undefined` keeps its distinct meaning of "on Bun, unreadable version".
 export function bunFloorWarning(
-  versionString: string | undefined,
+  versionString: string | undefined | null,
 ): string | null {
+  if (versionString === null) return null;
   const floor = MIN_BUN.join(".");
   const seen =
     typeof versionString === "string" ? parseBunVersion(versionString) : null;
