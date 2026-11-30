@@ -6,6 +6,8 @@
 import { existsSync } from "node:fs";
 import { open } from "node:fs/promises";
 import { basename, join } from "node:path";
+import { listGlob } from "../../core/runtime/glob.ts";
+import { readTextFile } from "../../core/runtime/fs.ts";
 import { HITS_FILENAME, memoryRoot } from "../../core/config/paths.ts";
 import { parseLine } from "../../core/logfmt/format.ts";
 import { readLines } from "../../core/logfmt/read.ts";
@@ -106,13 +108,12 @@ export function toMemory(
 }
 
 export async function memoryFiles(root = memoryRoot()): Promise<string[]> {
-  // Bun.Glob.scan throws ENOENT on a missing root; a fresh store must read as
-  // empty so the system-digest hook never throws (it runs on every request,
-  // including the compaction model call).
+  // listGlob throws ENOENT on a missing root, like the Bun.Glob it replaced;
+  // a fresh store must read as empty so the system-digest hook never throws
+  // (it runs on every request, including the compaction model call).
   if (!existsSync(root)) return [];
-  const glob = new Bun.Glob("*.logfmt");
   const files: string[] = [];
-  for await (const f of glob.scan(root)) {
+  for (const f of await listGlob(root, "*.logfmt")) {
     if (!RESERVED.has(f)) files.push(join(root, f));
   }
   return files.sort();
@@ -196,7 +197,7 @@ export async function filesHoldingTs(
   const prev = `${previousDayName(name.slice(0, 10))}.logfmt`;
   if (have.has(prev)) {
     const file = join(memoryRoot(), prev);
-    const text = await Bun.file(file).text();
+    const text = await readTextFile(file);
     if (text.includes(`ts=${ts}`)) out.push(file);
   }
   return out;

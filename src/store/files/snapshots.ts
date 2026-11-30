@@ -1,5 +1,6 @@
 // snapshots — split from src/memory.ts. Declaration bodies are unchanged.
 import { open, readFile } from "node:fs/promises";
+import { writePrivateBytes } from "../../core/runtime/fs.ts";
 import { basename, join } from "node:path";
 import { snapshotDir } from "../../core/config/paths.ts";
 import { type Fields, parseLine } from "../../core/logfmt/format.ts";
@@ -85,7 +86,7 @@ export async function snapshotFiles(files: string[]): Promise<string[]> {
       throw err;
     }
     const snap = await claimSnapshot(file);
-    await Bun.write(snap, contents);
+    await writePrivateBytes(snap, contents);
     snaps.push(snap);
   }
   return snaps;

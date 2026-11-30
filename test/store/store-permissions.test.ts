@@ -14,6 +14,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { memoryRoot } from "../../src/core/config/paths.ts";
+import { setPrivateWriteForTests } from "../../src/core/runtime/fs.ts";
 import {
   appendLog,
   ensureDir,
@@ -91,17 +92,14 @@ describe.skipIf(process.platform === "win32")("private store modes", () => {
     mkdirSync(root, { mode: 0o755 });
     const file = join(root, "2026-01-01.logfmt");
     writeFileSync(file, "old\n", { mode: 0o644 });
-    const original = Bun.write;
     const observed: string[] = [];
-    const spy = spyOn(Bun, "write").mockImplementation(
-      async (destination, data, options) => {
-        if (typeof destination === "string" && destination.startsWith(root)) {
-          observed.push(destination);
-          expect(mode(destination)).toBe(0o600);
-        }
-        return Reflect.apply(original, Bun, [destination, data, options]);
-      },
-    );
+    setPrivateWriteForTests(async (destination, data) => {
+      if (typeof destination === "string" && destination.startsWith(root)) {
+        observed.push(destination);
+        expect(mode(destination)).toBe(0o600);
+      }
+      await fs.promises.writeFile(destination, data);
+    });
     try {
       await writeAtomic(file, "new\n");
       const [snapshot] = await snapshotFiles([file]);
@@ -111,7 +109,7 @@ describe.skipIf(process.platform === "win32")("private store modes", () => {
       expect(mode(join(root, "snapshots"))).toBe(0o700);
       expect(readFileSync(snapshot, "utf8")).toBe("new\n");
     } finally {
-      spy.mockRestore();
+      setPrivateWriteForTests();
     }
   });
 
@@ -206,17 +204,14 @@ describe.skipIf(process.platform === "win32")("private store modes", () => {
       budget: 1200,
       store: { active: 1, superseded: 0, open: 0, scopes: 1, malformed: 0 },
     };
-    const original = Bun.write;
     let writes = 0;
-    const spy = spyOn(Bun, "write").mockImplementation(
-      async (destination, data, options) => {
-        if (typeof destination === "string" && destination.startsWith(root)) {
-          writes++;
-          expect(mode(destination)).toBe(0o600);
-        }
-        return Reflect.apply(original, Bun, [destination, data, options]);
-      },
-    );
+    setPrivateWriteForTests(async (destination, data) => {
+      if (typeof destination === "string" && destination.startsWith(root)) {
+        writes++;
+        expect(mode(destination)).toBe(0o600);
+      }
+      await fs.promises.writeFile(destination, data);
+    });
     try {
       await writeStatus(payload);
       expect(writes).toBe(2);
@@ -229,7 +224,7 @@ describe.skipIf(process.platform === "win32")("private store modes", () => {
       expect(mode(root)).toBe(0o700);
       expect(mode(join(root, "status"))).toBe(0o700);
     } finally {
-      spy.mockRestore();
+      setPrivateWriteForTests();
     }
   });
 

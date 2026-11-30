@@ -5,10 +5,8 @@ fourteen memory tools, relevant context, automatic turn-end and compaction captu
 native memory commands, and per-harness statistics. Memories can be shared with
 OpenCode using the same store and project directory.
 
-Tested with **oh-my-pi 19.2.1 and Bun 1.4.4**. Upstream Pi and dsh are not supported
-by this adapter. The implementation is under consideration in
-[PR #561](https://github.com/abogartz/opencode-self-improvement/pull/561);
-it is not yet in the published npm release.
+Tested with **oh-my-pi 19.2.1**; published since 0.40.0. Upstream Pi is served
+by [the Pi adapter](README.pi.md); dsh is not supported by this adapter.
 
 **Auto-capture is enabled by default in interactive/RPC sessions.** Print/JSON
 runs must fit the host shutdown grant; the default request deadline does not fit
@@ -17,35 +15,24 @@ selected model using conversation text after a best-effort credential scrub.
 Thinking blocks and raw tool results are excluded. Normal provider charges apply.
 Use `autoCapture: false` below to turn those calls off.
 
-## Install from this checkout
+## Install
 
-Check `bun --version` and `omp --version`. From this repository's directory:
+With oh-my-pi installed:
 
 ```sh
-bun install --frozen-lockfile
-omp plugin install .
+omp plugin install opencode-self-improvement
 omp plugin list
 ```
 
-Keep the checkout: oh-my-pi links to a local directory. **Restart oh-my-pi** after
-installing or updating the plugin. Launch it in the project whose memories you
-want to use. No separate capture wrapper or memory-specific API key is required;
-the host supplies its model SDK and credential resolver.
+**Restart oh-my-pi** after installing or updating the plugin. Launch it in the
+project whose memories you want to use. No separate capture wrapper or
+memory-specific API key is required; the host supplies its model SDK and
+credential resolver.
 
-For a fresh checkout of the review branch:
-
-```sh
-git clone https://github.com/abogartz/opencode-self-improvement.git opencode-memory
-cd opencode-memory
-git fetch origin pull/561/head:try-oh-my-pi
-git switch try-oh-my-pi
-bun install --frozen-lockfile
-omp plugin install .
-```
-
-These commands create a separate directory. If you already have a checkout, use
-that checkout's installation instructions above. For a packed installation that
-does not depend on the source checkout, see the
+To develop against this repository instead of the published package, run
+`bun install --frozen-lockfile` in the checkout and register it with
+`omp plugin install .`. Keep the checkout: oh-my-pi links to a local directory.
+For a packed installation that does not depend on a source checkout, see the
 [installation reference](docs/reference/oh-my-pi.md#install-a-packed-copy).
 
 ## Share an existing OpenCode store
