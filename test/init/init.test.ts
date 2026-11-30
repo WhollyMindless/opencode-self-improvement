@@ -23,6 +23,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { memoryRoot } from "../../src/core/config/paths.ts";
 import { resetState } from "../../src/core/state.ts";
+import { detectScripts } from "../../src/init/detect.ts";
 import { formatInit } from "../../src/init/format.ts";
 import { type InitSummary, runInit } from "../../src/init/run.ts";
 import { stampDir } from "../../src/init/stamp.ts";
@@ -128,6 +129,16 @@ describe("memory_init", () => {
   // and the command comes from the manifest. A clone directory named to match an
   // injection pattern used to promote with no quarantine tag and no provenance
   // marker, then ride into every later session of that repo.
+  test("a BOM-saved package.json still yields its scripts", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "osi-init-bom-"));
+    writeFileSync(
+      join(dir, "package.json"),
+      `\uFEFF${JSON.stringify({ scripts: { test: "vitest run" } })}`,
+    );
+    const found = await detectScripts(dir);
+    expect(found.some((r) => r.key === "test")).toBe(true);
+  });
+
   test("a directory name matching an injection pattern quarantines the script row", async () => {
     const nasty = join(root, "eval (x)");
     mkdirSync(nasty, { recursive: true });

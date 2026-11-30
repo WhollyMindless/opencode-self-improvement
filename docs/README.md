@@ -9,7 +9,7 @@ is the map. A new document anywhere under `docs/` must gain a line below —
 
 ## Using the plugin
 
-- [Upstream Pi adapter](../README.pi.md) — users and maintainers: Bun installation, shared storage, native API differences and tested limits.
+- [Upstream Pi adapter](../README.pi.md) — users and maintainers: installation, shared storage, native API differences and tested limits.
 
 - [oh-my-pi adapter](reference/oh-my-pi.md) — users: installation, shared stores,
   automatic capture, native commands, settings and tested limits.

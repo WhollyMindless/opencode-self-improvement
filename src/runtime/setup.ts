@@ -90,10 +90,11 @@ async function setupAttributedMemory(
   // Warn-once Bun floor check (same setup-time warning style as the
   // captureModel warnings below): the store code's
   // fs failure modes are Bun-version dependent, so flag an old host.
+  // null = no Bun here (Pi on Node): the floor does not apply, stay silent.
   if (!bunFloorChecked) {
     bunFloorChecked = true;
     const floorWarning = bunFloorWarning(
-      typeof Bun === "undefined" ? undefined : Bun.version,
+      typeof Bun === "undefined" ? null : Bun.version,
     );
     if (floorWarning) console.warn(floorWarning);
   }

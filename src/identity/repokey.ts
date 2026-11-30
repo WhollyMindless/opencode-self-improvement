@@ -17,6 +17,7 @@
 // everywhere — which keeps every upgrade non-breaking.
 import { createHash } from "node:crypto";
 import { lstatSync, realpathSync, statSync } from "node:fs";
+import { runCommandSync } from "../core/runtime/proc.ts";
 import { SESSION_CAP } from "../core/lru.ts";
 
 export interface RepoScope {
@@ -52,7 +53,7 @@ export function normalizeRemote(url: string): string {
 
 function git(args: string[], cwd: string): string | null {
   try {
-    const p = Bun.spawnSync(args, { cwd, stdout: "pipe", stderr: "ignore" });
+    const p = runCommandSync(args, { cwd, stderr: "ignore" });
     const out = p.stdout?.toString().trim();
     return p.exitCode === 0 && out ? out : null;
   } catch {

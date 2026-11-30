@@ -1,5 +1,6 @@
 // Daily-memory publication boundary and Windows availability tradeoff.
-import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
+import { afterEach, beforeEach, expect, test } from "bun:test";
+import { writeFile } from "node:fs/promises";
 import {
   closeSync,
   mkdirSync,
@@ -13,6 +14,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { memoryRoot } from "../../src/core/config/paths.ts";
+import { setPrivateWriteForTests } from "../../src/core/runtime/fs.ts";
 import { formatLine, parseLine } from "../../src/core/logfmt/format.ts";
 import { readLines } from "../../src/core/logfmt/read.ts";
 import { dateStr } from "../../src/core/time.ts";
@@ -61,27 +63,27 @@ test("a static unterminated row survives a subsequent daily append", async () =>
 
 test("readers retain the old file while the replacement is only partially written", async () => {
   writeFileSync(file, `${seed}\n`);
-  const originalWrite = Bun.write;
   let intercepted = false;
-  const spy = spyOn(Bun, "write").mockImplementation(
-    async (destination, data, options) => {
-      if (
-        typeof destination === "string" &&
-        destination.startsWith(`${file}.`) &&
-        destination.endsWith(".tmp")
-      ) {
-        intercepted = true;
-        expect(typeof data).toBe("string");
-        const text = String(data);
-        const cut = text.indexOf(input.content) + 3;
-        expect(cut).toBeGreaterThan(seed.length);
-        await originalWrite(destination, text.slice(0, cut));
-        expect(readFileSync(destination, "utf8").endsWith("\n")).toBe(false);
-        expect(await readLines(file)).toEqual([seed]);
-      }
-      return Reflect.apply(originalWrite, Bun, [destination, data, options]);
-    },
-  );
+  // The seam is the publication's own write step (src/core/runtime/fs.ts):
+  // cut the bytes mid-write into the tmp the publisher already created, then
+  // assert readers still see ONLY the old file until the rename.
+  setPrivateWriteForTests(async (destination, data) => {
+    if (
+      typeof destination === "string" &&
+      destination.startsWith(`${file}.`) &&
+      destination.endsWith(".tmp")
+    ) {
+      intercepted = true;
+      expect(typeof data).toBe("string");
+      const text = String(data);
+      const cut = text.indexOf(input.content) + 3;
+      expect(cut).toBeGreaterThan(seed.length);
+      await writeFile(destination, text.slice(0, cut));
+      expect(readFileSync(destination, "utf8").endsWith("\n")).toBe(false);
+      expect(await readLines(file)).toEqual([seed]);
+    }
+    await writeFile(destination, data);
+  });
   try {
     const ts = await appendMemory(input);
     expect(intercepted).toBe(true);
@@ -95,7 +97,7 @@ test("readers retain the old file while the replacement is only partially writte
       ),
     ).toEqual([]);
   } finally {
-    spy.mockRestore();
+    setPrivateWriteForTests();
   }
 });
 

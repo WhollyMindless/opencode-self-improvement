@@ -28,6 +28,7 @@
 // restore exactly as it was.
 import { lstat, readFile, realpath, stat } from "node:fs/promises";
 import { basename, isAbsolute, join, relative, resolve } from "node:path";
+import { listGlob } from "../core/runtime/glob.ts";
 import { deletionsFile, snapshotDir } from "../core/config/paths.ts";
 import { parseLine } from "../core/logfmt/format.ts";
 import {
@@ -74,18 +75,13 @@ export interface SnapshotInfo {
 }
 
 export async function listSnapshots(): Promise<SnapshotInfo[]> {
-  const glob = new Bun.Glob("*.logfmt");
   const out: SnapshotInfo[] = [];
   try {
-    for await (const f of glob.scan(snapshotDir())) {
+    for (const f of await listGlob(snapshotDir(), "*.logfmt")) {
       if (!matchSnapshotName(f)) continue;
-      const info = Bun.file(join(snapshotDir(), f));
-      out.push({
-        file: join(snapshotDir(), f),
-        name: f,
-        bytes: info.size,
-        mtime: info.lastModified ?? 0,
-      });
+      const file = join(snapshotDir(), f);
+      const st = await stat(file);
+      out.push({ file, name: f, bytes: st.size, mtime: st.mtimeMs });
     }
   } catch {
     return [];

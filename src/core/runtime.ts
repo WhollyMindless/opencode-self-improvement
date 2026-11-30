@@ -4,11 +4,13 @@
 // version-divergent failure modes — e.g. DirHandle.close() behaves differently
 // on some Bun+Windows combos — so an old host shows up as odd memory errors,
 // not as a clean "unsupported" signal. MIN_BUN is the lower bound of the Bun
-// versions this repo has actually been run against: 1.3.10 and 1.4.4. Pure
+// versions this repo has actually been run against. The store imports
+// `node:sqlite`, which Bun first ships in 1.4.0, so the floor is the lowest
+// version the store can load, not merely the lowest ever run here. Pure
 // module: nothing here reads the environment; the caller (src/runtime/setup.ts)
 // injects the version string, so these helpers are unit-testable anywhere.
 
-export const MIN_BUN: readonly [number, number, number] = [1, 3, 0];
+export const MIN_BUN: readonly [number, number, number] = [1, 4, 0];
 
 // Pulls the first x.y.z triple out of a version string: "1.4.4",
 // "v1.4.4-canary" and "bun-v1.4.4" all parse; junk or a partial version
@@ -28,9 +30,13 @@ function cmpTriples(a: readonly number[], b: readonly number[]): number {
 // could not be parsed; null when the version looks fine. Warn-only by design:
 // an old embedded bun should be visible, but must not stop memory from
 // loading. The caller decides how often to emit it (src/runtime/setup.ts: once).
+// `null` means the host has no Bun at all — Pi runs the plugin on Node, where
+// the Bun floor is not the host's contract and silence is the only truthful
+// answer; `undefined` keeps its distinct meaning of "on Bun, unreadable version".
 export function bunFloorWarning(
-  versionString: string | undefined,
+  versionString: string | undefined | null,
 ): string | null {
+  if (versionString === null) return null;
   const floor = MIN_BUN.join(".");
   const seen =
     typeof versionString === "string" ? parseBunVersion(versionString) : null;

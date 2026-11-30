@@ -3,6 +3,7 @@
 // log. Field order is preserved on write so chains are diffable.
 import { dirname } from "node:path";
 import { mkdir, open, rename, stat, unlink } from "node:fs/promises";
+import { writePrivateBytes } from "../runtime/fs.ts";
 import { constants } from "node:fs";
 import { tightenDirectory } from "../permissions.ts";
 import { IS_WINDOWS } from "./format.ts";
@@ -82,7 +83,7 @@ export async function writeAtomic(
     const handle = await open(tmp, "wx", 0o600);
     claimed = true;
     await handle.close();
-    await Bun.write(tmp, content);
+    await writePrivateBytes(tmp, content);
     await handoverRename(tmp, file, since);
   } catch (err) {
     if (claimed) await unlink(tmp).catch(() => undefined);

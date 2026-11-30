@@ -165,6 +165,15 @@ jobs:
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version: 1.4.4
+      # integration/pi/node-launcher.test.ts runs Pi's bundle on the interpreter
+      # users actually have. Pi 1.7.0 declares engines.node >=22.19.0 and its
+      # bundle does not parse below Node 22 (`node:module` has no
+      # enableCompileCache there), so the suite must not inherit whatever Node
+      # the runner image happens to ship — that turns a real guard into an
+      # image-version flake.
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "22"
       - run: bun install --frozen-lockfile
       - run: bun install --cwd integration/pi --frozen-lockfile
       - run: bun install --cwd integration/oh-my-pi --frozen-lockfile

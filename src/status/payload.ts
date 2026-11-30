@@ -15,6 +15,7 @@
 // sees no status files (it says so) — the RPC surface is the planned follow-up.
 import { preparePrivateFile } from "../core/permissions.ts";
 import { readFile } from "node:fs/promises";
+import { writePrivateBytes } from "../core/runtime/fs.ts";
 import type { Attribution } from "../inject/attribution.ts";
 import type { DroppedEvidenceWrites } from "../telemetry/record.ts";
 import {
@@ -184,7 +185,7 @@ export async function writeJson(
 ): Promise<boolean> {
   try {
     preparePrivateFile(path);
-    await Bun.write(path, JSON.stringify(p, null, 2) + "\n");
+    await writePrivateBytes(path, JSON.stringify(p, null, 2) + "\n");
     return true;
   } catch {
     return false; // swallow — surfaces degrade to "no data", the session does not

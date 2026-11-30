@@ -37,18 +37,25 @@ describe("parseBunVersion", () => {
 });
 
 describe("bunFloorWarning", () => {
-  test("the floor is the documented [1, 3, 0] lower bound", () => {
-    expect(MIN_BUN).toEqual([1, 3, 0]);
+  test("the floor is the documented [1, 4, 0] lower bound", () => {
+    expect(MIN_BUN).toEqual([1, 4, 0]);
   });
 
   test("versions at or above the floor stay silent, including the two this repo runs on", () => {
-    expect(bunFloorWarning("1.3.0")).toBeNull(); // floor itself is inclusive
-    expect(bunFloorWarning("1.3.10")).toBeNull(); // system bun
+    expect(bunFloorWarning("1.4.0")).toBeNull(); // floor itself is inclusive
     expect(bunFloorWarning("1.4.4")).toBeNull(); // bun embedded in current opencode
     expect(bunFloorWarning("2.0.1")).toBeNull(); // future majors: not below, silent
   });
 
-  test("comparison is numeric, not lexical: 1.10.0 passes the 1.3.0 floor", () => {
+  test("a host without Bun is reported as not-Bun, not as an unknown Bun", () => {
+    // Pi loads the plugin on Node. There is no Bun there, so the Bun
+    // floor is not this host's contract: passing null must stay silent, while
+    // undefined keeps meaning "on Bun, version unparseable" and still warns.
+    expect(bunFloorWarning(null)).toBeNull();
+    expect(warned(undefined)).toContain("unrecognized");
+  });
+
+  test("comparison is numeric, not lexical: 1.10.0 passes the 1.4.0 floor", () => {
     expect(bunFloorWarning("1.10.0")).toBeNull();
     expect(bunFloorWarning("1.12.9")).toBeNull();
   });
@@ -57,15 +64,20 @@ describe("bunFloorWarning", () => {
     const w = warned("1.2.40");
     expect(w.startsWith("[opencode-self-improvement]")).toBe(true);
     expect(w).toContain("1.2.40");
-    expect(w).toContain("1.3.0");
+    expect(w).toContain("1.4.0");
     expect(w).toContain("memory features may misbehave");
     expect(w.split("\n")).toHaveLength(1); // one line, one sentence
+  });
+
+  test("the last 1.3.x warns: its runtime has no node:sqlite for the store", () => {
+    expect(warned("1.3.14")).toContain("1.3.14");
+    expect(warned("1.3.0")).toContain("1.3.0");
   });
 
   test("a missing version (non-Bun host) warns like an unknown one", () => {
     const w = warned(undefined);
     expect(w.startsWith("[opencode-self-improvement]")).toBe(true);
-    expect(w).toContain("1.3.0");
+    expect(w).toContain("1.4.0");
     expect(w).toContain("memory features may misbehave");
     expect(w.split("\n")).toHaveLength(1);
   });
@@ -73,7 +85,7 @@ describe("bunFloorWarning", () => {
   test("an unparseable version warns and quotes what it saw", () => {
     const w = warned("1.3-canary");
     expect(w).toContain('"1.3-canary"'); // quoted so empty/odd strings stay visible
-    expect(w).toContain("1.3.0");
+    expect(w).toContain("1.4.0");
     expect(w.split("\n")).toHaveLength(1);
   });
 });
