@@ -73,9 +73,11 @@ engine version containing this API. Do not publish a checkout link or copy of
 the engine. The adapter's repository and the engine's repository can be separate;
 their installed packages connect through the dependency and public export.
 
-The engine still requires Bun (including `bun:sqlite`), local filesystem access
-and git. A Node-only host needs an explicitly designed Bun process bridge; this
-export does not provide one. The host supplies its own SDK and model access.
+The engine supports Node.js 22.19+ and Bun 1.4.0+, with local filesystem access
+and git. Node hosts do not need a Bun process bridge. Development and the
+package-boundary test runner use Bun; the host supplies its own SDK and model
+access. See the [runtime decision](../adr/0010-node-store-lock-node-and-bun-runtimes.md)
+for the supported runtime contracts.
 
 ## Setup and types
 
