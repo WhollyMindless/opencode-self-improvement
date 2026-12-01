@@ -38,12 +38,18 @@ export const CAPTURE_DROP_REASONS = [
 export type CaptureDropReason = (typeof CAPTURE_DROP_REASONS)[number];
 
 /**
- * Cause recorded when the adapter itself disables capture before any turn
- * runs. It doubles as the `plugin_load` heartbeat's `capture=` state so the
- * report names the plugin's own decision instead of blaming the user's
- * `autoCapture` switch.
+ * Causes recorded when the adapter itself disables capture before any turn
+ * runs. Each one doubles as the `plugin_load` heartbeat's `capture=` state so
+ * the report names the plugin's own decision instead of blaming the user's
+ * `autoCapture` switch. The human report renders each one (report.ts keys its
+ * renderings off this list), so a new cause must arrive with a rendering:
+ * unrendered, it falls through to the "another plugin version wrote it" line —
+ * a claim this very build would be lying about, since it defines the cause.
+ * The enumeration test in test/status/status.test.ts refuses a cause that
+ * borrows a stranger's line.
  */
-export type CaptureDisabledReason = "unverified_host_lifetime";
+export const CAPTURE_DISABLED_REASONS = ["unverified_host_lifetime"] as const;
+export type CaptureDisabledReason = (typeof CAPTURE_DISABLED_REASONS)[number];
 
 export interface MemoryCaptureHost {
   readonly lifetime?: CaptureLifetime;

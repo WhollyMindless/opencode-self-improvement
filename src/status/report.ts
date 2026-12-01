@@ -185,8 +185,25 @@ const CAPTURE_DROP_LINES: Record<CaptureDropReason, string> = {
  * the pipeline never ran. `unknown` distinguishes "no heartbeat in the
  * evidence files" from a heartbeat naming a state this build cannot
  * recognize — old and new copies share evidence files.
+ *
+ * The host-queue loss line is appended ONCE, after the ladder, never inside a
+ * case body: it answers "what was lost", a different fact from the ladder's
+ * "why nothing ran", and the two can come from different sessions or plugin
+ * versions sharing one 30-day window. An append tucked into one branch hides
+ * the loss wherever the ladder lands instead — the `off` heartbeat of the
+ * newest session does not erase a queue the older one saturated.
  */
 export function captureLines(c: CaptureHealth): string[] {
+  const lost = c.lastDropped
+    ? [
+        `  auto-capture: ${CAPTURE_DROP_LINES[c.lastDropped.reason]}; last lost ${ago(c.lastDropped.at)}`,
+      ]
+    : [];
+  return [...captureStateLines(c), ...lost];
+}
+
+/** The evidence ladder alone, without the host-queue loss line. */
+function captureStateLines(c: CaptureHealth): string[] {
   switch (c.state) {
     case "off":
       return ["  auto-capture: off (autoCapture: false)"];
@@ -207,22 +224,12 @@ export function captureLines(c: CaptureHealth): string[] {
         "  auto-capture: switch_mismatch — captureOnCompact is on but autoCapture is false; nothing fires",
       ];
     case "on": {
-      // A host-queue loss answers "what was lost", which is a different fact
-      // from the ladder's "why nothing ran". It rides alongside every line
-      // this branch can print, outside the ladder — a saturated pipeline
-      // keeps its alive line, and the overflow never borrows an inert one.
-      const lost = c.lastDropped
-        ? [
-            `  auto-capture: ${CAPTURE_DROP_LINES[c.lastDropped.reason]}; last lost ${ago(c.lastDropped.at)}`,
-          ]
-        : [];
       if (
         c.lastTerminal &&
         (!c.lastStarted || c.lastTerminal.at >= c.lastStarted)
       )
         return [
           `  auto-capture: on, last outcome ${c.lastTerminal.reason}, ${c.rows} rows, ${c.blocked} refused`,
-          ...lost,
         ];
       // Inert means NO execution evidence at all: no candidate line and no
       // `capture_lag` completion receipt. A successful capture whose model
@@ -249,21 +256,17 @@ export function captureLines(c: CaptureHealth): string[] {
         if (c.lastStarted)
           return [
             "  auto-capture: ARMED — a pass reached the model call but recorded no verdict; the turn-end event arrived and the pass did not complete.",
-            ...lost,
           ];
         if (c.arrivedWithoutStart)
           return [
             "  auto-capture: ARMED BUT NEVER STARTED — a turn-end event reached the plugin and nothing skipped it; no pass began, so the turn was lost between arrival and start.",
-            ...lost,
           ];
         if (c.lastMissed)
           return [
             "  auto-capture: ARMED BUT NEVER FIRED — no turn-end event was observed before disposal; this state has not been seen on a released host (an idle restart also produces it).",
-            ...lost,
           ];
         return [
-          "  auto-capture: ARMED BUT NEVER FIRED — capture is on, no auto_capture_* or capture_lag lines in the last 30d",
-          ...lost,
+          "  auto-capture: ARMED BUT NEVER FIRED — capture is on, no capture pass or completion evidence in the last 30d",
         ];
       }
       const fired = c.lastFired ?? c.lastExecuted;
@@ -272,14 +275,14 @@ export function captureLines(c: CaptureHealth): string[] {
           ((c.cappedPasses ?? 0) > 0
             ? ` — corpus truncated on ${c.cappedPasses}/${c.passes} scan passes; scan restatements are a floor and rows an upper bound over a partial corpus`
             : ""),
-        ...lost,
       ];
     }
     default:
       // A heartbeat whose capture value this build does not recognize lands
       // here too (an old copy reading a newer plugin's state, or the
-      // reverse). Only the absence of any heartbeat may claim the plugin
-      // never loaded.
+      // reverse). Only a window with no heartbeat that NAMED a state — absent
+      // evidence, or a `plugin_load` line whose `capture` value is empty — may
+      // claim the plugin never loaded.
       return [
         c.heartbeatSeen
           ? "  auto-capture: unknown — the newest plugin_load heartbeat names a capture state this build cannot recognize (another plugin version wrote it)"

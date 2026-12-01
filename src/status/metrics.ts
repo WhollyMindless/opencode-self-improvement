@@ -234,9 +234,11 @@ export interface CaptureHealth {
    */
   lastDropped?: { at: string; reason: CaptureDropReason };
   /**
-   * A `plugin_load` heartbeat was found at all, even one naming a state this
-   * build cannot recognize. The `unknown` rendering distinguishes "never
-   * loaded here" from "loaded, with a state string from another version".
+   * A `plugin_load` heartbeat that named a capture state was found, even one
+   * this build cannot recognize. The `unknown` rendering distinguishes "never
+   * loaded here" from "loaded, with a state string from another version"; a
+   * heartbeat with an empty or absent `capture` value names nothing, so it
+   * proves neither and leaves this false.
    */
   heartbeatSeen?: boolean;
 }
@@ -278,14 +280,17 @@ export function captureHealth(
     const ts = typeof f.ts === "string" ? f.ts : "";
     if (ev === "plugin_load") {
       // Newest wins regardless of the order files were read in. A heartbeat
-      // whose capture field is missing or unrecognized names no state, but
-      // it does prove the plugin loaded here — the report says which.
-      heartbeatSeen = true;
+      // whose capture value is missing or empty names no state, and must not
+      // be reported as a state another version wrote — only a heartbeat that
+      // actually wrote something counts as seen, so a genuine absence keeps
+      // claiming "plugin never loaded here". An unrecognized value is still a
+      // state SOME version named, so it counts.
+      const captureValue = String(f.capture ?? "");
+      if (captureValue !== "") heartbeatSeen = true;
       if (ts >= newestHeartbeat) {
         newestHeartbeat = ts;
-        const c = String(f.capture ?? "");
-        state = (CAPTURE_STATES as readonly string[]).includes(c)
-          ? (c as CaptureHealthState)
+        state = (CAPTURE_STATES as readonly string[]).includes(captureValue)
+          ? (captureValue as CaptureHealthState)
           : "unknown";
       }
       continue;

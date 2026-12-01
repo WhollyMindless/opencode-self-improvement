@@ -24,7 +24,10 @@ import {
   setRepoScope,
 } from "../../src/identity/repokey.ts";
 import { createInjectionEpochs } from "../../src/inject/epochs.ts";
-import { CAPTURE_DROP_REASONS } from "../../src/host/capture.ts";
+import {
+  CAPTURE_DISABLED_REASONS,
+  CAPTURE_DROP_REASONS,
+} from "../../src/host/capture.ts";
 import {
   cacheHealth,
   cacheRate,
@@ -763,7 +766,7 @@ describe("captureHealth arrival receipts", () => {
         captureHealth([heartbeat, seen(at(6), "none"), skip(at(5))], 30, nowMs),
       ),
     ).toEqual([
-      "  auto-capture: ARMED BUT NEVER FIRED — capture is on, no auto_capture_* or capture_lag lines in the last 30d",
+      "  auto-capture: ARMED BUT NEVER FIRED — capture is on, no capture pass or completion evidence in the last 30d",
     ]);
   });
 
@@ -792,7 +795,7 @@ describe("captureHealth arrival receipts", () => {
     // Pinned word for word: an old evidence store must gain no verdict from
     // the receipt's absence.
     expect(captureLines(captureHealth([heartbeat], 30, nowMs))).toEqual([
-      "  auto-capture: ARMED BUT NEVER FIRED — capture is on, no auto_capture_* or capture_lag lines in the last 30d",
+      "  auto-capture: ARMED BUT NEVER FIRED — capture is on, no capture pass or completion evidence in the last 30d",
     ]);
     expect(
       captureLines(captureHealth([heartbeat, dispose(at(1))], 30, nowMs)),
@@ -832,6 +835,29 @@ describe("captureHealth self-disabled state", () => {
     expect(lines.join("\n")).not.toContain("(autoCapture: false)");
   });
 
+  test("every declared self-disable cause has its own rendering", () => {
+    // Enumeration over the shared list, the way the drop codes are checked:
+    // a cause added without a rendering falls through to the `unknown` rung
+    // and accuses another plugin version of writing a state this build
+    // defines, or silently reuses a sibling cause's line. Heartbeat in, state
+    // parsed, line rendered — the whole round trip must name the cause.
+    const anotherVersion =
+      "  auto-capture: unknown — the newest plugin_load heartbeat names a capture state this build cannot recognize (another plugin version wrote it)";
+    const rendered = CAPTURE_DISABLED_REASONS.map((reason) => {
+      const h = captureHealth([
+        formatLine({ ev: "plugin_load", ts: now, capture: reason }),
+      ]);
+      expect(h.state).toBe(reason);
+      const lines = captureLines(h);
+      expect(lines).toHaveLength(1);
+      const line = lines[0] ?? "";
+      expect(line).toContain(reason);
+      expect(line).not.toBe(anotherVersion);
+      return line;
+    });
+    expect(new Set(rendered).size).toBe(CAPTURE_DISABLED_REASONS.length);
+  });
+
   test("a heartbeat naming an unrecognized state admits it loaded", () => {
     // Old and new copies share evidence files: an unrecognized state must
     // not claim the plugin never loaded here.
@@ -845,6 +871,22 @@ describe("captureHealth self-disabled state", () => {
       "  auto-capture: unknown — the newest plugin_load heartbeat names a capture state this build cannot recognize (another plugin version wrote it)",
     ]);
     expect(captureLines(captureHealth([]))).toEqual([
+      "  auto-capture: unknown — no plugin_load heartbeat in the evidence files (plugin never loaded here?)",
+    ]);
+    // The converse: a heartbeat that wrote NO capture value names no state,
+    // so it must not be reported as a state another version wrote. Absence of
+    // a name keeps the honest claim, whether the key is empty or missing
+    // (the two shapes a truncated or older writer leaves behind).
+    expect(
+      captureLines(
+        captureHealth([
+          formatLine({ ev: "plugin_load", ts: now, capture: "" }),
+        ]),
+      ),
+    ).toEqual([
+      "  auto-capture: unknown — no plugin_load heartbeat in the evidence files (plugin never loaded here?)",
+    ]);
+    expect(captureLines(captureHealth([`ev=plugin_load ts=${now}`]))).toEqual([
       "  auto-capture: unknown — no plugin_load heartbeat in the evidence files (plugin never loaded here?)",
     ]);
   });
@@ -897,7 +939,7 @@ describe("captureHealth host drop reasons", () => {
     );
     expect(h.lastDropped).toBeUndefined();
     expect(captureLines(h)).toEqual([
-      "  auto-capture: ARMED BUT NEVER FIRED — capture is on, no auto_capture_* or capture_lag lines in the last 30d",
+      "  auto-capture: ARMED BUT NEVER FIRED — capture is on, no capture pass or completion evidence in the last 30d",
     ]);
   });
 
@@ -949,7 +991,31 @@ describe("captureHealth host drop reasons", () => {
         captureHealth([heartbeat, drop(at(10), "queue_full")], 30, nowMs),
       ),
     ).toEqual([
-      "  auto-capture: ARMED BUT NEVER FIRED — capture is on, no auto_capture_* or capture_lag lines in the last 30d",
+      "  auto-capture: ARMED BUT NEVER FIRED — capture is on, no capture pass or completion evidence in the last 30d",
+      "  auto-capture: queue_full — the capture queue was full, so a delivered turn was dropped before a pass began; last lost 10m ago",
+    ]);
+  });
+
+  // The loss line is appended once, AFTER the ladder, so no rung can swallow
+  // it. These are the two rungs that used to print nothing about a real loss:
+  // a heartbeat blaming the user's switch, and a window with no heartbeat at
+  // all — both reachable when the saturated session and the reporting one are
+  // different sessions sharing one evidence file.
+  test("a loss outranks a switch-blaming rung", () => {
+    const off = formatLine({ ev: "plugin_load", ts: at(120), capture: "off" });
+    expect(
+      captureLines(captureHealth([off, drop(at(10), "queue_full")], 30, nowMs)),
+    ).toEqual([
+      "  auto-capture: off (autoCapture: false)",
+      "  auto-capture: queue_full — the capture queue was full, so a delivered turn was dropped before a pass began; last lost 10m ago",
+    ]);
+  });
+
+  test("a skip-only window keeps its verdict and names the loss", () => {
+    expect(
+      captureLines(captureHealth([drop(at(10), "queue_full")], 30, nowMs)),
+    ).toEqual([
+      "  auto-capture: unknown — no plugin_load heartbeat in the evidence files (plugin never loaded here?)",
       "  auto-capture: queue_full — the capture queue was full, so a delivered turn was dropped before a pass began; last lost 10m ago",
     ]);
   });
