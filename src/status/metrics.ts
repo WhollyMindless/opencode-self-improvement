@@ -203,13 +203,18 @@ export interface CaptureHealth {
   lastStarted?: string | null;
   /**
    * `auto_capture_start` receipts in the window with no observable completion.
-   * Paired per session (keyed `sid ?? session ?? ""`; lines with neither pool
-   * together, so a legacy store floors the count, never invents): each
-   * session's starts minus its completions clamped at zero, then summed, so
-   * one session's surplus completion never buys off another session's cut.
-   * A pass mid-flight reads as cut for the minutes before its `capture_lag`
-   * lands — the same reading the ARMED branch has always made of
-   * `lastStarted`, and why the report says "no completion", never "failed".
+   * Counted per session (keyed `sid ?? session ?? ""`; lines with neither pool
+   * together, so a legacy store floors the count, never invents): a session's
+   * starts minus its closes, summed across sessions and clamped per session,
+   * so one session's surplus never buys off another session's cut. Closes:
+   * the session's finish receipts when it has any — the writer emits exactly
+   * one per started pass — with its lag rows closing only in surplus of
+   * finishes (an upgrade-straddling window) or, in a finish-less legacy
+   * session, against lag plus named refusals. A host-grant refusal closes
+   * nothing: it is written before any start can exist. A pass mid-flight
+   * reads as cut for the minutes before its completion receipt lands — the
+   * same reading the ARMED branch has always made of `lastStarted`, and why
+   * the report says "no completion", never "failed".
    * Present only when positive: a cut-free window claims nothing.
    */
   cutPasses?: number;
@@ -285,10 +290,15 @@ export function captureHealth(
   let lastDropped: CaptureHealth["lastDropped"];
   let lastTerminal: CaptureHealth["lastTerminal"];
   let heartbeatSeen = false;
-  // Pairing for `cutPasses`: per-session counts of in-window starts and of
-  // the receipts that close them (`capture_lag`, named-reason terminals).
+  // Pairing for `cutPasses`: per-session counts with the receipt classes
+  // kept apart. One started pass writes TWO completion receipts — the lag
+  // row and the runner's `finally` finish — so a shared "closes" count lets
+  // every success erase a loss. The finish receipt is the only per-pass
+  // close: it is written exactly once per started pass, any outcome.
   const cutStarts = new Map<string, number>();
-  const cutCloses = new Map<string, number>();
+  const cutFinishes = new Map<string, number>();
+  const cutLags = new Map<string, number>();
+  const cutRefusals = new Map<string, number>();
   for (const line of lines) {
     const f = parseLine(line);
     if (!f) continue;
@@ -316,7 +326,7 @@ export function captureHealth(
       // candidates. Execution evidence on its own ( F1).
       if (ts && ts >= cutoff) {
         const key = String(f.sid ?? f.session ?? "");
-        cutCloses.set(key, (cutCloses.get(key) ?? 0) + 1);
+        cutLags.set(key, (cutLags.get(key) ?? 0) + 1);
         if (!lastExecuted || ts > lastExecuted) lastExecuted = ts;
       }
       continue;
@@ -344,10 +354,18 @@ export function captureHealth(
         "insufficient_host_grant",
       ].includes(String(f.reason))
     ) {
-      // A named terminal closes its session's pass. Counted outside the
-      // recency gate below, so repeated terminals all count toward pairing.
+      // A named terminal updates the display for every reason, grant
+      // included. As a close: only `auto_capture_finish` counts in a
+      // session that writes finishes; refusals feed the older-log fallback
+      // alone, and a host-grant refusal closes nothing anywhere — the
+      // writer emits it before any start can exist, so it never rode a
+      // pass. Counted outside the recency gate below, so repeated
+      // terminals all count toward pairing.
       const key = String(f.sid ?? f.session ?? "");
-      cutCloses.set(key, (cutCloses.get(key) ?? 0) + 1);
+      if (ev === "auto_capture_finish")
+        cutFinishes.set(key, (cutFinishes.get(key) ?? 0) + 1);
+      else if (String(f.reason) !== "insufficient_host_grant")
+        cutRefusals.set(key, (cutRefusals.get(key) ?? 0) + 1);
       if (!lastTerminal || ts >= lastTerminal.at)
         lastTerminal = { at: ts, reason: String(f.reason) };
     }
@@ -407,12 +425,23 @@ export function captureHealth(
       blocked++;
     if (ts && (!lastFired || ts > lastFired)) lastFired = ts;
   }
-  // Cuts: per-session clamp, summed across sessions. The `max(0, …)` keeps
-  // the pairing honest — one session's surplus completion never buys off
-  // another session's missing one.
+  // Cuts per session: when the session has finish rows, closes = finishes
+  // plus its lag rows only in surplus of finishes (the shape a window
+  // straddling the finish receipt's introduction carries from older logs);
+  // a finish-less (older-log) session pairs starts against lag plus named
+  // refusals, as before. `min` with the session's own starts keeps one
+  // session's surplus from buying off another session's cut, and a finished
+  // session's receipts from closing more passes than it started.
   let cutPasses = 0;
-  for (const [key, starts] of cutStarts)
-    cutPasses += Math.max(0, starts - (cutCloses.get(key) ?? 0));
+  for (const [key, starts] of cutStarts) {
+    const lags = cutLags.get(key) ?? 0;
+    const finishes = cutFinishes.get(key) ?? 0;
+    const closes =
+      finishes > 0
+        ? Math.min(starts, finishes + Math.max(0, lags - finishes))
+        : Math.min(starts, lags + (cutRefusals.get(key) ?? 0));
+    cutPasses += starts - closes;
+  }
   // The newest outcome that could account for an arrival. A same-millisecond
   // start or skip counts as accounted for: this comparison withholds a
   // verdict when unsure, never invents one — the opposite bias of the

@@ -1015,6 +1015,70 @@ describe("captureHealth cut-pass reporting", () => {
       "  auto-capture: on, last fired 2h ago, 0 rows, 0 refused — 1 cut pass in the window (started, no completion) — corpus truncated on 1/1 scan passes; scan restatements are a floor and rows an upper bound over a partial corpus",
     ]);
   });
+
+  const refused = (sec: number, session: string, reason: string) =>
+    formatLine({ ev: "auto_capture_refused", ts: at(sec), session, reason });
+
+  // A completed pass writes its completion receipt twice — the lag row and
+  // the runner's `finally` finish — for ONE pass. The surplus receipt must
+  // not buy off a second, unfinished start in the same session.
+  test("a completed pass's second receipt cannot absorb a same-session cut", () => {
+    const h = captureHealth(
+      [
+        heartbeat,
+        start(3_700, "ses_b"),
+        lag(3_650, "ses_b"),
+        finish(3_600, "ses_b", "completed"),
+        start(3_500, "ses_b"),
+      ],
+      30,
+      nowMs,
+    );
+    expect(h.cutPasses).toBe(1);
+    expect(captureLines(h)).toEqual([
+      "  auto-capture: on, last fired 1h ago, 0 rows, 0 refused — 1 cut pass in the window (started, no completion)",
+    ]);
+    const control = captureHealth(
+      [
+        heartbeat,
+        start(3_700, "ses_b"),
+        lag(3_650, "ses_b"),
+        finish(3_600, "ses_b", "completed"),
+      ],
+      30,
+      nowMs,
+    );
+    expect(control.cutPasses).toBeUndefined();
+    expect(captureLines(control).join("\n")).not.toMatch(/cut pass/i);
+    expect(captureLines(control).join("\n")).not.toMatch(/no completion/i);
+  });
+
+  // A host-grant refusal is written before any start can exist, so it
+  // closes nothing; its channels are the refusal count and the terminal
+  // display, never a cut offset.
+  test("a pre-start grant refusal cannot absorb a same-session cut", () => {
+    const h = captureHealth(
+      [
+        heartbeat,
+        start(3_600, "ses_a"),
+        refused(3_500, "ses_a", "insufficient_host_grant"),
+      ],
+      30,
+      nowMs,
+    );
+    expect(h.cutPasses).toBe(1);
+    expect(captureLines(h)).toEqual([
+      "  auto-capture: on, last outcome insufficient_host_grant, 0 rows, 1 refused — 1 cut pass in the window (started, no completion)",
+    ]);
+    const control = captureHealth(
+      [heartbeat, start(3_600, "ses_a")],
+      30,
+      nowMs,
+    );
+    expect(control.cutPasses).toBe(1);
+    expect(captureLines(control).join("\n")).not.toMatch(/cut pass/i);
+    expect(captureLines(control).join("\n")).not.toMatch(/no completion/i);
+  });
 });
 
 // A capture the plugin disabled itself must reach the human report as the
