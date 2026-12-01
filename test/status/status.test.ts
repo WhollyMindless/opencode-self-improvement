@@ -810,6 +810,550 @@ describe("captureHealth arrival receipts", () => {
   });
 });
 
+// A start with no completion is a cut; a later completed pass must not
+// erase it. Both alive renderings carry the window's cut count, the inert
+// branch names the loss in its own sentence, and a cut-free window claims
+// nothing. Absence guards are case-insensitive; the JS `/i` folds ASCII only,
+// so homoglyph substitution is a named limit, not a silent gap.
+describe("captureHealth cut-pass reporting", () => {
+  const nowMs = Date.now();
+  const at = (sec: number) => new Date(nowMs - sec * 1000).toISOString();
+  const heartbeat = formatLine({
+    ev: "plugin_load",
+    ts: at(120),
+    capture: "on",
+  });
+  const start = (sec: number, sid: string) =>
+    formatLine({
+      ev: "auto_capture_start",
+      ts: at(sec),
+      sid,
+      trigger: "idle",
+    });
+  const lag = (sec: number, session: string) =>
+    formatLine({
+      ev: "capture_lag",
+      ts: at(sec),
+      session,
+      outcome: "empty",
+      model: "fake/model",
+    });
+  const finish = (sec: number, session: string, reason: string) =>
+    formatLine({ ev: "auto_capture_finish", ts: at(sec), session, reason });
+
+  // H1: a paired start and completion adds no claim — the alive line stays
+  // byte-identical to the pre-clause rendering.
+  test("a completed pass claims no cut", () => {
+    const h = captureHealth(
+      [heartbeat, start(3_700, "ses_b"), lag(3_600, "ses_b")],
+      30,
+      nowMs,
+    );
+    expect(h.cutPasses).toBeUndefined();
+    const lines = captureLines(h);
+    expect(lines).toEqual([
+      "  auto-capture: on, last fired 1h ago, 0 rows, 0 refused",
+    ]);
+    expect(lines.join("\n")).not.toMatch(/cut pass/i);
+  });
+
+  // H2: a start older than the window never enters the pairing.
+  test("a cut outside the window claims nothing", () => {
+    const h = captureHealth(
+      [
+        heartbeat,
+        start(31 * 86_400, "ses_a"),
+        start(3_700, "ses_b"),
+        lag(3_600, "ses_b"),
+      ],
+      30,
+      nowMs,
+    );
+    expect(h.cutPasses).toBeUndefined();
+    const lines = captureLines(h);
+    expect(lines).toEqual([
+      "  auto-capture: on, last fired 1h ago, 0 rows, 0 refused",
+    ]);
+    expect(lines.join("\n")).not.toMatch(/cut pass/i);
+  });
+
+  // H3: with no completion at all the inert ARMED line already names the
+  // loss; cutPasses is computed, but this rendering stays silent.
+  test("a cut-only window renders the ARMED line alone", () => {
+    const h = captureHealth(
+      [heartbeat, start(20 * 86_400, "ses_a")],
+      30,
+      nowMs,
+    );
+    expect(h.cutPasses).toBe(1);
+    const lines = captureLines(h);
+    expect(lines).toEqual([
+      "  auto-capture: ARMED — a pass reached the model call but recorded no verdict; the turn-end event arrived and the pass did not complete.",
+    ]);
+    expect(lines.join("\n")).not.toMatch(/cut pass/i);
+  });
+
+  // H4: a session's own receipts consume its starts; with no cut remaining
+  // the terminal line carries no count.
+  test("a terminal-consumed window claims no cut", () => {
+    const h = captureHealth(
+      [
+        heartbeat,
+        start(3_700, "ses_b"),
+        lag(3_600, "ses_b"),
+        finish(3_500, "ses_b", "completed"),
+      ],
+      30,
+      nowMs,
+    );
+    expect(h.cutPasses).toBeUndefined();
+    const lines = captureLines(h);
+    expect(lines).toEqual([
+      "  auto-capture: on, last outcome completed, 0 rows, 0 refused",
+    ]);
+    expect(lines.join("\n")).not.toMatch(/cut pass/i);
+  });
+
+  // P1: the ticket's scenario — a cut at −20d behind a healthy hour must
+  // still be named on the alive line.
+  test("a completed pass does not mask an earlier cut (last-fired branch)", () => {
+    const h = captureHealth(
+      [
+        heartbeat,
+        start(20 * 86_400, "ses_a"),
+        start(3_700, "ses_b"),
+        lag(3_600, "ses_b"),
+      ],
+      30,
+      nowMs,
+    );
+    expect(h.cutPasses).toBe(1);
+    expect(captureLines(h)).toEqual([
+      "  auto-capture: on, last fired 1h ago, 0 rows, 0 refused — 1 cut pass in the window (started, no completion)",
+    ]);
+  });
+
+  // P2: the same window read through the terminal branch.
+  test("a completed pass does not mask an earlier cut (terminal branch)", () => {
+    const h = captureHealth(
+      [
+        heartbeat,
+        start(20 * 86_400, "ses_a"),
+        start(3_700, "ses_b"),
+        lag(3_600, "ses_b"),
+        finish(3_500, "ses_b", "completed"),
+      ],
+      30,
+      nowMs,
+    );
+    expect(h.cutPasses).toBe(1);
+    expect(captureLines(h)).toEqual([
+      "  auto-capture: on, last outcome completed, 0 rows, 0 refused — 1 cut pass in the window (started, no completion)",
+    ]);
+  });
+
+  // P3: the per-session clamp. Session A's surplus completion must not buy
+  // off session B's cut — window-wide subtraction would count 0 and drop
+  // the clause.
+  test("a surplus completion never buys off another session's cut", () => {
+    const h = captureHealth(
+      [
+        heartbeat,
+        start(7_200, "ses_a"),
+        lag(7_100, "ses_a"),
+        lag(7_050, "ses_a"),
+        start(6_000, "ses_b"),
+      ],
+      30,
+      nowMs,
+    );
+    expect(h.cutPasses).toBe(1);
+    expect(captureLines(h)).toEqual([
+      "  auto-capture: on, last fired 1h ago, 0 rows, 0 refused — 1 cut pass in the window (started, no completion)",
+    ]);
+  });
+
+  // P4: the clause counts passes, not sessions — two cuts render the plural.
+  test("two cuts render the plural clause", () => {
+    const h = captureHealth(
+      [
+        heartbeat,
+        start(20 * 86_400, "ses_a"),
+        start(10 * 86_400, "ses_d"),
+        start(3_700, "ses_b"),
+        lag(3_600, "ses_b"),
+      ],
+      30,
+      nowMs,
+    );
+    expect(h.cutPasses).toBe(2);
+    expect(captureLines(h)).toEqual([
+      "  auto-capture: on, last fired 1h ago, 0 rows, 0 refused — 2 cut passes in the window (started, no completion)",
+    ]);
+  });
+
+  // Placement: loss first, cap note last — one ` — ` separator each, and a
+  // cap-only line is untouched.
+  test("the cut clause rides before the cap note", () => {
+    const h = captureHealth(
+      [
+        heartbeat,
+        start(20 * 86_400, "ses_a"),
+        start(3_700, "ses_b"),
+        lag(3_600, "ses_b"),
+        formatLine({
+          ev: "auto_capture_scan",
+          ts: at(7_200),
+          tracked: "true",
+          capped: "true",
+        }),
+      ],
+      30,
+      nowMs,
+    );
+    expect(captureLines(h)).toEqual([
+      "  auto-capture: on, last fired 2h ago, 0 rows, 0 refused — 1 cut pass in the window (started, no completion) — corpus truncated on 1/1 scan passes; scan restatements are a floor and rows an upper bound over a partial corpus",
+    ]);
+  });
+
+  const refused = (sec: number, session: string, reason: string) =>
+    formatLine({ ev: "auto_capture_refused", ts: at(sec), session, reason });
+
+  // A completed pass writes its completion receipt twice — the lag row and
+  // the runner's `finally` finish — for ONE pass. The surplus receipt must
+  // not buy off a second, unfinished start in the same session.
+  test("a completed pass's second receipt cannot absorb a same-session cut", () => {
+    const h = captureHealth(
+      [
+        heartbeat,
+        start(3_700, "ses_b"),
+        lag(3_650, "ses_b"),
+        finish(3_600, "ses_b", "completed"),
+        start(3_500, "ses_b"),
+      ],
+      30,
+      nowMs,
+    );
+    expect(h.cutPasses).toBe(1);
+    expect(captureLines(h)).toEqual([
+      "  auto-capture: on, last fired 1h ago, 0 rows, 0 refused — 1 cut pass in the window (started, no completion)",
+    ]);
+    const control = captureHealth(
+      [
+        heartbeat,
+        start(3_700, "ses_b"),
+        lag(3_650, "ses_b"),
+        finish(3_600, "ses_b", "completed"),
+      ],
+      30,
+      nowMs,
+    );
+    expect(control.cutPasses).toBeUndefined();
+    expect(captureLines(control).join("\n")).not.toMatch(/cut pass/i);
+    expect(captureLines(control).join("\n")).not.toMatch(/no completion/i);
+  });
+
+  // A host-grant refusal is written before any start can exist, so it
+  // closes nothing; its channels are the refusal count and the terminal
+  // display, never a cut offset.
+  test("a pre-start grant refusal cannot absorb a same-session cut", () => {
+    const h = captureHealth(
+      [
+        heartbeat,
+        start(3_600, "ses_a"),
+        refused(3_500, "ses_a", "insufficient_host_grant"),
+      ],
+      30,
+      nowMs,
+    );
+    expect(h.cutPasses).toBe(1);
+    expect(captureLines(h)).toEqual([
+      "  auto-capture: on, last outcome insufficient_host_grant, 0 rows, 1 refused — 1 cut pass in the window (started, no completion)",
+    ]);
+    const control = captureHealth(
+      [heartbeat, start(3_600, "ses_a")],
+      30,
+      nowMs,
+    );
+    expect(control.cutPasses).toBe(1);
+    expect(captureLines(control).join("\n")).not.toMatch(/cut pass/i);
+    expect(captureLines(control).join("\n")).not.toMatch(/no completion/i);
+  });
+
+  // A store whose window straddles the finish receipt's introduction
+  // carries both completed-pass shapes in one session: the older-log
+  // pass (start + lag, no finish) and the current-writer pass (start +
+  // lag + finish). The legacy lag row is the one surplus close this
+  // shape holds; a rule that counted finishes alone would drop it and
+  // print a lost pass that never happened, so the healthy line must
+  // survive this fixture byte-for-byte.
+  test("a window straddling the finish receipt's introduction fabricates no cut", () => {
+    const h = captureHealth(
+      [
+        heartbeat,
+        start(5_000, "ses_b"),
+        lag(4_999, "ses_b"),
+        start(3_000, "ses_b"),
+        lag(2_999, "ses_b"),
+        finish(2_998, "ses_b", "completed"),
+      ],
+      30,
+      nowMs,
+    );
+    expect(h.cutPasses).toBeUndefined();
+    const lines = captureLines(h);
+    expect(lines).toEqual([
+      "  auto-capture: on, last outcome completed, 0 rows, 0 refused",
+    ]);
+    expect(lines.join("\n")).not.toMatch(/cut pass/i);
+    expect(lines.join("\n")).not.toMatch(/no completion/i);
+  });
+
+  // Boundary of the surplus term: when a session's lag rows exactly
+  // equal its finish rows, max(0, lag − finish) is zero and every finish
+  // closes only its own pass. A fully accounted modern session claims
+  // nothing at the very point the surplus expression is evaluated.
+  test("lag rows equal to finish rows add no surplus close", () => {
+    const h = captureHealth(
+      [
+        heartbeat,
+        start(3_700, "ses_b"),
+        lag(3_650, "ses_b"),
+        finish(3_600, "ses_b", "completed"),
+        start(2_500, "ses_b"),
+        lag(2_450, "ses_b"),
+        finish(2_400, "ses_b", "completed"),
+      ],
+      30,
+      nowMs,
+    );
+    expect(h.cutPasses).toBeUndefined();
+    const lines = captureLines(h);
+    expect(lines).toEqual([
+      "  auto-capture: on, last outcome completed, 0 rows, 0 refused",
+    ]);
+    expect(lines.join("\n")).not.toMatch(/cut pass/i);
+    expect(lines.join("\n")).not.toMatch(/no completion/i);
+  });
+
+  // One lag row in surplus of finishes — the older-log completed pass
+  // inside a straddling window — closes the pass it belongs to, so the
+  // unfinished start left over is exactly one cut. A finish-only count
+  // would print two here: this is the first boundary where the surplus
+  // term and the per-session cap disagree with a bare finishes count.
+  test("one surplus lag row closes the older-log pass it belongs to", () => {
+    const h = captureHealth(
+      [
+        heartbeat,
+        start(5_000, "ses_b"),
+        lag(4_999, "ses_b"),
+        start(3_000, "ses_b"),
+        lag(2_999, "ses_b"),
+        finish(2_998, "ses_b", "completed"),
+        start(2_000, "ses_b"),
+      ],
+      30,
+      nowMs,
+    );
+    expect(h.cutPasses).toBe(1);
+    expect(captureLines(h)).toEqual([
+      "  auto-capture: on, last fired 49m ago, 0 rows, 0 refused — 1 cut pass in the window (started, no completion)",
+    ]);
+  });
+
+  // More lag rows than starts must not push closes past the session's
+  // own starts: the per-session `min` holds, the window claims nothing,
+  // and the negative the uncapped term would produce never surfaces.
+  // The control shows what the cap protects — a lag-heavy session may
+  // not spend its surplus against another session's cut.
+  test("lag rows beyond a session's starts close nothing extra", () => {
+    const h = captureHealth(
+      [
+        heartbeat,
+        start(3_000, "ses_b"),
+        lag(2_999, "ses_b"),
+        lag(2_950, "ses_b"),
+        lag(2_900, "ses_b"),
+        finish(2_800, "ses_b", "completed"),
+      ],
+      30,
+      nowMs,
+    );
+    expect(h.cutPasses).toBeUndefined();
+    const lines = captureLines(h);
+    expect(lines).toEqual([
+      "  auto-capture: on, last outcome completed, 0 rows, 0 refused",
+    ]);
+    expect(lines.join("\n")).not.toMatch(/cut pass/i);
+    expect(lines.join("\n")).not.toMatch(/no completion/i);
+    const control = captureHealth(
+      [
+        heartbeat,
+        start(3_000, "ses_b"),
+        lag(2_999, "ses_b"),
+        lag(2_950, "ses_b"),
+        lag(2_900, "ses_b"),
+        finish(2_800, "ses_b", "completed"),
+        start(2_100, "ses_c"),
+      ],
+      30,
+      nowMs,
+    );
+    expect(control.cutPasses).toBe(1);
+    expect(captureLines(control).join("\n")).toMatch(
+      /1 cut pass in the window/,
+    );
+  });
+
+  // The reproduced fabrication: a legacy completed pair (`start` + lag row,
+  // synthetic — the current writer's `finally` always lands a finish, so a
+  // lag with no finish only exists in pre-finish-receipt logs) sharing one
+  // session with a modern refused triple. Each pass holds its own close —
+  // the lag row closes the legacy pass, the finish closes the refused one —
+  // so the window claims nothing. A rule that nets lag rows against ALL
+  // finishes instead of COMPLETED ones makes the refusal's finish consume
+  // the lag's surplus and prints a lost pass that never happened: killing
+  // the lag term back to `lag − finishes` dies on the first assertion. The
+  // control adds the bare start that IS a cut: exactly one, never two.
+  test("a legacy lag row and a refusal finish close different passes", () => {
+    const h = captureHealth(
+      [
+        heartbeat,
+        start(5_000, "ses_b"),
+        lag(4_999, "ses_b"),
+        start(3_000, "ses_b"),
+        refused(2_950, "ses_b", "request_timeout"),
+        finish(2_900, "ses_b", "request_timeout"),
+      ],
+      30,
+      nowMs,
+    );
+    expect(h.cutPasses).toBeUndefined();
+    expect(captureLines(h)).toEqual([
+      "  auto-capture: on, last outcome request_timeout, 0 rows, 1 refused",
+    ]);
+    const control = captureHealth(
+      [
+        heartbeat,
+        start(5_000, "ses_b"),
+        lag(4_999, "ses_b"),
+        start(3_000, "ses_b"),
+        refused(2_950, "ses_b", "request_timeout"),
+        finish(2_900, "ses_b", "request_timeout"),
+        start(2_000, "ses_b"),
+      ],
+      30,
+      nowMs,
+    );
+    expect(control.cutPasses).toBe(1);
+    expect(captureLines(control)).toEqual([
+      "  auto-capture: on, last fired 48m ago, 0 rows, 1 refused — 1 cut pass in the window (started, no completion)",
+    ]);
+  });
+
+  // The missed class: a pre-finish-receipt started-and-threw pair (`start` +
+  // refused, no finish — the finish receipt did not exist yet; synthetic via
+  // the row builders above) plus one modern completed triple, in ONE
+  // session. The refusal rode no finish, so refusals in surplus of
+  // non-completed finishes must close too; a rule premising "every refusal
+  // rides a finish or has no start" — any surplus-of-refusals term dropped,
+  // or option (a) as sketched — counts one fabricated cut here. Green while
+  // its split twin below is green in every reading is the point: the two
+  // fixtures together pin session-boundary agreement.
+  test("a legacy refusal and a modern completion in one session claim no cut", () => {
+    const h = captureHealth(
+      [
+        heartbeat,
+        start(5_000, "ses_b"),
+        refused(4_999, "ses_b", "capture_threw"),
+        start(3_000, "ses_b"),
+        lag(2_999, "ses_b"),
+        finish(2_900, "ses_b", "completed"),
+      ],
+      30,
+      nowMs,
+    );
+    expect(h.cutPasses).toBeUndefined();
+    expect(captureLines(h)).toEqual([
+      "  auto-capture: on, last outcome completed, 0 rows, 1 refused",
+    ]);
+  });
+
+  // Internal consistency: the same passes as the fixture above, split into
+  // two sessions — each session's own evidence already closes its start, so
+  // the split store claims nothing under any rule. If the co-located shape
+  // claims a cut while this one does not, the count depends on session
+  // boundaries it must not depend on.
+  test("the same passes split across two sessions claim the same cut as together", () => {
+    const h = captureHealth(
+      [
+        heartbeat,
+        start(5_000, "ses_a"),
+        refused(4_999, "ses_a", "capture_threw"),
+        start(3_000, "ses_b"),
+        lag(2_999, "ses_b"),
+        finish(2_900, "ses_b", "completed"),
+      ],
+      30,
+      nowMs,
+    );
+    expect(h.cutPasses).toBeUndefined();
+    expect(captureLines(h)).toEqual([
+      "  auto-capture: on, last outcome completed, 0 rows, 1 refused",
+    ]);
+  });
+
+  // Boundary: a modern refused triple plus a bare start — the refusal is
+  // closed by its own finish, the bare start is the one cut. Under every
+  // rule under review this is 1; it pins that the surplus terms never
+  // credit a refusal twice.
+  test("a refused triple and a bare start claim one cut", () => {
+    const h = captureHealth(
+      [
+        heartbeat,
+        start(3_000, "ses_b"),
+        refused(2_950, "ses_b", "request_timeout"),
+        finish(2_900, "ses_b", "request_timeout"),
+        start(2_000, "ses_b"),
+      ],
+      30,
+      nowMs,
+    );
+    expect(h.cutPasses).toBe(1);
+    expect(captureLines(h)).toEqual([
+      "  auto-capture: on, last fired 48m ago, 0 rows, 1 refused — 1 cut pass in the window (started, no completion)",
+    ]);
+  });
+
+  // Two modern thrown triples plus one legacy started-and-threw pair
+  // (synthetic pair, as above): three starts, two finishes, three refusals,
+  // no completion. Every start is closed — two by their finishes, one by
+  // the refusal in surplus of non-completed finishes — so the window claims
+  // nothing. Dropping the refusal-surplus term (or the completed-kind
+  // split) leaves one fabricated cut; this fixture dies on either mutation.
+  test("two thrown finishes and a legacy refusal pair claim no cut", () => {
+    const h = captureHealth(
+      [
+        heartbeat,
+        start(5_000, "ses_b"),
+        refused(4_990, "ses_b", "capture_threw"),
+        start(3_000, "ses_b"),
+        refused(2_990, "ses_b", "request_timeout"),
+        finish(2_980, "ses_b", "request_timeout"),
+        start(2_000, "ses_b"),
+        refused(1_990, "ses_b", "request_timeout"),
+        finish(1_980, "ses_b", "request_timeout"),
+      ],
+      30,
+      nowMs,
+    );
+    expect(h.cutPasses).toBeUndefined();
+    expect(captureLines(h)).toEqual([
+      "  auto-capture: on, last outcome request_timeout, 0 rows, 3 refused",
+    ]);
+  });
+});
+
 // A capture the plugin disabled itself must reach the human report as the
 // plugin's own decision. The heartbeat is the channel the reader treats as
 // authoritative for configured state, so the cause rides there — a
