@@ -20,8 +20,38 @@ export interface CaptureTurnEnd {
   readonly sessionID?: string;
 }
 
+/**
+ * Host-queue loss codes an adapter writes on `auto_capture_skipped`. The
+ * human report renders each one (src/status/report.ts keys its rendering off
+ * this list), so a new code must arrive with a rendering — the enumeration
+ * test in test/status/status.test.ts refuses a code that borrows a
+ * stranger's line. The core's ordinary skips (`session_moved`, verdict
+ * reasons, `transcript_too_thin`) share the event and stay out of this list:
+ * keying a report line on the event alone would accuse every idle session of
+ * overflow.
+ */
+export const CAPTURE_DROP_REASONS = [
+  "host_shutdown",
+  "capture_unavailable",
+  "queue_full",
+] as const;
+export type CaptureDropReason = (typeof CAPTURE_DROP_REASONS)[number];
+
+/**
+ * Cause recorded when the adapter itself disables capture before any turn
+ * runs. It doubles as the `plugin_load` heartbeat's `capture=` state so the
+ * report names the plugin's own decision instead of blaming the user's
+ * `autoCapture` switch.
+ */
+export type CaptureDisabledReason = "unverified_host_lifetime";
+
 export interface MemoryCaptureHost {
   readonly lifetime?: CaptureLifetime;
+  /**
+   * The adapter disabled capture itself; the cause rides into the heartbeat
+   * ahead of any config-derived state.
+   */
+  readonly captureDisabledReason?: CaptureDisabledReason;
   /** Finite only when this invocation must finish inside a verified host grant. */
   requestGrantMs?: (sessionID: string) => number | null;
   /** Explicit host cancellation; cooperative disposal alone does not cancel. */

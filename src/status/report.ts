@@ -14,6 +14,7 @@ import {
   emptyStats,
 } from "./payload.ts";
 import type { DroppedEvidenceWrites } from "../telemetry/record.ts";
+import type { CaptureDropReason } from "../host/capture.ts";
 import { EVICT_MIN_RIDES } from "./store-summary.ts";
 import { harnessActivityLines, type HarnessActivity } from "./harness-stats.ts";
 
@@ -161,16 +162,38 @@ export function attributionLines(p: StatusPayload): string[] {
 }
 
 /**
+ * One rendering per host-queue loss code, keyed by the shared
+ * `CaptureDropReason` union so a new code without a line is a type error —
+ * the enumeration test repeats the check at runtime. Keying by event as well
+ * as code is load-bearing: `host_shutdown` also means a cancelled request on
+ * `auto_capture_finish`, and that receipt is rendered from `lastTerminal`,
+ * never from this map.
+ */
+const CAPTURE_DROP_LINES: Record<CaptureDropReason, string> = {
+  host_shutdown:
+    "host_shutdown — host shutdown dropped queued turns before a pass began",
+  capture_unavailable:
+    "capture_unavailable — no turn-end listener was attached yet, so a delivered turn was dropped before a pass began",
+  queue_full:
+    "queue_full — the capture queue was full, so a delivered turn was dropped before a pass began",
+};
+
+/**
  * AUTO-CAPTURE line: the chat-facing answer to "is capture off,
  * misconfigured, armed-but-inert, or alive?" — the states the evidence file
  * distinguishes, surfaced so a user never has to read a logfmt file to learn
- * the pipeline never ran. `unknown` means no heartbeat was found at all, which
- * is itself the answer the dead-pipeline bug needed.
+ * the pipeline never ran. `unknown` distinguishes "no heartbeat in the
+ * evidence files" from a heartbeat naming a state this build cannot
+ * recognize — old and new copies share evidence files.
  */
 export function captureLines(c: CaptureHealth): string[] {
   switch (c.state) {
     case "off":
       return ["  auto-capture: off (autoCapture: false)"];
+    case "unverified_host_lifetime":
+      return [
+        "  auto-capture: unverified_host_lifetime — the plugin disabled capture because the host shutdown contract could not be verified; this is not your autoCapture setting, and tools, recall and injection remain available",
+      ];
     case "invalid_model":
       return [
         '  auto-capture: invalid_model — captureModel is malformed, so auto-capture is disabled; expected "provider/id"',
@@ -184,12 +207,22 @@ export function captureLines(c: CaptureHealth): string[] {
         "  auto-capture: switch_mismatch — captureOnCompact is on but autoCapture is false; nothing fires",
       ];
     case "on": {
+      // A host-queue loss answers "what was lost", which is a different fact
+      // from the ladder's "why nothing ran". It rides alongside every line
+      // this branch can print, outside the ladder — a saturated pipeline
+      // keeps its alive line, and the overflow never borrows an inert one.
+      const lost = c.lastDropped
+        ? [
+            `  auto-capture: ${CAPTURE_DROP_LINES[c.lastDropped.reason]}; last lost ${ago(c.lastDropped.at)}`,
+          ]
+        : [];
       if (
         c.lastTerminal &&
         (!c.lastStarted || c.lastTerminal.at >= c.lastStarted)
       )
         return [
           `  auto-capture: on, last outcome ${c.lastTerminal.reason}, ${c.rows} rows, ${c.blocked} refused`,
+          ...lost,
         ];
       // Inert means NO execution evidence at all: no candidate line and no
       // `capture_lag` completion receipt. A successful capture whose model
@@ -216,17 +249,21 @@ export function captureLines(c: CaptureHealth): string[] {
         if (c.lastStarted)
           return [
             "  auto-capture: ARMED — a pass reached the model call but recorded no verdict; the turn-end event arrived and the pass did not complete.",
+            ...lost,
           ];
         if (c.arrivedWithoutStart)
           return [
             "  auto-capture: ARMED BUT NEVER STARTED — a turn-end event reached the plugin and nothing skipped it; no pass began, so the turn was lost between arrival and start.",
+            ...lost,
           ];
         if (c.lastMissed)
           return [
             "  auto-capture: ARMED BUT NEVER FIRED — no turn-end event was observed before disposal; this state has not been seen on a released host (an idle restart also produces it).",
+            ...lost,
           ];
         return [
           "  auto-capture: ARMED BUT NEVER FIRED — capture is on, no auto_capture_* or capture_lag lines in the last 30d",
+          ...lost,
         ];
       }
       const fired = c.lastFired ?? c.lastExecuted;
@@ -235,11 +272,18 @@ export function captureLines(c: CaptureHealth): string[] {
           ((c.cappedPasses ?? 0) > 0
             ? ` — corpus truncated on ${c.cappedPasses}/${c.passes} scan passes; scan restatements are a floor and rows an upper bound over a partial corpus`
             : ""),
+        ...lost,
       ];
     }
     default:
+      // A heartbeat whose capture value this build does not recognize lands
+      // here too (an old copy reading a newer plugin's state, or the
+      // reverse). Only the absence of any heartbeat may claim the plugin
+      // never loaded.
       return [
-        "  auto-capture: unknown — no plugin_load heartbeat in the evidence files (plugin never loaded here?)",
+        c.heartbeatSeen
+          ? "  auto-capture: unknown — the newest plugin_load heartbeat names a capture state this build cannot recognize (another plugin version wrote it)"
+          : "  auto-capture: unknown — no plugin_load heartbeat in the evidence files (plugin never loaded here?)",
       ];
   }
 }

@@ -42,6 +42,11 @@ export function createOhMyPiMemory<C extends OmpContext = OmpContext>(
     const options = memoryOptions(config.options);
     let lifetime: CaptureLifetime | undefined;
     let captureUnavailable = false;
+    // One string for every surface that names this decision: the console
+    // warning, the `auto_capture_disabled` receipt, and the diagnostic the
+    // substituted host carries so the heartbeat reports the plugin's own
+    // cause instead of reading `off` (which blames the user's switch).
+    const captureDisabledReason = "unverified_host_lifetime" as const;
     if (!config.capture && options.autoCapture !== false) {
       try {
         const declared =
@@ -61,7 +66,7 @@ export function createOhMyPiMemory<C extends OmpContext = OmpContext>(
         withHarness("oh-my-pi", () =>
           recordSyncBestEffort(
             "auto_capture_disabled",
-            { reason: "unverified_host_lifetime" },
+            { reason: captureDisabledReason },
             false,
           ),
         );
@@ -358,7 +363,9 @@ export function createOhMyPiMemory<C extends OmpContext = OmpContext>(
               };
             },
           },
-          capture: captureUnavailable ? { subscribedEvents: [] } : capture.host,
+          capture: captureUnavailable
+            ? { subscribedEvents: [], captureDisabledReason }
+            : capture.host,
         },
         {
           options: {

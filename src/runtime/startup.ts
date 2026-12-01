@@ -47,12 +47,16 @@ export async function recordStartup(
       .filter((key) => typeof capture[key] === "function")
       .map((key) => capture.capabilityLabels?.[key] ?? key);
     const captureState = !wantCapture
-      ? // captureOnCompact alone is a distinct misconfiguration (the
+      ? // The adapter may have disabled capture itself (an unverifiable host
+        // shutdown contract). Its cause outranks every config-derived
+        // reading — folded BEFORE the switch_mismatch test, because a user
+        // with captureOnCompact on and a failed verification is disabled by
+        // the plugin, not by their switch.
+        (capture.captureDisabledReason ??
+        // captureOnCompact alone is a distinct misconfiguration (the
         // runtime warns about it and stays disabled) — name it, or "off
         // (default)" and "wrong switch set" share one line.
-        options.captureOnCompact === true
-        ? "switch_mismatch"
-        : "off"
+        (options.captureOnCompact === true ? "switch_mismatch" : "off"))
       : !modelOk
         ? "invalid_model"
         : capabilities.length < 3

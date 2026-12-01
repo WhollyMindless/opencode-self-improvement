@@ -4,6 +4,11 @@ import { evidenceDir } from "../core/config/paths.ts";
 import { parseLine } from "../core/logfmt/format.ts";
 import { readLines } from "../core/logfmt/read.ts";
 import { recordedHarness } from "../telemetry/harness.ts";
+import {
+  CAPTURE_DROP_REASONS,
+  type CaptureDisabledReason,
+  type CaptureDropReason,
+} from "../host/capture.ts";
 
 /**
  * True when the ledger cannot honestly cover the 30-day window: its first
@@ -158,6 +163,7 @@ export function captureCost(
  */
 export type CaptureHealthState =
   | "unknown"
+  | CaptureDisabledReason
   | "off"
   | "switch_mismatch"
   | "invalid_model"
@@ -220,9 +226,23 @@ export interface CaptureHealth {
    * instance restarted between turns produces it too.
    */
   lastMissed?: string | null;
+  /**
+   * Newest host-queue loss in the window: an `auto_capture_skipped` line
+   * whose reason is one of `CAPTURE_DROP_REASONS` — the adapter dropped a
+   * delivered turn before any pass decision. The core's ordinary skips share
+   * the event and never set this.
+   */
+  lastDropped?: { at: string; reason: CaptureDropReason };
+  /**
+   * A `plugin_load` heartbeat was found at all, even one naming a state this
+   * build cannot recognize. The `unknown` rendering distinguishes "never
+   * loaded here" from "loaded, with a state string from another version".
+   */
+  heartbeatSeen?: boolean;
 }
 
 const CAPTURE_STATES: readonly CaptureHealthState[] = [
+  "unverified_host_lifetime",
   "off",
   "switch_mismatch",
   "invalid_model",
@@ -248,7 +268,9 @@ export function captureHealth(
   let lastMissed: string | null = null;
   let lastArrived: string | null = null;
   let lastSkipped = "";
+  let lastDropped: CaptureHealth["lastDropped"];
   let lastTerminal: CaptureHealth["lastTerminal"];
+  let heartbeatSeen = false;
   for (const line of lines) {
     const f = parseLine(line);
     if (!f) continue;
@@ -256,7 +278,9 @@ export function captureHealth(
     const ts = typeof f.ts === "string" ? f.ts : "";
     if (ev === "plugin_load") {
       // Newest wins regardless of the order files were read in. A heartbeat
-      // whose capture field is missing or unrecognized names no state.
+      // whose capture field is missing or unrecognized names no state, but
+      // it does prove the plugin loaded here — the report says which.
+      heartbeatSeen = true;
       if (ts >= newestHeartbeat) {
         newestHeartbeat = ts;
         const c = String(f.capture ?? "");
@@ -322,8 +346,19 @@ export function captureHealth(
     // A deliberate skip accounts for the arrival that preceded it, so its
     // timestamp bounds `arrivedWithoutStart` below. Everything else this
     // tail does (rows, blocked, passes, `lastFired`) is unchanged.
-    if (ev === "auto_capture_skipped" && ts && ts > lastSkipped)
-      lastSkipped = ts;
+    if (ev === "auto_capture_skipped" && ts) {
+      if (ts > lastSkipped) lastSkipped = ts;
+      // A host-queue loss keeps its CODE, not just its timestamp: the report
+      // must name what was lost. Only the shared drop codes count — the
+      // core's ordinary skip reasons share this event, and one of them is
+      // what the quietest healthy turn writes.
+      const dropReason = String(f.reason ?? "");
+      if (
+        (CAPTURE_DROP_REASONS as readonly string[]).includes(dropReason) &&
+        (!lastDropped || ts > lastDropped.at)
+      )
+        lastDropped = { at: ts, reason: dropReason as CaptureDropReason };
+    }
     if (ev === "auto_capture_scan") {
       // Corpus state must ride any count this parser reports: only a pass
       // that read a corpus (`tracked=true`) enters the counts, and a
@@ -359,5 +394,7 @@ export function captureHealth(
     lastMissed,
     lastArrived,
     arrivedWithoutStart: lastArrived !== null && lastArrived > lastOutcome,
+    ...(lastDropped ? { lastDropped } : {}),
+    heartbeatSeen,
   };
 }

@@ -3,6 +3,7 @@ import { recordSyncBestEffort } from "../../telemetry/record.ts";
 import type { CaptureLifetime } from "../../host/capture-lifetime.ts";
 import { AsyncLocalStorage } from "node:async_hooks";
 import type {
+  CaptureDropReason,
   CaptureTranscript,
   MemoryCaptureHost,
 } from "../../host/capture.ts";
@@ -36,10 +37,7 @@ export function createOhMyPiCapture(lifetime?: CaptureLifetime) {
   let closed = false;
   let subscribed = false;
   const current = () => scoped.getStore() ?? active;
-  const dropped = (
-    sessionID: string,
-    reason: "host_shutdown" | "capture_unavailable" | "queue_full",
-  ) =>
+  const dropped = (sessionID: string, reason: CaptureDropReason) =>
     withHarness("oh-my-pi", () =>
       recordSyncBestEffort(
         "auto_capture_skipped",

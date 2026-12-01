@@ -127,8 +127,10 @@ There is no additional 500 ms or 1 second cleanup race.
 The allowance comes from the installed SDK, so a verified host budget change
 does not require an adapter update. If the export is absent or the dispatcher
 cannot verify it, startup disables automatic capture and reports
-`unverified_host_lifetime` in evidence plus a console warning. Memory tools,
-commands, recall and context injection remain available. Check host compatibility
+`unverified_host_lifetime` in evidence plus a console warning. The
+`plugin_load` heartbeat records `capture=unverified_host_lifetime`, so
+`/memory-report` names that cause instead of blaming `autoCapture: false`.
+Memory tools, commands, recall and context injection remain available. Check host compatibility
 and restart after correcting the mismatch; no capture request starts while the
 contract is unverified.
 
