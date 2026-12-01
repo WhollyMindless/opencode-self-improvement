@@ -60,6 +60,16 @@ function firstJsonArray(text: string): string | null {
   return null;
 }
 
+// Does the reply carry a closed JSON array at all? The parse below is total:
+// a model cut off mid-array and one answering the empty instruction both
+// yield [], so a caller that must tell a truncation from an honest answer
+// asks here instead. Same scanner and fence rule as the parse — they can
+// never disagree. Total like it: blank or malformed input is "no span".
+export function hasJsonArraySpan(raw: string): boolean {
+  if (typeof raw !== "string" || !raw.trim()) return false;
+  return firstJsonArray(stripFences(raw)) !== null;
+}
+
 // Extract memory candidates from a model reply. Never throws: any malformed
 // input yields []. Items missing fields, with unknown types, or with content
 // outside 20-600 chars are dropped; the result is clamped to `max`.

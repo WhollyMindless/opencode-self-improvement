@@ -46,7 +46,11 @@ import {
   availabilityIndex,
 } from "../capture/available.ts";
 import { ledgerText, withholdUngroundedGuidance } from "../capture/attest.ts";
-import { parseCandidates, parseModelRef } from "../capture/candidates.ts";
+import {
+  hasJsonArraySpan,
+  parseCandidates,
+  parseModelRef,
+} from "../capture/candidates.ts";
 import { claimVerdictFromContent } from "../capture/checked.ts";
 import {
   findGuidedQuotes,
@@ -1051,10 +1055,23 @@ export function configureAutoCapture(
             captureGate.evidenceContext,
           );
         }
+        // Zero candidates has two very different causes. The prompt makes a
+        // genuine empty answer the literal `[]`, so a reply with a closed
+        // array DID answer; a reply that never closed one ran out of room
+        // mid-call and says nothing about what it would have saved. Record
+        // them apart — an honest empty and a truncated pass must not blur
+        // into the same line. A response with no text at all is not this
+        // guard's case and keeps the empty outcome it always had.
+        const lagOutcome =
+          candidates.length > 0
+            ? "candidates"
+            : !text.trim() || hasJsonArraySpan(text)
+              ? "empty"
+              : "unparsed";
         await recordCaptureLagBestEffort(
           sid,
           lagMs,
-          candidates.length ? "candidates" : "empty",
+          lagOutcome,
           captureGate.evidenceContext,
           modelTag,
         );
