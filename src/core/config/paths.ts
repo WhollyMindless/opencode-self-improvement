@@ -3,13 +3,29 @@
 // repository: under ~/.config/opencode/memory by default, or
 // under $OPENCODE_MEMORY_DIR when set (tests use this for hermetic runs).
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { isAbsolute, join } from "node:path";
 import { tightenDirectory } from "../permissions.ts";
 
+// Store identity for drop accounting. NEVER throws and touches no filesystem:
+// a root this module refuses must still be reportable, so receipt bookkeeping
+// must not re-derive the refused value through memoryRoot(). Two distinct
+// configured values are two stores; unset (or empty) names the default store.
+export function memoryRootKey(): string {
+  return process.env.OPENCODE_MEMORY_DIR || "";
+}
+
 export function memoryRoot({ readOnly = false } = {}): string {
-  const root =
-    process.env.OPENCODE_MEMORY_DIR ||
-    join(homedir(), ".config", "opencode", "memory");
+  const configured = process.env.OPENCODE_MEMORY_DIR;
+  // A relative root resolves against the process working directory, so the
+  // first write creates the store wherever the process happened to start —
+  // including inside a checkout. The coercion of an unset value (the literal
+  // string "undefined") is refused here like any other relative path.
+  if (configured && !isAbsolute(configured)) {
+    throw new Error(
+      `OPENCODE_MEMORY_DIR must be an absolute path; got relative value ${JSON.stringify(configured)}. A relative store root resolves against the process working directory and can create store files inside a checkout.`,
+    );
+  }
+  const root = configured || join(homedir(), ".config", "opencode", "memory");
   // Only the benchmark replay should request readOnly. Runtime callers
   // must keep permission tightening enabled, including ordinary reads.
   if (!readOnly) tightenDirectory(root);
