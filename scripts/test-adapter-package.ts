@@ -9,6 +9,7 @@ import {
   readFileSync,
   realpathSync,
   rmSync,
+  symlinkSync,
   unlinkSync,
   writeFileSync,
 } from "node:fs";
@@ -79,7 +80,7 @@ try {
         allowImportingTsExtensions: true,
         verbatimModuleSyntax: true,
       },
-      include: ["consumer.ts"],
+      include: ["consumer.ts", "type-closure.ts"],
     }),
   );
   const fixture = join(root, "integration/adapter/fixtures/api-0.1.0");
@@ -93,6 +94,10 @@ try {
     "The API baseline fixture changed; retain old fixtures when evolving the contract",
   );
   copyFileSync(join(fixture, "consumer.ts"), join(consumer, "consumer.ts"));
+  copyFileSync(
+    join(root, "integration/adapter/type-closure.ts"),
+    join(consumer, "type-closure.ts"),
+  );
   await run("Install consumer dependencies", [
     process.execPath,
     "install",
@@ -130,15 +135,30 @@ try {
     }
   }
   const adapters = [];
-  for (const adapter of ["pi", "oh-my-pi", "opencode"] as const) {
-    adapters.push(
-      await installExtractedAdapter({
-        adapter,
-        consumer,
-        engineTarball: tarball,
-        env,
-      }),
-    );
+  const consumerAlias = join(work, "consumer-alias");
+  symlinkSync(
+    consumer,
+    consumerAlias,
+    process.platform === "win32" ? "junction" : "dir",
+  );
+  assert.notEqual(realpathSync(consumerAlias), consumerAlias);
+  try {
+    for (const adapter of ["pi", "oh-my-pi", "opencode"] as const) {
+      adapters.push(
+        await installExtractedAdapter({
+          adapter,
+          consumer: consumerAlias,
+          engineTarball: tarball,
+          env,
+        }),
+      );
+      assert.equal(
+        adapters.at(-1)?.installed,
+        join(consumer, "node_modules", `osi-external-${adapter}`),
+      );
+    }
+  } finally {
+    unlinkSync(consumerAlias);
   }
   // Host SDKs are needed to typecheck the real adapters, not to load the engine.
   const sdkNames = [

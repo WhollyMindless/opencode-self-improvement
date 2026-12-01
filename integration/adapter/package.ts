@@ -26,6 +26,7 @@ export async function installExtractedAdapter({
   engineTarball: string;
   env?: NodeJS.ProcessEnv;
 }) {
+  consumer = realpathSync(consumer);
   const name = `osi-external-${adapter}`;
   const source = join(dirname(consumer), name);
   mkdirSync(source);
