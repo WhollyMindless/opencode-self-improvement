@@ -1259,6 +1259,43 @@ export const AVAILABILITY_CASES: AvailabilityCase[] = [
     true,
     "#516 control: the complete invocation explicitly declares --staging",
   ),
+
+  // ── A canonical figure is not an operand witness ────────────────────────
+  // The settle compares operands on their literal surface; canonical figures
+  // are not operands. A candidate whose spelling canonicalizes onto a figure
+  // the declaration states in another spelling must still be kept — the
+  // declaration never stated that operand. These rows are the bank's only
+  // witness of the two-surface boundary: porting the settle onto
+  // `figuresWithin` manufactures a false refusal and kills exactly the two
+  // keeps below, and nothing else.
+  gateCommandCase(
+    "gate-operand-figure-collision-keeps",
+    "deploy-tool deploy --pool 80443",
+    "npm run deploy --pool 80,443",
+    false,
+    "#502 item 1 — canonical figures collide (`80,443` and `80443` are both `80443`), so only the literal operand surface can keep this row; porting `operandSettled` onto figures manufactures a false refusal and this row dies",
+  ),
+  gateCommandCase(
+    "gate-operand-figure-collision-declared",
+    "deploy-tool deploy --pool 80443",
+    "npm run deploy --pool 80443",
+    true,
+    "#502 control — same declaration, spelling unified: settled operands refuse and the gate branch answers",
+  ),
+  gateCommandCase(
+    "gate-operand-list-figure-keeps",
+    "deploy-tool deploy --shard 123",
+    "npm run deploy --shard 1,2,3",
+    false,
+    "#502 item 3 — the list spelling canonicalizes onto the declared figure `123`; unreachable as a false refusal today for the same reason as the grouped shape above",
+  ),
+  gateCommandCase(
+    "gate-operand-list-figure-declared",
+    "deploy-tool deploy --shard 123",
+    "npm run deploy --shard 123",
+    true,
+    "#502 control — list figure spelled as declared: tag via the gate",
+  ),
   ...(
     [
       [
