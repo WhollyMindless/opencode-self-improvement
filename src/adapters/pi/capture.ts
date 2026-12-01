@@ -2,6 +2,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { withHarness } from "../../telemetry/harness.ts";
 import { recordSyncBestEffort } from "../../telemetry/record.ts";
 import type {
+  CaptureDropReason,
   CaptureTranscript,
   MemoryCaptureHost,
 } from "../../host/capture.ts";
@@ -33,10 +34,7 @@ export function createPiCapture() {
   let closed = false;
   let subscribed = false;
   const current = () => scoped.getStore() ?? active;
-  const dropped = (
-    sessionID: string,
-    reason: "host_shutdown" | "capture_unavailable" | "queue_full",
-  ) =>
+  const dropped = (sessionID: string, reason: CaptureDropReason) =>
     withHarness(harness, () =>
       recordSyncBestEffort(
         "auto_capture_skipped",

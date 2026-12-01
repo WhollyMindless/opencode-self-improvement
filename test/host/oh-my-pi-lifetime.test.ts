@@ -82,6 +82,10 @@ for (const failure of ["mismatched grant", "probe failure"] as const) {
             return { shutdownGrantMs: 50 };
           },
         },
+        // The shadow config: captureOnCompact on plus a failed verification
+        // must report the plugin's own cause, not "switch_mismatch" — a
+        // cause folded after that test fails here.
+        options: { captureOnCompact: true },
       })(api);
       expect(tools.size).toBe(14);
       expect([...commands.keys()]).toEqual(["repo-init", "memory-report"]);
@@ -137,6 +141,12 @@ for (const failure of ["mismatched grant", "probe failure"] as const) {
         reason: "unverified_host_lifetime",
         harness: "oh-my-pi",
       });
+      // The heartbeat is the channel the status report reads for configured
+      // state: it must name the plugin's own cause, not read off as the
+      // user's switch or a switch mismatch.
+      expect(evidence.find((line) => line.ev === "plugin_load")?.capture).toBe(
+        "unverified_host_lifetime",
+      );
       expect(evidence.some((line) => line.ev === "auto_capture_start")).toBe(
         false,
       );
