@@ -30,6 +30,17 @@ Keep the expected version as a literal owned by the adapter. Assigning the
 engine's `ADAPTER_API_VERSION` to `host.apiVersion` would silently accept whatever
 engine is installed and defeat the check. The exported constant identifies the
 engine's contract; it does not tell an adapter which contract it implements.
+`MemoryHost.apiVersion` is typed as `string` deliberately: an older adapter must
+be able to declare its own version and be rejected at runtime by a newer engine.
+Typing it as the installed engine's literal would not establish compatibility.
+
+Run `bun test test/host/version-policy.test.ts` for the fast source-policy checks.
+They inspect all maintained adapters, including the status-only OpenCode TUI,
+for independent literal expectations and check the current-version claims in
+this guide, the adapter reference and the host contract against the export.
+Regression cases exercise borrowed versions, stale literals and missing checks.
+These checks complement the packed/native mismatch tests; source inspection
+alone does not prove that rejection precedes host access.
 
 The version covers both public entry points: exported types and operations,
 tool and lifecycle obligations, capture/disposal semantics, and the status
@@ -149,6 +160,12 @@ identity, context, capture, usage and disposal obligations.
 - `reportCaptureSkipped(harness, sessionID, reason)` reports queue refusals with
   attribution. Reasons are restricted to `host_shutdown`, `capture_unavailable`
   and `queue_full`; this is not a general-purpose telemetry writer.
+
+In-process adapters run as trusted code with the host process's filesystem
+access. The API version check detects contract mismatches; it is not a sandbox.
+Ownership and write gates govern engine operations, but cannot prevent an
+adapter from bypassing them with direct filesystem access. Only install adapter
+code you trust; a store path does not confer an isolated storage capability.
 
 `opencode-self-improvement/status` is the optional, same-machine status API used
 by OpenCode's TUI. It exports `readStatus(sessionID?)`, `readBlockedWrites({
