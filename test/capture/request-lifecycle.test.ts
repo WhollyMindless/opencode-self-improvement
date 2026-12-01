@@ -46,6 +46,12 @@ for (const ending of ["request_timeout", "host_cancelled"] as const) {
           .filter((l) => l.ev === "auto_capture_finish")
           .map((l) => l.reason),
       ).toEqual([ending]);
+      // The cut-pass count leans on this premise: an aborted pass writes
+      // no `capture_lag` row, so a lag row never doubles as a close for a
+      // pass its refusal already closed.
+      expect(readEvidenceLog().filter((l) => l.ev === "capture_lag")).toEqual(
+        [],
+      );
       const evidence = readEvidenceLog();
       held.resolve(
         JSON.stringify([

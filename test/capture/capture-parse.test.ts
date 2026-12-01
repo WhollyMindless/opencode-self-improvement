@@ -9,6 +9,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   parseCandidates,
+  parseCandidatesDecoded,
   parseModelRef,
 } from "../../src/capture/candidates.ts";
 import { resetCaptureCursors } from "../../src/capture/policy.ts";
@@ -200,6 +201,127 @@ describe("parseCandidates", () => {
 });
 
 // --- parseModelRef ------------------------------------------------------------
+
+describe("parseCandidatesDecoded", () => {
+  // The decode verdict is the ONLY evidence the lag receipt may use to
+  // call a reply an honest empty. What separates it from a span predicate
+  // is the balanced-but-not-JSON first span — `[analysis]`, a Markdown
+  // link: the span closes, the decoder still says false. Every pin below
+  // with `decoded: false` behind a CLOSED span is a pin a re-introduced
+  // span predicate turns red; the label cannot silently regress.
+  test("a decoded array sets decoded: literal [], all-rejected, and real rows", () => {
+    expect(parseCandidatesDecoded("[]", 3)).toEqual({
+      candidates: [],
+      decoded: true,
+    });
+    expect(parseCandidatesDecoded("```json\n[]\n```", 3)).toEqual({
+      candidates: [],
+      decoded: true,
+    });
+    expect(parseCandidatesDecoded('[{"junk":true}]', 3)).toEqual({
+      candidates: [],
+      decoded: true,
+    });
+    expect(parseCandidatesDecoded(JSON.stringify([GOOD]), 3)).toEqual({
+      candidates: [GOOD],
+      decoded: true,
+    });
+    expect(
+      parseCandidatesDecoded(`Sure! ${JSON.stringify([GOOD])} — enjoy`, 3),
+    ).toEqual({ candidates: [GOOD], decoded: true });
+    // Same scanner as the parse: a span that closes AND decodes does,
+    // whatever fails to close after it.
+    expect(parseCandidatesDecoded("[[2]] unclosed later [{", 3)).toEqual({
+      candidates: [],
+      decoded: true,
+    });
+  });
+
+  test("a truncated array never decoded", () => {
+    expect(parseCandidatesDecoded('[{"type":"learning"', 3)).toEqual({
+      candidates: [],
+      decoded: false,
+    });
+    expect(
+      parseCandidatesDecoded(
+        'I analyzed the session. Here are possible memories: [{"type":"context","scope":"x","content":"ruled out mid-sentence',
+        3,
+      ),
+    ).toEqual({ candidates: [], decoded: false });
+  });
+
+  test("a bracketed preamble first span never decodes, truncated or complete", () => {
+    // firstJsonArray locks onto [analysis]; the decoder's verdict on THAT
+    // span is the label's evidence. A complete valid array parked behind
+    // the decoy decodes no better than a cut-off one — the lost rows are
+    // the pre-existing extraction remainder, the honest label is here.
+    const truncated =
+      'Draft [analysis]. Here are possible memories: [{"type":"context","scope":"x","content":"a convention that ran out of room mid-sentence';
+    const complete = `Draft [analysis]. Here are possible memories: ${JSON.stringify([GOOD])}`;
+    expect(parseCandidatesDecoded(truncated, 3)).toEqual({
+      candidates: [],
+      decoded: false,
+    });
+    expect(parseCandidatesDecoded(complete, 3)).toEqual({
+      candidates: [],
+      decoded: false,
+    });
+  });
+
+  test("a Markdown-link prefix first span never decodes, truncated or complete", () => {
+    // [notes](https://example.com): firstJsonArray selects [notes], which
+    // is not JSON. Closure is not acceptance.
+    const truncated =
+      '[notes](https://example.com) possible memories: [{"type":"context","scope":"x","content":"ruled out mid-sentence';
+    const complete = `[notes](https://example.com) ${JSON.stringify([GOOD])}`;
+    expect(parseCandidatesDecoded(truncated, 3)).toEqual({
+      candidates: [],
+      decoded: false,
+    });
+    expect(parseCandidatesDecoded(complete, 3)).toEqual({
+      candidates: [],
+      decoded: false,
+    });
+  });
+
+  test("no span, blank, and junk yield decoded: false (never throws)", () => {
+    expect(parseCandidatesDecoded("no array here", 3)).toEqual({
+      candidates: [],
+      decoded: false,
+    });
+    expect(parseCandidatesDecoded("", 3)).toEqual({
+      candidates: [],
+      decoded: false,
+    });
+    expect(parseCandidatesDecoded("   \n \t", 3)).toEqual({
+      candidates: [],
+      decoded: false,
+    });
+    expect(parseCandidatesDecoded(undefined as never, 3)).toEqual({
+      candidates: [],
+      decoded: false,
+    });
+    expect(parseCandidatesDecoded(123 as never, 3)).toEqual({
+      candidates: [],
+      decoded: false,
+    });
+  });
+
+  test("parseCandidates delegates: same rows as the verdict call, no flag", () => {
+    for (const raw of [
+      "[]",
+      '[{"junk":true}]',
+      JSON.stringify([GOOD]),
+      "no array here",
+      `Draft [analysis]. ${JSON.stringify([GOOD])}`,
+      '[{"type":"learning"',
+    ]) {
+      expect(parseCandidates(raw, 3)).toEqual(
+        parseCandidatesDecoded(raw, 3).candidates,
+      );
+    }
+  });
+});
 
 describe("parseModelRef", () => {
   test("splits on the FIRST slash", () => {

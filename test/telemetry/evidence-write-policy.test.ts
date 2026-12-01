@@ -11,9 +11,12 @@
 //   operation the operator must see.
 //   The counter is the only channel that can report a broken log — a line about
 //   it cannot land either — so `memory_status` reads it from process memory.
-//   It is keyed by the evidence directory: one store's broken log is not
-//   another store's.
+//   It is keyed by the raw configured store root (unset or empty names the
+//   default store), never by a path re-derived through the resolver, so a root
+//   the resolver refuses still has a readable receipt. One store's broken log
+//   is not another store's.
 import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
+import { spawnSync } from "node:child_process";
 import {
   chmodSync,
   existsSync,
@@ -34,6 +37,7 @@ import {
   record,
   recordBestEffort,
   recordCaptureLagBestEffort,
+  recordSync,
   recordSyncBestEffort,
   safeErrorMessage,
 } from "../../src/telemetry/record.ts";
@@ -348,5 +352,94 @@ test("memory_status reports dropped evidence writes after a broken log", async (
     expect(report.content).toContain("capture kept running");
   } finally {
     chmodSync(file, 0o600);
+  }
+});
+
+// The misconfiguration shape: a caller coerces an unset value into the
+// environment (a bare `process.env.X = undefined` yields the literal string)
+// and the root arrives relative. A relative root resolves against the process
+// working directory, so the first write would create the store inside whatever
+// checkout the process happened to start in. Driven through the real writer,
+// in a real git work tree, with every observed half collected into one defect
+// list so a failing run names each broken invariant, not just the first.
+test("a relative store root is refused before it writes into a checkout", () => {
+  const scratch = mkdtempSync(join(tmpdir(), "osi-relroot-"));
+  spawnSync("git", ["init", "-q", "."], { cwd: scratch });
+  const previousCwd = process.cwd();
+  const previousDir = process.env.OPENCODE_MEMORY_DIR;
+  try {
+    process.chdir(scratch);
+    process.env.OPENCODE_MEMORY_DIR = "undefined";
+    let strictError: unknown;
+    try {
+      recordSync("gate_start", {});
+    } catch (err) {
+      strictError = err;
+    }
+    recordSyncBestEffort("gate_start", {});
+    const strayDir = existsSync(join(scratch, "undefined"));
+    const status = spawnSync("git", ["status", "--porcelain"], {
+      cwd: scratch,
+      encoding: "utf8",
+    }).stdout;
+    const defects: string[] = [];
+    if (!String(strictError).includes("absolute path"))
+      defects.push(
+        `strict writer did not refuse: ${String(strictError).slice(0, 80)}`,
+      );
+    if (!String(strictError).includes('"undefined"'))
+      defects.push("the refusal does not name the offending value");
+    if (strayDir)
+      defects.push("the relative root created ./undefined in the work tree");
+    if (status !== "") defects.push(`the work tree is not clean: ${status}`);
+    expect(defects).toEqual([]);
+  } finally {
+    process.chdir(previousCwd);
+    process.env.OPENCODE_MEMORY_DIR = previousDir;
+    removeStore(scratch);
+  }
+});
+
+// Receipt readability at a refused root: drop bookkeeping must not re-derive
+// the refused root through the resolver, or the throw it exists to absorb
+// escapes through its own handler. With the key being the raw configured
+// value, the best-effort writer survives the refusal and the counter reports
+// it, mirrored text whole — the guard fits the mirror cap, so the fix
+// instruction survives too.
+test("the drop receipt stays readable while the store root is refused", () => {
+  const previousDir = process.env.OPENCODE_MEMORY_DIR;
+  try {
+    process.env.OPENCODE_MEMORY_DIR = "relative-store";
+    expect(() => recordSyncBestEffort("capture_cost", {})).not.toThrow();
+    expect(() => recordSyncBestEffort("auto_capture_start", {})).not.toThrow();
+    const lost = droppedEvidenceWrites();
+    expect(lost?.dropped).toBe(2);
+    expect(lost?.lastEvent).toBe("auto_capture_start");
+    expect(String(lost?.lastError)).toContain("absolute path");
+    expect(String(lost?.lastError)).toContain(
+      "can create store files inside a checkout.",
+    );
+  } finally {
+    process.env.OPENCODE_MEMORY_DIR = previousDir;
+  }
+});
+
+// The guard's predicate is absoluteness, not work-tree containment: a store
+// root deliberately placed inside a live checkout is accepted and written to.
+// The refusal message promises nothing about the store living outside any
+// repository, and no future containment branch may start doing so silently.
+test("an absolute store root inside a live checkout is accepted and written", async () => {
+  const scratch = mkdtempSync(join(tmpdir(), "osi-intree-"));
+  spawnSync("git", ["init", "-q", "."], { cwd: scratch });
+  const inTree = join(scratch, "store");
+  const previousDir = process.env.OPENCODE_MEMORY_DIR;
+  try {
+    process.env.OPENCODE_MEMORY_DIR = inTree;
+    await record("audit_fence", {});
+    expect(readEvidenceLog().some((l) => l.ev === "audit_fence")).toBe(true);
+    expect(droppedEvidenceWrites()).toBe(null);
+  } finally {
+    process.env.OPENCODE_MEMORY_DIR = previousDir;
+    removeStore(scratch);
   }
 });

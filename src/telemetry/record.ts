@@ -14,7 +14,7 @@ import {
 } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { createHash } from "node:crypto";
-import { evidenceDir } from "../core/config/paths.ts";
+import { evidenceDir, memoryRootKey } from "../core/config/paths.ts";
 import { dateStr } from "../core/time.ts";
 import { formatLine, IS_WINDOWS } from "../core/logfmt/format.ts";
 import { appendLog } from "../core/logfmt/publish.ts";
@@ -324,8 +324,11 @@ export async function recordWriteBlocked(
 //
 // The counter is the only channel that can report this failure — a line about an
 // unwritable log cannot land either — so it lives in process memory and
-// `memory_status` reads it back. It is keyed by the evidence directory: one
-// store's broken log is not another store's, and a shared server holds several.
+// `memory_status` reads it back. It is keyed by the raw configured store root
+// (unset or empty names the default store), never by a path re-derived through
+// the resolver: a root the resolver refuses must stay reportable from inside
+// the very catch that absorbs its failure. One store's broken log is not
+// another store's, and a shared server holds several.
 export interface DroppedEvidenceWrites {
   /** Evidence writes this process lost for this store. */
   dropped: number;
@@ -366,7 +369,7 @@ export function safeErrorMessage(err: unknown): string {
 }
 
 function noteDroppedWrite(event: EvidenceEvent, err: unknown): void {
-  const key = evidenceDir();
+  const key = memoryRootKey();
   const prev = droppedWrites.get(key);
   droppedWrites.set(key, {
     dropped: (prev?.dropped ?? 0) + 1,
@@ -394,7 +397,7 @@ function noteDroppedWrite(event: EvidenceEvent, err: unknown): void {
  * failure case is worth a line.
  */
 export function droppedEvidenceWrites(): DroppedEvidenceWrites | null {
-  return droppedWrites.get(evidenceDir()) ?? null;
+  return droppedWrites.get(memoryRootKey()) ?? null;
 }
 
 /** `record` under the best-effort policy: a failed line is counted, not thrown. */
