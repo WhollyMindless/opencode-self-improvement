@@ -5,9 +5,9 @@
 // a missing command degrades to "ask the model to call the tool".
 import { existsSync } from "node:fs";
 import { mkdir } from "node:fs/promises";
-import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
 import { homedir } from "node:os";
+import { dirname, join } from "node:path";
+import { readMemoryCommand } from "opencode-self-improvement/host";
 
 export function commandsDir(): string {
   return (
@@ -16,19 +16,12 @@ export function commandsDir(): string {
   );
 }
 
-const PKG_COMMANDS = join(
-  dirname(fileURLToPath(import.meta.url)),
-  "..",
-  "..",
-  "..",
-  "command",
-);
-
 export async function ensureCommand(name: string): Promise<string | null> {
   try {
+    if (name !== "repo-init" && name !== "memory-report") return null;
     const target = join(commandsDir(), `${name}.md`);
     if (existsSync(target)) return null;
-    const text = await Bun.file(join(PKG_COMMANDS, `${name}.md`)).text();
+    const text = await readMemoryCommand(name);
     await mkdir(commandsDir(), { recursive: true });
     await Bun.write(target, text);
     return target;

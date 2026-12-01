@@ -1,13 +1,13 @@
-import { decodeTranscript } from "./transcript.ts";
-import type { MemoryLifecycleHost } from "../../host/lifecycle.ts";
+import type { MemoryLifecycleHost } from "opencode-self-improvement/host";
 import type { PluginCtx } from "./context.ts";
-import { sessionIdentityEvent, sessionUsageEvent } from "./observations.ts";
 import {
   observedToolResults,
-  resultText,
   resultMeta,
+  resultText,
   writePullIntoResult,
 } from "./delivery.ts";
+import { sessionIdentityEvent, sessionUsageEvent } from "./observations.ts";
+import { decodeTranscript } from "./transcript.ts";
 
 const string = (value: unknown) =>
   typeof value === "string" ? value : undefined;

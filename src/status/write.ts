@@ -15,6 +15,7 @@
 // sees no status files (it says so) — the RPC surface is the planned follow-up.
 import { readdir, rm, stat } from "node:fs/promises";
 import { join } from "node:path";
+import { ADAPTER_API_VERSION } from "../host/api-version.ts";
 import { evidenceDir, memoryRoot } from "../core/config/paths.ts";
 import { dateStr } from "../core/time.ts";
 import { parseLine } from "../core/logfmt/format.ts";
@@ -82,6 +83,7 @@ export async function writeStatus(p: StatusPayload): Promise<void> {
   try {
     const snapshot = {
       ...p,
+      apiVersion: ADAPTER_API_VERSION,
       droppedEvidenceWrites: droppedEvidenceWrites() ?? undefined,
     };
     await writeJson(statusFile(), snapshot);

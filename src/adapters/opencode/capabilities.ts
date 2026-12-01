@@ -1,4 +1,4 @@
-import type { HostCapabilities } from "../../host/capabilities.ts";
+import type { HostCapabilities } from "opencode-self-improvement/host";
 import type { PluginCtx } from "./context.ts";
 
 /** Inspect after registration: a host can attach APIs while installing hooks. */

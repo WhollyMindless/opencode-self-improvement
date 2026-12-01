@@ -1,10 +1,10 @@
-import type { MemoryToolHost } from "../../host/contracts.ts";
+import type { MemoryToolHost } from "opencode-self-improvement/host";
+import type { PluginCtx } from "./context.ts";
 import {
   sessionDirectoryFromMessages,
   sessionDirectoryFromRow,
   toolIdentity,
 } from "./identity.ts";
-import type { PluginCtx } from "./context.ts";
 
 export function createOpenCodeHost(ctx: PluginCtx): MemoryToolHost {
   return {

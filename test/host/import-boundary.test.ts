@@ -1,10 +1,14 @@
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
-import { dirname, join, relative, resolve } from "node:path";
+import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { parse } from "@babel/parser";
 
 const ROOT = resolve(import.meta.dir, "../..");
 const SRC = join(ROOT, "src");
+const publicEngine = new Set([
+  "opencode-self-improvement/host",
+  "opencode-self-improvement/status",
+]);
 const forwarders = new Set(["src/index.ts", "index.ts", "tui.ts"]);
 // Former translator paths stay forbidden if shared code recreates the old route.
 const legacyAdapters = new Set([
@@ -37,8 +41,37 @@ function violations(file: string, source: string): string[] {
     createImportExpressions: true,
   });
   function check(node: any) {
-    if (node?.type !== "StringLiteral") return;
-    const specifier: string = node.value;
+    if (!node) return;
+    const specifier: string | undefined =
+      node?.type === "StringLiteral"
+        ? node.value
+        : node?.type === "TemplateLiteral" && node.expressions.length === 0
+          ? node.quasis[0].value.cooked
+          : undefined;
+    const reject = () =>
+      found.push(
+        `${relative(ROOT, file)}:${node?.loc?.start.line}: unsupported dependency ${specifier ?? "(computed)"}`,
+      );
+    if (specifier === undefined) {
+      if (owner) reject();
+      return;
+    }
+    if (
+      specifier === "opencode-self-improvement" ||
+      specifier.startsWith("opencode-self-improvement/")
+    ) {
+      if (!publicEngine.has(specifier)) reject();
+      return;
+    }
+    if (
+      owner &&
+      (specifier.startsWith("#") ||
+        specifier.startsWith("file:") ||
+        isAbsolute(specifier))
+    ) {
+      reject();
+      return;
+    }
     if (!specifier.startsWith(".")) return;
     const target = relative(ROOT, resolve(dirname(file), specifier)).replaceAll(
       "\\",
@@ -46,6 +79,10 @@ function violations(file: string, source: string): string[] {
     );
     // Entry forwarders are another route into an adapter, not a core API.
     if (owner && target.startsWith(`src/adapters/${owner}/`)) return;
+    if (owner) {
+      reject();
+      return;
+    }
     if (
       isAdapter(target) ||
       forwarders.has(target) ||
@@ -124,7 +161,34 @@ test("each adapter owns its implementation without cross-adapter imports", () =>
   ])
     expect(violations(file, source), source).toHaveLength(1);
   expect(violations(file, 'import "./capture.ts";')).toEqual([]);
-  expect(violations(file, 'import "../../host/runtime.ts";')).toEqual([]);
+  expect(violations(file, 'import "../../host/runtime.ts";')).toHaveLength(1);
+  expect(violations(file, 'import "opencode-self-improvement/host";')).toEqual(
+    [],
+  );
+  expect(
+    violations(file, 'import "opencode-self-improvement/status";'),
+  ).toEqual([]);
+});
+
+test("adapters cannot bypass the public engine API with types, aliases or lazy loads", () => {
+  const file = join(SRC, "adapters/pi/runtime.ts");
+  for (const source of [
+    'import "../../runtime/setup.ts";',
+    'import type { MemoryHost } from "../../host/runtime.ts";',
+    'export { memoryRoot } from "../../core/config/paths.ts";',
+    'const helpers = require("../../telemetry/record.ts");',
+    'type Private = typeof import("../../host/runtime.ts");',
+    'import "opencode-self-improvement/src/runtime/setup.ts";',
+    'import "opencode-self-improvement/pi";',
+    'import "opencode-self-improvement/oh-my-pi";',
+    'import "opencode-self-improvement/tui";',
+    'import "opencode-self-improvement";',
+    'import "#engine";',
+    "const helper = import(`../../host/runtime.ts`);",
+    "const helper = import(variable);",
+    "const helper = require(variable);",
+  ])
+    expect(violations(file, source), source).toHaveLength(1);
 });
 
 test("boundary inspection covers values, types, re-exports and lazy dependencies", () => {
@@ -146,6 +210,10 @@ test("boundary inspection covers values, types, re-exports and lazy dependencies
       (target) => `import "../${target.slice(4)}";`,
     ),
     'import { createOpenCodeHost } from "../core/host";',
+    'import "opencode-self-improvement/pi";',
+    'import "opencode-self-improvement/oh-my-pi";',
+    'import "opencode-self-improvement/tui";',
+    'import "opencode-self-improvement";',
   ])
     expect(violations(file, source), source).toHaveLength(1);
   expect(
