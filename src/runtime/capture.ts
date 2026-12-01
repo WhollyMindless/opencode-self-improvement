@@ -47,8 +47,7 @@ import {
 } from "../capture/available.ts";
 import { ledgerText, withholdUngroundedGuidance } from "../capture/attest.ts";
 import {
-  hasJsonArraySpan,
-  parseCandidates,
+  parseCandidatesDecoded,
   parseModelRef,
 } from "../capture/candidates.ts";
 import { claimVerdictFromContent } from "../capture/checked.ts";
@@ -634,7 +633,13 @@ export function configureAutoCapture(
           sid,
           captureGate.evidenceContext,
         );
-        let candidates = parseCandidates(text, captureMax);
+        // One call, one verdict: `decoded` is the candidate JSON decoder's
+        // answer about the span it selected to parse, recorded here once so
+        // the lag outcome further down labels from the SAME decision that
+        // produced these candidates. The label must never re-ask the
+        // scanner whether a span closed — a closed span is not an answer
+        // (`Draft [analysis].` closes and decodes to nothing).
+        let { candidates, decoded } = parseCandidatesDecoded(text, captureMax);
         // Deterministic guided pre-pass (POC, FINDINGS 2026-11-08 §4, option
         // `captureGuidedRules`): the user's own lines decide what is guided —
         // the model phrases it but cannot veto it, and a quote the user never
@@ -1055,17 +1060,23 @@ export function configureAutoCapture(
             captureGate.evidenceContext,
           );
         }
-        // Zero candidates has two very different causes. The prompt makes a
-        // genuine empty answer the literal `[]`, so a reply with a closed
-        // array DID answer; a reply that never closed one ran out of room
-        // mid-call and says nothing about what it would have saved. Record
-        // them apart — an honest empty and a truncated pass must not blur
-        // into the same line. A response with no text at all is not this
+        // Zero candidates has two very different causes, and the split is
+        // the JSON decoder's verdict on the selected span — not a second
+        // look at the text. A reply whose span parsed as an array DID
+        // answer (the prompt makes a genuine empty the literal `[]`, and
+        // an array whose items all fail validation is still an answer); a
+        // reply that never decoded ran out of room mid-array, never
+        // produced an array, or only closed a prose bracket —
+        // `Draft [analysis].`, a Markdown link — that is not JSON, and
+        // says nothing about what it would have saved. Record them apart:
+        // an honest empty and a truncated pass must not blur into the same
+        // line, and a span predicate would blur exactly the bracketed-
+        // preamble shape. A response with no text at all is not this
         // guard's case and keeps the empty outcome it always had.
         const lagOutcome =
           candidates.length > 0
             ? "candidates"
-            : !text.trim() || hasJsonArraySpan(text)
+            : !text.trim() || decoded
               ? "empty"
               : "unparsed";
         await recordCaptureLagBestEffort(
