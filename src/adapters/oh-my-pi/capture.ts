@@ -1,6 +1,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import type {
   CaptureLifetime,
+  CaptureSkipReason,
   CaptureTranscript,
   MemoryCaptureHost,
   SessionModelRef,
@@ -35,10 +36,8 @@ export function createOhMyPiCapture(lifetime?: CaptureLifetime) {
   let closed = false;
   let subscribed = false;
   const current = () => scoped.getStore() ?? active;
-  const dropped = (
-    sessionID: string,
-    reason: "host_shutdown" | "capture_unavailable" | "queue_full",
-  ) => reportCaptureSkipped("oh-my-pi", sessionID, reason);
+  const dropped = (sessionID: string, reason: CaptureSkipReason) =>
+    reportCaptureSkipped("oh-my-pi", sessionID, reason);
   const close = () => {
     closed = true;
     for (const item of queue.splice(0)) {

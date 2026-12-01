@@ -1,4 +1,6 @@
 import { describe, expect, test } from "bun:test";
+import { existsSync, readFileSync } from "node:fs";
+import { join } from "node:path";
 import { toolMetadata } from "../../src/adapters/pi/runtime.ts";
 import { sessionUsage } from "../../src/adapters/pi/usage.ts";
 import { memoryOptions } from "../../src/adapters/pi/config.ts";
@@ -6,6 +8,20 @@ import { withTempStore } from "../helpers/temp-store.ts";
 import { piRuntimeDriver } from "../adapters/pi-runtime-driver.ts";
 import { readEvidenceLog } from "../helpers/logfmt.ts";
 import { createPiCapture } from "../../src/adapters/pi/capture.ts";
+import { evidenceDir } from "../../src/core/config/paths.ts";
+import { parseLine } from "../../src/core/logfmt/format.ts";
+import { dateStr } from "../../src/core/time.ts";
+import { captureHealth } from "../../src/status/metrics.ts";
+
+/** The evidence lines exactly as written, which is what `captureHealth` reads. */
+function rawEvidenceLines(): string[] {
+  const file = join(evidenceDir(), `${dateStr()}.logfmt`);
+  return existsSync(file)
+    ? readFileSync(file, "utf8")
+        .split("\n")
+        .filter((l) => l.trim() !== "")
+    : [];
+}
 
 const store = withTempStore({ prefix: "osi-pi-boundary-" });
 test("Pi capture close does not acknowledge an active pass; queued drops are attributed", async () => {
@@ -41,6 +57,20 @@ test("Pi capture close does not acknowledge an active pass; queued drops are att
         row.reason === "queue_full",
     ),
   ).toBe(true);
+  // The drop is only fixed if the human can see it: feed the line pi wrote,
+  // exactly as written, through the reader the status report is built on, and
+  // require it to keep the CODE. Nothing else in this suite proves pi's
+  // field names are the ones that reader looks for.
+  const piDrops = rawEvidenceLines().filter((line) => {
+    const f = parseLine(line);
+    return (
+      f?.ev === "auto_capture_skipped" &&
+      f.harness === "pi" &&
+      f.reason === "queue_full"
+    );
+  });
+  expect(piDrops.length).toBeGreaterThan(0);
+  expect(captureHealth(piDrops).lastDropped?.reason).toBe("queue_full");
   expect(
     readEvidenceLog().filter(
       (row) =>

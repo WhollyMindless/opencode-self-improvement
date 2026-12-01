@@ -269,8 +269,11 @@ the limitations below remain explicit.
   `insufficient_host_grant` receipt distinguishes this from a missing event.
   The budget is read from the installed SDK rather than pinned to two seconds.
   Failed verification disables capture with a content-free warning and
-  `auto_capture_disabled reason=unverified_host_lifetime` evidence; tools,
-  commands, recall and injection remain operational. It does not relax the shared
+  `auto_capture_disabled reason=unverified_host_lifetime` evidence; the
+  `plugin_load` heartbeat carries the same cause as its capture state, so
+  `memory_status` names the plugin's decision instead of reporting the
+  user's switch. Tools, commands, recall and injection remain operational.
+  It does not relax the shared
   contract's rejection of unverified lifetime declarations.
   Runtime-registered providers and session transitions are covered by real SDK
   tests. Forced exit, live hosted-provider behavior and billing are not guaranteed.

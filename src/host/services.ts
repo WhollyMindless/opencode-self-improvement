@@ -2,6 +2,7 @@ import { readFile } from "node:fs/promises";
 import { memoryRoot } from "../core/config/paths.ts";
 import { withHarness } from "../telemetry/harness.ts";
 import { recordSyncBestEffort } from "../telemetry/record.ts";
+import { CAPTURE_DROP_REASONS, type CaptureDropReason } from "./capture.ts";
 
 /** Resolve the configured store and enforce its existing permission policy. */
 export function memoryDirectory(): string {
@@ -17,10 +18,7 @@ export function readMemoryCommand(name: MemoryCommand): Promise<string> {
   return readFile(new URL(`../../command/${name}.md`, import.meta.url), "utf8");
 }
 
-export type CaptureSkipReason =
-  | "host_shutdown"
-  | "capture_unavailable"
-  | "queue_full";
+export type CaptureSkipReason = CaptureDropReason;
 
 /** Adapter queue refusals carry attribution and an allowlisted reason only. */
 export function reportCaptureSkipped(
@@ -28,7 +26,7 @@ export function reportCaptureSkipped(
   sessionID: string,
   reason: CaptureSkipReason,
 ): void {
-  if (!["host_shutdown", "capture_unavailable", "queue_full"].includes(reason))
+  if (!(CAPTURE_DROP_REASONS as readonly string[]).includes(reason))
     throw new Error("Unknown capture skip reason");
   withHarness(harness, () =>
     recordSyncBestEffort("auto_capture_skipped", { reason }, false, sessionID),
