@@ -1204,6 +1204,154 @@ describe("captureHealth cut-pass reporting", () => {
       /1 cut pass in the window/,
     );
   });
+
+  // The reproduced fabrication: a legacy completed pair (`start` + lag row,
+  // synthetic — the current writer's `finally` always lands a finish, so a
+  // lag with no finish only exists in pre-finish-receipt logs) sharing one
+  // session with a modern refused triple. Each pass holds its own close —
+  // the lag row closes the legacy pass, the finish closes the refused one —
+  // so the window claims nothing. A rule that nets lag rows against ALL
+  // finishes instead of COMPLETED ones makes the refusal's finish consume
+  // the lag's surplus and prints a lost pass that never happened: killing
+  // the lag term back to `lag − finishes` dies on the first assertion. The
+  // control adds the bare start that IS a cut: exactly one, never two.
+  test("a legacy lag row and a refusal finish close different passes", () => {
+    const h = captureHealth(
+      [
+        heartbeat,
+        start(5_000, "ses_b"),
+        lag(4_999, "ses_b"),
+        start(3_000, "ses_b"),
+        refused(2_950, "ses_b", "request_timeout"),
+        finish(2_900, "ses_b", "request_timeout"),
+      ],
+      30,
+      nowMs,
+    );
+    expect(h.cutPasses).toBeUndefined();
+    expect(captureLines(h)).toEqual([
+      "  auto-capture: on, last outcome request_timeout, 0 rows, 1 refused",
+    ]);
+    const control = captureHealth(
+      [
+        heartbeat,
+        start(5_000, "ses_b"),
+        lag(4_999, "ses_b"),
+        start(3_000, "ses_b"),
+        refused(2_950, "ses_b", "request_timeout"),
+        finish(2_900, "ses_b", "request_timeout"),
+        start(2_000, "ses_b"),
+      ],
+      30,
+      nowMs,
+    );
+    expect(control.cutPasses).toBe(1);
+    expect(captureLines(control)).toEqual([
+      "  auto-capture: on, last fired 48m ago, 0 rows, 1 refused — 1 cut pass in the window (started, no completion)",
+    ]);
+  });
+
+  // The missed class: a pre-finish-receipt started-and-threw pair (`start` +
+  // refused, no finish — the finish receipt did not exist yet; synthetic via
+  // the row builders above) plus one modern completed triple, in ONE
+  // session. The refusal rode no finish, so refusals in surplus of
+  // non-completed finishes must close too; a rule premising "every refusal
+  // rides a finish or has no start" — any surplus-of-refusals term dropped,
+  // or option (a) as sketched — counts one fabricated cut here. Green while
+  // its split twin below is green in every reading is the point: the two
+  // fixtures together pin session-boundary agreement.
+  test("a legacy refusal and a modern completion in one session claim no cut", () => {
+    const h = captureHealth(
+      [
+        heartbeat,
+        start(5_000, "ses_b"),
+        refused(4_999, "ses_b", "capture_threw"),
+        start(3_000, "ses_b"),
+        lag(2_999, "ses_b"),
+        finish(2_900, "ses_b", "completed"),
+      ],
+      30,
+      nowMs,
+    );
+    expect(h.cutPasses).toBeUndefined();
+    expect(captureLines(h)).toEqual([
+      "  auto-capture: on, last outcome completed, 0 rows, 1 refused",
+    ]);
+  });
+
+  // Internal consistency: the same passes as the fixture above, split into
+  // two sessions — each session's own evidence already closes its start, so
+  // the split store claims nothing under any rule. If the co-located shape
+  // claims a cut while this one does not, the count depends on session
+  // boundaries it must not depend on.
+  test("the same passes split across two sessions claim the same cut as together", () => {
+    const h = captureHealth(
+      [
+        heartbeat,
+        start(5_000, "ses_a"),
+        refused(4_999, "ses_a", "capture_threw"),
+        start(3_000, "ses_b"),
+        lag(2_999, "ses_b"),
+        finish(2_900, "ses_b", "completed"),
+      ],
+      30,
+      nowMs,
+    );
+    expect(h.cutPasses).toBeUndefined();
+    expect(captureLines(h)).toEqual([
+      "  auto-capture: on, last outcome completed, 0 rows, 1 refused",
+    ]);
+  });
+
+  // Boundary: a modern refused triple plus a bare start — the refusal is
+  // closed by its own finish, the bare start is the one cut. Under every
+  // rule under review this is 1; it pins that the surplus terms never
+  // credit a refusal twice.
+  test("a refused triple and a bare start claim one cut", () => {
+    const h = captureHealth(
+      [
+        heartbeat,
+        start(3_000, "ses_b"),
+        refused(2_950, "ses_b", "request_timeout"),
+        finish(2_900, "ses_b", "request_timeout"),
+        start(2_000, "ses_b"),
+      ],
+      30,
+      nowMs,
+    );
+    expect(h.cutPasses).toBe(1);
+    expect(captureLines(h)).toEqual([
+      "  auto-capture: on, last fired 48m ago, 0 rows, 1 refused — 1 cut pass in the window (started, no completion)",
+    ]);
+  });
+
+  // Two modern thrown triples plus one legacy started-and-threw pair
+  // (synthetic pair, as above): three starts, two finishes, three refusals,
+  // no completion. Every start is closed — two by their finishes, one by
+  // the refusal in surplus of non-completed finishes — so the window claims
+  // nothing. Dropping the refusal-surplus term (or the completed-kind
+  // split) leaves one fabricated cut; this fixture dies on either mutation.
+  test("two thrown finishes and a legacy refusal pair claim no cut", () => {
+    const h = captureHealth(
+      [
+        heartbeat,
+        start(5_000, "ses_b"),
+        refused(4_990, "ses_b", "capture_threw"),
+        start(3_000, "ses_b"),
+        refused(2_990, "ses_b", "request_timeout"),
+        finish(2_980, "ses_b", "request_timeout"),
+        start(2_000, "ses_b"),
+        refused(1_990, "ses_b", "request_timeout"),
+        finish(1_980, "ses_b", "request_timeout"),
+      ],
+      30,
+      nowMs,
+    );
+    expect(h.cutPasses).toBeUndefined();
+    expect(captureLines(h)).toEqual([
+      "  auto-capture: on, last outcome request_timeout, 0 rows, 3 refused",
+    ]);
+  });
 });
 
 // A capture the plugin disabled itself must reach the human report as the
