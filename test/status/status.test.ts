@@ -1079,6 +1079,131 @@ describe("captureHealth cut-pass reporting", () => {
     expect(captureLines(control).join("\n")).not.toMatch(/cut pass/i);
     expect(captureLines(control).join("\n")).not.toMatch(/no completion/i);
   });
+
+  // A store whose window straddles the finish receipt's introduction
+  // carries both completed-pass shapes in one session: the older-log
+  // pass (start + lag, no finish) and the current-writer pass (start +
+  // lag + finish). The legacy lag row is the one surplus close this
+  // shape holds; a rule that counted finishes alone would drop it and
+  // print a lost pass that never happened, so the healthy line must
+  // survive this fixture byte-for-byte.
+  test("a window straddling the finish receipt's introduction fabricates no cut", () => {
+    const h = captureHealth(
+      [
+        heartbeat,
+        start(5_000, "ses_b"),
+        lag(4_999, "ses_b"),
+        start(3_000, "ses_b"),
+        lag(2_999, "ses_b"),
+        finish(2_998, "ses_b", "completed"),
+      ],
+      30,
+      nowMs,
+    );
+    expect(h.cutPasses).toBeUndefined();
+    const lines = captureLines(h);
+    expect(lines).toEqual([
+      "  auto-capture: on, last outcome completed, 0 rows, 0 refused",
+    ]);
+    expect(lines.join("\n")).not.toMatch(/cut pass/i);
+    expect(lines.join("\n")).not.toMatch(/no completion/i);
+  });
+
+  // Boundary of the surplus term: when a session's lag rows exactly
+  // equal its finish rows, max(0, lag − finish) is zero and every finish
+  // closes only its own pass. A fully accounted modern session claims
+  // nothing at the very point the surplus expression is evaluated.
+  test("lag rows equal to finish rows add no surplus close", () => {
+    const h = captureHealth(
+      [
+        heartbeat,
+        start(3_700, "ses_b"),
+        lag(3_650, "ses_b"),
+        finish(3_600, "ses_b", "completed"),
+        start(2_500, "ses_b"),
+        lag(2_450, "ses_b"),
+        finish(2_400, "ses_b", "completed"),
+      ],
+      30,
+      nowMs,
+    );
+    expect(h.cutPasses).toBeUndefined();
+    const lines = captureLines(h);
+    expect(lines).toEqual([
+      "  auto-capture: on, last outcome completed, 0 rows, 0 refused",
+    ]);
+    expect(lines.join("\n")).not.toMatch(/cut pass/i);
+    expect(lines.join("\n")).not.toMatch(/no completion/i);
+  });
+
+  // One lag row in surplus of finishes — the older-log completed pass
+  // inside a straddling window — closes the pass it belongs to, so the
+  // unfinished start left over is exactly one cut. A finish-only count
+  // would print two here: this is the first boundary where the surplus
+  // term and the per-session cap disagree with a bare finishes count.
+  test("one surplus lag row closes the older-log pass it belongs to", () => {
+    const h = captureHealth(
+      [
+        heartbeat,
+        start(5_000, "ses_b"),
+        lag(4_999, "ses_b"),
+        start(3_000, "ses_b"),
+        lag(2_999, "ses_b"),
+        finish(2_998, "ses_b", "completed"),
+        start(2_000, "ses_b"),
+      ],
+      30,
+      nowMs,
+    );
+    expect(h.cutPasses).toBe(1);
+    expect(captureLines(h)).toEqual([
+      "  auto-capture: on, last fired 49m ago, 0 rows, 0 refused — 1 cut pass in the window (started, no completion)",
+    ]);
+  });
+
+  // More lag rows than starts must not push closes past the session's
+  // own starts: the per-session `min` holds, the window claims nothing,
+  // and the negative the uncapped term would produce never surfaces.
+  // The control shows what the cap protects — a lag-heavy session may
+  // not spend its surplus against another session's cut.
+  test("lag rows beyond a session's starts close nothing extra", () => {
+    const h = captureHealth(
+      [
+        heartbeat,
+        start(3_000, "ses_b"),
+        lag(2_999, "ses_b"),
+        lag(2_950, "ses_b"),
+        lag(2_900, "ses_b"),
+        finish(2_800, "ses_b", "completed"),
+      ],
+      30,
+      nowMs,
+    );
+    expect(h.cutPasses).toBeUndefined();
+    const lines = captureLines(h);
+    expect(lines).toEqual([
+      "  auto-capture: on, last outcome completed, 0 rows, 0 refused",
+    ]);
+    expect(lines.join("\n")).not.toMatch(/cut pass/i);
+    expect(lines.join("\n")).not.toMatch(/no completion/i);
+    const control = captureHealth(
+      [
+        heartbeat,
+        start(3_000, "ses_b"),
+        lag(2_999, "ses_b"),
+        lag(2_950, "ses_b"),
+        lag(2_900, "ses_b"),
+        finish(2_800, "ses_b", "completed"),
+        start(2_100, "ses_c"),
+      ],
+      30,
+      nowMs,
+    );
+    expect(control.cutPasses).toBe(1);
+    expect(captureLines(control).join("\n")).toMatch(
+      /1 cut pass in the window/,
+    );
+  });
 });
 
 // A capture the plugin disabled itself must reach the human report as the
