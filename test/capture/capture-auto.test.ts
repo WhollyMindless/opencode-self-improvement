@@ -299,6 +299,293 @@ describe("auto-capture end-to-end (turn end -> gate)", () => {
     await loaded.cleanup();
   });
 
+  test("a truncated response records an outcome distinct from a genuine empty", async () => {
+    // A call cut off mid-array parses to zero candidates exactly like the
+    // literal empty answer the prompt demands. The lag receipt must keep the
+    // two apart: "nothing worth remembering" and "ran out of room" are
+    // different answers, and only one of them is an answer.
+    const loaded = await loadCapturePlugin({
+      autoCapture: true,
+      captureModel: "fake/model",
+    });
+    loaded.capture.context.messages = [
+      { role: "user", content: "x".repeat(300) },
+    ];
+    loaded.capture.generate.response =
+      'I analyzed the session. Here are possible memories: [{"type":"context","scope":"x","content":"a convention that ran out of room mid-sentence';
+    loaded.capture.events.push({
+      type: "session.execution.succeeded",
+      data: { sessionID: "ses-trunc" },
+    });
+    await waitFor(() =>
+      evidence().some(
+        (l) => l.ev === "capture_lag" && l.session === "ses-trunc",
+      ),
+    );
+    expect(
+      evidence().find(
+        (l) => l.ev === "capture_lag" && l.session === "ses-trunc",
+      )?.outcome,
+    ).toBe("unparsed");
+    await loaded.cleanup();
+  });
+
+  // The four pins below carry a first closed span that is prose, not JSON:
+  // a bracketed preamble (`Draft [analysis].`) or a Markdown link parks a
+  // decoy array in front of the real answer, so the scanner finds a span
+  // while the decoder never produces one. A label built on span closure —
+  // the predicate this fix removed — would read all four as `empty`; the
+  // label built on the decoder's verdict reads all four as `unparsed`.
+  // Read together with the `[]` and candidates pins, no re-introduction of
+  // a span predicate can turn `unparsed` back into `empty` silently.
+  test("a truncated response behind a bracketed preamble records unparsed", async () => {
+    const loaded = await loadCapturePlugin({
+      autoCapture: true,
+      captureModel: "fake/model",
+    });
+    loaded.capture.context.messages = [
+      { role: "user", content: "x".repeat(300) },
+    ];
+    loaded.capture.generate.response =
+      'Draft [analysis]. Here are possible memories: [{"type":"context","scope":"x","content":"a convention that ran out of room mid-sentence';
+    loaded.capture.events.push({
+      type: "session.execution.succeeded",
+      data: { sessionID: "ses-preamb-trunc" },
+    });
+    await waitFor(() =>
+      evidence().some(
+        (l) => l.ev === "capture_lag" && l.session === "ses-preamb-trunc",
+      ),
+    );
+    expect(
+      evidence().find(
+        (l) => l.ev === "capture_lag" && l.session === "ses-preamb-trunc",
+      )?.outcome,
+    ).toBe("unparsed");
+    await loaded.cleanup();
+  });
+
+  test("a complete array behind a bracketed preamble records unparsed", async () => {
+    // The selected span is `[analysis]`, which never decodes — so even
+    // though an array follows and closes, the reply has no decoder's
+    // "answered" stamp. The rows the decoy costs are the pre-existing
+    // extraction remainder; what this pin owns is the honest label.
+    const loaded = await loadCapturePlugin({
+      autoCapture: true,
+      captureModel: "fake/model",
+    });
+    loaded.capture.context.messages = [
+      { role: "user", content: "x".repeat(300) },
+    ];
+    loaded.capture.generate.response = `Draft [analysis]. Here are possible memories: ${JSON.stringify(
+      [
+        {
+          type: "learning",
+          scope: "capture",
+          content:
+            "OpenCode 2.x session idle events carry their session identifier under data.",
+        },
+      ],
+    )}`;
+    loaded.capture.events.push({
+      type: "session.execution.succeeded",
+      data: { sessionID: "ses-preamb-complete" },
+    });
+    await waitFor(() =>
+      evidence().some(
+        (l) => l.ev === "capture_lag" && l.session === "ses-preamb-complete",
+      ),
+    );
+    expect(
+      evidence().find(
+        (l) => l.ev === "capture_lag" && l.session === "ses-preamb-complete",
+      )?.outcome,
+    ).toBe("unparsed");
+    await loaded.cleanup();
+  });
+
+  test("a truncated response behind a Markdown-link prefix records unparsed", async () => {
+    const loaded = await loadCapturePlugin({
+      autoCapture: true,
+      captureModel: "fake/model",
+    });
+    loaded.capture.context.messages = [
+      { role: "user", content: "x".repeat(300) },
+    ];
+    loaded.capture.generate.response =
+      '[notes](https://example.com) Here are possible memories: [{"type":"context","scope":"x","content":"a convention that ran out of room mid-sentence';
+    loaded.capture.events.push({
+      type: "session.execution.succeeded",
+      data: { sessionID: "ses-mlink-trunc" },
+    });
+    await waitFor(() =>
+      evidence().some(
+        (l) => l.ev === "capture_lag" && l.session === "ses-mlink-trunc",
+      ),
+    );
+    expect(
+      evidence().find(
+        (l) => l.ev === "capture_lag" && l.session === "ses-mlink-trunc",
+      )?.outcome,
+    ).toBe("unparsed");
+    await loaded.cleanup();
+  });
+
+  test("a complete array behind a Markdown-link prefix records unparsed", async () => {
+    // `[notes]` is the selected span and it is not JSON; closure without
+    // a decode is not an answer, whatever closed after it.
+    const loaded = await loadCapturePlugin({
+      autoCapture: true,
+      captureModel: "fake/model",
+    });
+    loaded.capture.context.messages = [
+      { role: "user", content: "x".repeat(300) },
+    ];
+    loaded.capture.generate.response = `[notes](https://example.com) ${JSON.stringify(
+      [
+        {
+          type: "learning",
+          scope: "capture",
+          content:
+            "OpenCode 2.x session idle events carry their session identifier under data.",
+        },
+      ],
+    )}`;
+    loaded.capture.events.push({
+      type: "session.execution.succeeded",
+      data: { sessionID: "ses-mlink-complete" },
+    });
+    await waitFor(() =>
+      evidence().some(
+        (l) => l.ev === "capture_lag" && l.session === "ses-mlink-complete",
+      ),
+    );
+    expect(
+      evidence().find(
+        (l) => l.ev === "capture_lag" && l.session === "ses-mlink-complete",
+      )?.outcome,
+    ).toBe("unparsed");
+    await loaded.cleanup();
+  });
+
+  test("a valid array whose candidates are all rejected keeps the empty outcome", async () => {
+    // The decoder DID produce an array here — every item merely failed
+    // validation. That is an answer of "nothing worth keeping", and the
+    // verdict rule must not sweep it into `unparsed`.
+    const loaded = await loadCapturePlugin({
+      autoCapture: true,
+      captureModel: "fake/model",
+    });
+    loaded.capture.context.messages = [
+      { role: "user", content: "x".repeat(300) },
+    ];
+    loaded.capture.generate.response = '[{"junk":true}]';
+    loaded.capture.events.push({
+      type: "session.execution.succeeded",
+      data: { sessionID: "ses-allrej" },
+    });
+    await waitFor(() =>
+      evidence().some(
+        (l) => l.ev === "capture_lag" && l.session === "ses-allrej",
+      ),
+    );
+    expect(
+      evidence().find(
+        (l) => l.ev === "capture_lag" && l.session === "ses-allrej",
+      )?.outcome,
+    ).toBe("empty");
+    await loaded.cleanup();
+  });
+
+  test("the literal empty answer keeps its outcome through the guard", async () => {
+    // The guard must not swallow the honest response: an empty array still
+    // closes an array, so it reads as an answer, not as a cut-off one.
+    const loaded = await loadCapturePlugin({
+      autoCapture: true,
+      captureModel: "fake/model",
+    });
+    loaded.capture.context.messages = [
+      { role: "user", content: "x".repeat(300) },
+    ];
+    loaded.capture.generate.response = "[]";
+    loaded.capture.events.push({
+      type: "session.execution.succeeded",
+      data: { sessionID: "ses-empty-lag" },
+    });
+    await waitFor(() =>
+      evidence().some(
+        (l) => l.ev === "capture_lag" && l.session === "ses-empty-lag",
+      ),
+    );
+    expect(
+      evidence().find(
+        (l) => l.ev === "capture_lag" && l.session === "ses-empty-lag",
+      )?.outcome,
+    ).toBe("empty");
+    await loaded.cleanup();
+  });
+
+  test("a blank response keeps the empty outcome", async () => {
+    // The guard answers "the model said something and it was not an array".
+    // A response with nothing to say is not its case and keeps the old line.
+    const loaded = await loadCapturePlugin({
+      autoCapture: true,
+      captureModel: "fake/model",
+    });
+    loaded.capture.context.messages = [
+      { role: "user", content: "x".repeat(300) },
+    ];
+    loaded.capture.generate.response = "   \n  \t";
+    loaded.capture.events.push({
+      type: "session.execution.succeeded",
+      data: { sessionID: "ses-blank-lag" },
+    });
+    await waitFor(() =>
+      evidence().some(
+        (l) => l.ev === "capture_lag" && l.session === "ses-blank-lag",
+      ),
+    );
+    expect(
+      evidence().find(
+        (l) => l.ev === "capture_lag" && l.session === "ses-blank-lag",
+      )?.outcome,
+    ).toBe("empty");
+    await loaded.cleanup();
+  });
+
+  test("a promoted candidate records the candidates outcome", async () => {
+    const loaded = await loadCapturePlugin({
+      autoCapture: true,
+      captureModel: "fake/model",
+    });
+    loaded.capture.context.messages = [
+      { role: "user", content: "x".repeat(300) },
+    ];
+    loaded.capture.generate.response = JSON.stringify([
+      {
+        type: "learning",
+        scope: "capture",
+        content:
+          "OpenCode 2.x session idle events carry their session identifier under data.",
+      },
+    ]);
+    loaded.capture.events.push({
+      type: "session.execution.succeeded",
+      data: { sessionID: "ses-cand-lag" },
+    });
+    await waitFor(() =>
+      evidence().some(
+        (l) => l.ev === "capture_lag" && l.session === "ses-cand-lag",
+      ),
+    );
+    expect(
+      evidence().find(
+        (l) => l.ev === "capture_lag" && l.session === "ses-cand-lag",
+      )?.outcome,
+    ).toBe("candidates");
+    await loaded.cleanup();
+  });
+
   test("keywords the capture model supplies reach the stored row", async () => {
     const loaded = await loadCapturePlugin({
       autoCapture: true,

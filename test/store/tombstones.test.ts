@@ -631,6 +631,12 @@ describe("the value dimensions the sketch cannot see", () => {
     // both texts state one figure, canonically.
     expect(numericTokens("the limit is 1,024 rows.")).toEqual(["1024"]);
     expect(numericTokens("the ratio is 1.5.")).toEqual(["1.5"]);
+    // List commas inside one run canonicalize the same way: both
+    // `joinsDigits` and the comma-strip are load-bearing for these, and
+    // nothing else in the bank can see either.
+    expect(numericTokens("profile IDs 1,2.")).toEqual(["12"]);
+    expect(numericTokens("the rollout uses shards 1,2,3.")).toEqual(["123"]);
+    expect(numericTokens("the parser reports error E1,2.")).toEqual(["e12"]);
     expect(numericTokens("the commit 9ae0998 was reverted")).toEqual([
       "9ae0998",
     ]);
