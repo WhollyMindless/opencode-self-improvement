@@ -55,6 +55,26 @@ jobs:
       - name: Tests
         run: bun run test
 
+  # Report-only src reach for the unit suite: publishes bun's coverage table
+  # on every PR, no threshold flag. Deliberately absent from the required
+  # check names — a report must never gate merges, and choosing a floor is
+  # its own future change. Scoped to ./test/ because e2e/ hard-fails without
+  # a pinned host CLI and integration/ needs workspace installs this job
+  # lacks; bun's default 5s per-test timeout would kill both mid-suite and
+  # publish nothing. --timeout mirrors the root test script.
+  coverage:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.4.4
+      - run: bun install --frozen-lockfile
+      - name: Coverage (report-only — no threshold)
+        run: bun test --coverage ./test/ --timeout=20000 --coverage-reporter=text
+
   test-windows:
     runs-on: windows-latest
     steps:

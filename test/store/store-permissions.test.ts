@@ -11,9 +11,9 @@ import {
   symlinkSync,
   writeFileSync,
 } from "node:fs";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
-import { memoryRoot } from "../../src/core/config/paths.ts";
+import { memoryRoot, memoryRootKey } from "../../src/core/config/paths.ts";
 import { setPrivateWriteForTests } from "../../src/core/runtime/fs.ts";
 import {
   appendLog,
@@ -243,5 +243,76 @@ describe.skipIf(process.platform === "win32")("private store modes", () => {
     await expect(appendLog(link, "changed")).rejects.toThrow();
     expect(mode(target)).toBe(0o644);
     expect(readFileSync(target, "utf8")).toBe("unchanged\n");
+  });
+});
+
+// The root-shape guard. Resolution only: every case is decided on the
+// configured string before any filesystem call, so the default-root
+// assertions resolve readOnly and never reach the home store.
+describe("a relative store root is refused at resolve time", () => {
+  let oldDir: string | undefined;
+  beforeEach(() => {
+    oldDir = process.env.OPENCODE_MEMORY_DIR;
+  });
+  afterEach(() => {
+    if (oldDir === undefined) delete process.env.OPENCODE_MEMORY_DIR;
+    else process.env.OPENCODE_MEMORY_DIR = oldDir;
+  });
+
+  test("unset and empty name the default store, unrefused", () => {
+    const expected = join(homedir(), ".config", "opencode", "memory");
+    delete process.env.OPENCODE_MEMORY_DIR;
+    expect(memoryRoot({ readOnly: true })).toBe(expected);
+    process.env.OPENCODE_MEMORY_DIR = "";
+    expect(memoryRoot({ readOnly: true })).toBe(expected);
+  });
+
+  test("the refusal text is exact and fits the mirror caps", () => {
+    process.env.OPENCODE_MEMORY_DIR = "undefined";
+    let message = "";
+    try {
+      memoryRoot({ readOnly: true });
+    } catch (err) {
+      message = String((err as Error).message);
+    }
+    expect(message).toBe(
+      'OPENCODE_MEMORY_DIR must be an absolute path; got relative value "undefined". ' +
+        "A relative store root resolves against the process working directory and can create store files inside a checkout.",
+    );
+    // The drop receipt caps mirrored errors at 200 characters and the panel
+    // slices at 160: the whole text must fit the first, the operative clause
+    // the second, so the refusal keeps its fix instruction on every surface.
+    expect(message.length).toBeLessThanOrEqual(200);
+    expect(message.slice(0, 160)).toContain("must be an absolute path");
+  });
+
+  test("the refusal applies to a readOnly resolve as well", () => {
+    process.env.OPENCODE_MEMORY_DIR = "./store";
+    expect(() => memoryRoot({ readOnly: true })).toThrow(
+      "must be an absolute path",
+    );
+    expect(() => memoryRoot()).toThrow("must be an absolute path");
+  });
+
+  test.each(["undefined", "null", "   ", "memory", "./m", "~store"])(
+    // The coercion artefacts and the deliberate relative spellings share one
+    // predicate — absoluteness — so a blacklist would pass this only by
+    // accident and could not stay honest.
+    "a configured root that is not absolute (%j) is refused",
+    (value) => {
+      process.env.OPENCODE_MEMORY_DIR = value;
+      expect(() => memoryRoot({ readOnly: true })).toThrow(
+        "must be an absolute path",
+      );
+    },
+  );
+
+  test("memoryRootKey names a refused store without deriving a path", () => {
+    process.env.OPENCODE_MEMORY_DIR = "undefined";
+    expect(memoryRootKey()).toBe("undefined");
+    delete process.env.OPENCODE_MEMORY_DIR;
+    expect(memoryRootKey()).toBe("");
+    process.env.OPENCODE_MEMORY_DIR = "";
+    expect(memoryRootKey()).toBe("");
   });
 });
