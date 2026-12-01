@@ -11,9 +11,12 @@
 // A green that survives both never watched the re-record happen.
 //
 // Negative halves: all pinned strings are pairwise distinct, and the confusable
-// pair memory_status / memory_consolidate (both claim read-only reporting) can never
-// absorb each other's promise vocabulary — these hold even if a bulk re-record carried
-// a swapped or cloned string into the map above.
+// pair memory_status / memory_consolidate (both claim read-only reporting) never
+// absorb each other's pinned promise fragments: the absence guards match in any
+// letter case, so borrowing a fragment as a capitalised quote is caught — and
+// these hold even if a bulk re-record carried a swapped or cloned string into the
+// map above. Paraphrase that reuses no pinned fragment is prose; it stays
+// review-as-text.
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -81,11 +84,11 @@ describe("shipped description contract — every tool promise is pinned as a lit
   });
 
   test("status and consolidate cannot blur: each keeps its own promise vocabulary", () => {
-    expect(EXPECTED_DESCRIPTIONS.memory_consolidate).not.toContain(
-      "No model call",
+    expect(EXPECTED_DESCRIPTIONS.memory_consolidate).not.toMatch(
+      /no model call/i,
     );
-    expect(EXPECTED_DESCRIPTIONS.memory_status).not.toContain(
-      "nothing is written",
+    expect(EXPECTED_DESCRIPTIONS.memory_status).not.toMatch(
+      /nothing is written/i,
     );
   });
 });
