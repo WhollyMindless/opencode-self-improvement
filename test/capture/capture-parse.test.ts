@@ -8,6 +8,7 @@ import { mkdirSync, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
+  hasJsonArraySpan,
   parseCandidates,
   parseModelRef,
 } from "../../src/capture/candidates.ts";
@@ -200,6 +201,33 @@ describe("parseCandidates", () => {
 });
 
 // --- parseModelRef ------------------------------------------------------------
+
+describe("hasJsonArraySpan", () => {
+  // The discriminator the lag receipt asks when the parse yields nothing:
+  // a closed array somewhere in the reply is an answer, anything else is a
+  // reply that never got to one. Decided by the parse's own scanner, so the
+  // two can never disagree about what counts as a span.
+  test("every closed array carries a span: bare, fenced, or inside prose", () => {
+    expect(hasJsonArraySpan("[]")).toBe(true);
+    expect(hasJsonArraySpan("```json\n[]\n```")).toBe(true);
+    expect(hasJsonArraySpan(JSON.stringify([GOOD]))).toBe(true);
+    expect(hasJsonArraySpan(`Sure! ${JSON.stringify([GOOD])} — enjoy`)).toBe(
+      true,
+    );
+  });
+
+  test("a reply with no closed array carries none", () => {
+    expect(
+      hasJsonArraySpan(
+        'I analyzed the session. Here are possible memories: [{"type":"context","scope":"x","content":"ruled out mid-sentence',
+      ),
+    ).toBe(false);
+    expect(hasJsonArraySpan("no array here")).toBe(false);
+    expect(hasJsonArraySpan("[[2]] unclosed later [{")).toBe(true);
+    expect(hasJsonArraySpan("")).toBe(false);
+    expect(hasJsonArraySpan("   \n \t")).toBe(false);
+  });
+});
 
 describe("parseModelRef", () => {
   test("splits on the FIRST slash", () => {

@@ -299,6 +299,126 @@ describe("auto-capture end-to-end (turn end -> gate)", () => {
     await loaded.cleanup();
   });
 
+  test("a truncated response records an outcome distinct from a genuine empty", async () => {
+    // A call cut off mid-array parses to zero candidates exactly like the
+    // literal empty answer the prompt demands. The lag receipt must keep the
+    // two apart: "nothing worth remembering" and "ran out of room" are
+    // different answers, and only one of them is an answer.
+    const loaded = await loadCapturePlugin({
+      autoCapture: true,
+      captureModel: "fake/model",
+    });
+    loaded.capture.context.messages = [
+      { role: "user", content: "x".repeat(300) },
+    ];
+    loaded.capture.generate.response =
+      'I analyzed the session. Here are possible memories: [{"type":"context","scope":"x","content":"a convention that ran out of room mid-sentence';
+    loaded.capture.events.push({
+      type: "session.execution.succeeded",
+      data: { sessionID: "ses-trunc" },
+    });
+    await waitFor(() =>
+      evidence().some(
+        (l) => l.ev === "capture_lag" && l.session === "ses-trunc",
+      ),
+    );
+    expect(
+      evidence().find(
+        (l) => l.ev === "capture_lag" && l.session === "ses-trunc",
+      )?.outcome,
+    ).toBe("unparsed");
+    await loaded.cleanup();
+  });
+
+  test("the literal empty answer keeps its outcome through the guard", async () => {
+    // The guard must not swallow the honest response: an empty array still
+    // closes an array, so it reads as an answer, not as a cut-off one.
+    const loaded = await loadCapturePlugin({
+      autoCapture: true,
+      captureModel: "fake/model",
+    });
+    loaded.capture.context.messages = [
+      { role: "user", content: "x".repeat(300) },
+    ];
+    loaded.capture.generate.response = "[]";
+    loaded.capture.events.push({
+      type: "session.execution.succeeded",
+      data: { sessionID: "ses-empty-lag" },
+    });
+    await waitFor(() =>
+      evidence().some(
+        (l) => l.ev === "capture_lag" && l.session === "ses-empty-lag",
+      ),
+    );
+    expect(
+      evidence().find(
+        (l) => l.ev === "capture_lag" && l.session === "ses-empty-lag",
+      )?.outcome,
+    ).toBe("empty");
+    await loaded.cleanup();
+  });
+
+  test("a blank response keeps the empty outcome", async () => {
+    // The guard answers "the model said something and it was not an array".
+    // A response with nothing to say is not its case and keeps the old line.
+    const loaded = await loadCapturePlugin({
+      autoCapture: true,
+      captureModel: "fake/model",
+    });
+    loaded.capture.context.messages = [
+      { role: "user", content: "x".repeat(300) },
+    ];
+    loaded.capture.generate.response = "   \n  \t";
+    loaded.capture.events.push({
+      type: "session.execution.succeeded",
+      data: { sessionID: "ses-blank-lag" },
+    });
+    await waitFor(() =>
+      evidence().some(
+        (l) => l.ev === "capture_lag" && l.session === "ses-blank-lag",
+      ),
+    );
+    expect(
+      evidence().find(
+        (l) => l.ev === "capture_lag" && l.session === "ses-blank-lag",
+      )?.outcome,
+    ).toBe("empty");
+    await loaded.cleanup();
+  });
+
+  test("a promoted candidate records the candidates outcome", async () => {
+    const loaded = await loadCapturePlugin({
+      autoCapture: true,
+      captureModel: "fake/model",
+    });
+    loaded.capture.context.messages = [
+      { role: "user", content: "x".repeat(300) },
+    ];
+    loaded.capture.generate.response = JSON.stringify([
+      {
+        type: "learning",
+        scope: "capture",
+        content:
+          "OpenCode 2.x session idle events carry their session identifier under data.",
+      },
+    ]);
+    loaded.capture.events.push({
+      type: "session.execution.succeeded",
+      data: { sessionID: "ses-cand-lag" },
+    });
+    await waitFor(() =>
+      evidence().some(
+        (l) => l.ev === "capture_lag" && l.session === "ses-cand-lag",
+      ),
+    );
+    expect(
+      evidence().find(
+        (l) => l.ev === "capture_lag" && l.session === "ses-cand-lag",
+      )?.outcome,
+    ).toBe("candidates");
+    await loaded.cleanup();
+  });
+
   test("keywords the capture model supplies reach the stored row", async () => {
     const loaded = await loadCapturePlugin({
       autoCapture: true,
