@@ -386,9 +386,7 @@ try {
   // supposed to act on them — `seeded` stays the neutral competition.
   const seeded = (await loadAll()).filter(
     (m) =>
-      isActive(m) &&
-      !m.tags?.includes("auto-capture") &&
-      !legacyTs.has(m.ts),
+      isActive(m) && !m.tags?.includes("auto-capture") && !legacyTs.has(m.ts),
   );
   const legacyRows = (await loadAll()).filter((m) => legacyTs.has(m.ts));
 
@@ -467,9 +465,7 @@ try {
     // ever `includes()` it.
     return treeText
       .split("\n")
-      .flatMap((line) =>
-        line.replace(/^\s*[-*]\s+/, "").split(/[.;:](?:\s|$)/),
-      )
+      .flatMap((line) => line.replace(/^\s*[-*]\s+/, "").split(/[.;:](?:\s|$)/))
       .some(
         (s) =>
           s.split(/\s+/).filter(Boolean).length >= 6 && c.includes(s.trim()),
@@ -787,10 +783,7 @@ try {
       .filter((m) => !capturedTs.has(m.ts) && !legacyTs.has(m.ts))
       .map((m) => m.ts)
       .sort();
-  const expectedDistractors = [
-    ...seeded.map((m) => m.ts),
-    guidedRow.ts,
-  ].sort();
+  const expectedDistractors = [...seeded.map((m) => m.ts), guidedRow.ts].sort();
 
   const transportStored = (rows: Memory[]) =>
     TRANSPORT.filter((g) =>
@@ -1219,9 +1212,15 @@ try {
     .sort();
   check(
     transportStored(arms["drop-at-read"]!) === TRANSPORT.length &&
-      arms["drop-at-read"]!.length === arms.tag!.length - droppedAtRead.length &&
+      arms["drop-at-read"]!.length ===
+        arms.tag!.length - droppedAtRead.length &&
       JSON.stringify(droppedAtRead) ===
-        JSON.stringify([...arms.tag!].filter((m) => legacyTs.has(m.ts)).map((m) => m.ts).sort()),
+        JSON.stringify(
+          [...arms.tag!]
+            .filter((m) => legacyTs.has(m.ts))
+            .map((m) => m.ts)
+            .sort(),
+        ),
     `a read-time drop removes exactly the restatable rows and nothing else: it keeps ${transportStored(arms["drop-at-read"]!)}/${TRANSPORT.length} transport facts and ${arms["drop-at-read"]!.length} of ${arms.tag!.length} rows, and the ${droppedAtRead.length} it drops are exactly the legacy restatable ones — RED if a verdict is read from the wrong row, which is what a ts-keyed lookup does when a pass writes rows in one millisecond`,
   );
   check(
