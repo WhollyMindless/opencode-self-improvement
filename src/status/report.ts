@@ -224,12 +224,21 @@ function captureStateLines(c: CaptureHealth): string[] {
         "  auto-capture: switch_mismatch — captureOnCompact is on but autoCapture is false; nothing fires",
       ];
     case "on": {
+      // A cut is never erased by a later benign receipt: both alive
+      // renderings carry the window's cut count, the loss before the cap
+      // note (severity before recency, as in the ranking below); the inert
+      // branch names the same loss in its own sentence instead.
+      const cutClause =
+        (c.cutPasses ?? 0) > 0
+          ? ` — ${c.cutPasses} cut pass${c.cutPasses === 1 ? "" : "es"} in the window (started, no completion)`
+          : "";
       if (
         c.lastTerminal &&
         (!c.lastStarted || c.lastTerminal.at >= c.lastStarted)
       )
         return [
-          `  auto-capture: on, last outcome ${c.lastTerminal.reason}, ${c.rows} rows, ${c.blocked} refused`,
+          `  auto-capture: on, last outcome ${c.lastTerminal.reason}, ${c.rows} rows, ${c.blocked} refused` +
+            cutClause,
         ];
       // Inert means NO execution evidence at all: no candidate line and no
       // `capture_lag` completion receipt. A successful capture whose model
@@ -250,9 +259,12 @@ function captureStateLines(c: CaptureHealth): string[] {
         //      (lastMissed) — a predictive absence, weaker than an observed
         //      loss;
         //   4. nothing ran at all.
-        // A completion anywhere in the window (capture_cost/capture_lag, a
-        // promoted row, a refusal) is reported as alive above; that masks a
-        // same-window cut, a known limitation stated here, not a verdict.
+        // A completion anywhere in the window (a `capture_lag` receipt, a
+        // promoted row, a refusal) keeps the line alive above, and both
+        // alive renderings carry the window's `cutPasses` count there — a
+        // later success no longer masks an earlier cut. This branch runs
+        // only when the window holds no completion at all, so it names the
+        // loss in its own sentence and the count must not repeat it here.
         if (c.lastStarted)
           return [
             "  auto-capture: ARMED — a pass reached the model call but recorded no verdict; the turn-end event arrived and the pass did not complete.",
@@ -272,6 +284,7 @@ function captureStateLines(c: CaptureHealth): string[] {
       const fired = c.lastFired ?? c.lastExecuted;
       return [
         `  auto-capture: on, last fired ${fired ? ago(fired) : "now"}, ${c.rows} rows, ${c.blocked} refused` +
+          cutClause +
           ((c.cappedPasses ?? 0) > 0
             ? ` — corpus truncated on ${c.cappedPasses}/${c.passes} scan passes; scan restatements are a floor and rows an upper bound over a partial corpus`
             : ""),

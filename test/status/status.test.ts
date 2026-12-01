@@ -810,6 +810,213 @@ describe("captureHealth arrival receipts", () => {
   });
 });
 
+// A start with no completion is a cut; a later completed pass must not
+// erase it. Both alive renderings carry the window's cut count, the inert
+// branch names the loss in its own sentence, and a cut-free window claims
+// nothing. Absence guards are case-insensitive; the JS `/i` folds ASCII only,
+// so homoglyph substitution is a named limit, not a silent gap.
+describe("captureHealth cut-pass reporting", () => {
+  const nowMs = Date.now();
+  const at = (sec: number) => new Date(nowMs - sec * 1000).toISOString();
+  const heartbeat = formatLine({
+    ev: "plugin_load",
+    ts: at(120),
+    capture: "on",
+  });
+  const start = (sec: number, sid: string) =>
+    formatLine({
+      ev: "auto_capture_start",
+      ts: at(sec),
+      sid,
+      trigger: "idle",
+    });
+  const lag = (sec: number, session: string) =>
+    formatLine({
+      ev: "capture_lag",
+      ts: at(sec),
+      session,
+      outcome: "empty",
+      model: "fake/model",
+    });
+  const finish = (sec: number, session: string, reason: string) =>
+    formatLine({ ev: "auto_capture_finish", ts: at(sec), session, reason });
+
+  // H1: a paired start and completion adds no claim — the alive line stays
+  // byte-identical to the pre-clause rendering.
+  test("a completed pass claims no cut", () => {
+    const h = captureHealth(
+      [heartbeat, start(3_700, "ses_b"), lag(3_600, "ses_b")],
+      30,
+      nowMs,
+    );
+    expect(h.cutPasses).toBeUndefined();
+    const lines = captureLines(h);
+    expect(lines).toEqual([
+      "  auto-capture: on, last fired 1h ago, 0 rows, 0 refused",
+    ]);
+    expect(lines.join("\n")).not.toMatch(/cut pass/i);
+  });
+
+  // H2: a start older than the window never enters the pairing.
+  test("a cut outside the window claims nothing", () => {
+    const h = captureHealth(
+      [
+        heartbeat,
+        start(31 * 86_400, "ses_a"),
+        start(3_700, "ses_b"),
+        lag(3_600, "ses_b"),
+      ],
+      30,
+      nowMs,
+    );
+    expect(h.cutPasses).toBeUndefined();
+    const lines = captureLines(h);
+    expect(lines).toEqual([
+      "  auto-capture: on, last fired 1h ago, 0 rows, 0 refused",
+    ]);
+    expect(lines.join("\n")).not.toMatch(/cut pass/i);
+  });
+
+  // H3: with no completion at all the inert ARMED line already names the
+  // loss; cutPasses is computed, but this rendering stays silent.
+  test("a cut-only window renders the ARMED line alone", () => {
+    const h = captureHealth(
+      [heartbeat, start(20 * 86_400, "ses_a")],
+      30,
+      nowMs,
+    );
+    expect(h.cutPasses).toBe(1);
+    const lines = captureLines(h);
+    expect(lines).toEqual([
+      "  auto-capture: ARMED — a pass reached the model call but recorded no verdict; the turn-end event arrived and the pass did not complete.",
+    ]);
+    expect(lines.join("\n")).not.toMatch(/cut pass/i);
+  });
+
+  // H4: a session's own receipts consume its starts; with no cut remaining
+  // the terminal line carries no count.
+  test("a terminal-consumed window claims no cut", () => {
+    const h = captureHealth(
+      [
+        heartbeat,
+        start(3_700, "ses_b"),
+        lag(3_600, "ses_b"),
+        finish(3_500, "ses_b", "completed"),
+      ],
+      30,
+      nowMs,
+    );
+    expect(h.cutPasses).toBeUndefined();
+    const lines = captureLines(h);
+    expect(lines).toEqual([
+      "  auto-capture: on, last outcome completed, 0 rows, 0 refused",
+    ]);
+    expect(lines.join("\n")).not.toMatch(/cut pass/i);
+  });
+
+  // P1: the ticket's scenario — a cut at −20d behind a healthy hour must
+  // still be named on the alive line.
+  test("a completed pass does not mask an earlier cut (last-fired branch)", () => {
+    const h = captureHealth(
+      [
+        heartbeat,
+        start(20 * 86_400, "ses_a"),
+        start(3_700, "ses_b"),
+        lag(3_600, "ses_b"),
+      ],
+      30,
+      nowMs,
+    );
+    expect(h.cutPasses).toBe(1);
+    expect(captureLines(h)).toEqual([
+      "  auto-capture: on, last fired 1h ago, 0 rows, 0 refused — 1 cut pass in the window (started, no completion)",
+    ]);
+  });
+
+  // P2: the same window read through the terminal branch.
+  test("a completed pass does not mask an earlier cut (terminal branch)", () => {
+    const h = captureHealth(
+      [
+        heartbeat,
+        start(20 * 86_400, "ses_a"),
+        start(3_700, "ses_b"),
+        lag(3_600, "ses_b"),
+        finish(3_500, "ses_b", "completed"),
+      ],
+      30,
+      nowMs,
+    );
+    expect(h.cutPasses).toBe(1);
+    expect(captureLines(h)).toEqual([
+      "  auto-capture: on, last outcome completed, 0 rows, 0 refused — 1 cut pass in the window (started, no completion)",
+    ]);
+  });
+
+  // P3: the per-session clamp. Session A's surplus completion must not buy
+  // off session B's cut — window-wide subtraction would count 0 and drop
+  // the clause.
+  test("a surplus completion never buys off another session's cut", () => {
+    const h = captureHealth(
+      [
+        heartbeat,
+        start(7_200, "ses_a"),
+        lag(7_100, "ses_a"),
+        lag(7_050, "ses_a"),
+        start(6_000, "ses_b"),
+      ],
+      30,
+      nowMs,
+    );
+    expect(h.cutPasses).toBe(1);
+    expect(captureLines(h)).toEqual([
+      "  auto-capture: on, last fired 1h ago, 0 rows, 0 refused — 1 cut pass in the window (started, no completion)",
+    ]);
+  });
+
+  // P4: the clause counts passes, not sessions — two cuts render the plural.
+  test("two cuts render the plural clause", () => {
+    const h = captureHealth(
+      [
+        heartbeat,
+        start(20 * 86_400, "ses_a"),
+        start(10 * 86_400, "ses_d"),
+        start(3_700, "ses_b"),
+        lag(3_600, "ses_b"),
+      ],
+      30,
+      nowMs,
+    );
+    expect(h.cutPasses).toBe(2);
+    expect(captureLines(h)).toEqual([
+      "  auto-capture: on, last fired 1h ago, 0 rows, 0 refused — 2 cut passes in the window (started, no completion)",
+    ]);
+  });
+
+  // Placement: loss first, cap note last — one ` — ` separator each, and a
+  // cap-only line is untouched.
+  test("the cut clause rides before the cap note", () => {
+    const h = captureHealth(
+      [
+        heartbeat,
+        start(20 * 86_400, "ses_a"),
+        start(3_700, "ses_b"),
+        lag(3_600, "ses_b"),
+        formatLine({
+          ev: "auto_capture_scan",
+          ts: at(7_200),
+          tracked: "true",
+          capped: "true",
+        }),
+      ],
+      30,
+      nowMs,
+    );
+    expect(captureLines(h)).toEqual([
+      "  auto-capture: on, last fired 2h ago, 0 rows, 0 refused — 1 cut pass in the window (started, no completion) — corpus truncated on 1/1 scan passes; scan restatements are a floor and rows an upper bound over a partial corpus",
+    ]);
+  });
+});
+
 // A capture the plugin disabled itself must reach the human report as the
 // plugin's own decision. The heartbeat is the channel the reader treats as
 // authoritative for configured state, so the cause rides there — a

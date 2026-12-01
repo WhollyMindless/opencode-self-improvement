@@ -201,6 +201,18 @@ export interface CaptureHealth {
    * a completed run (a `capture_lag` receipt).
    */
   lastStarted?: string | null;
+  /**
+   * `auto_capture_start` receipts in the window with no observable completion.
+   * Paired per session (keyed `sid ?? session ?? ""`; lines with neither pool
+   * together, so a legacy store floors the count, never invents): each
+   * session's starts minus its completions clamped at zero, then summed, so
+   * one session's surplus completion never buys off another session's cut.
+   * A pass mid-flight reads as cut for the minutes before its `capture_lag`
+   * lands — the same reading the ARMED branch has always made of
+   * `lastStarted`, and why the report says "no completion", never "failed".
+   * Present only when positive: a cut-free window claims nothing.
+   */
+  cutPasses?: number;
   /** Explicit terminal/refusal receipt; legacy stores may not have one. */
   lastTerminal?: { at: string; reason: string };
   /**
@@ -273,6 +285,10 @@ export function captureHealth(
   let lastDropped: CaptureHealth["lastDropped"];
   let lastTerminal: CaptureHealth["lastTerminal"];
   let heartbeatSeen = false;
+  // Pairing for `cutPasses`: per-session counts of in-window starts and of
+  // the receipts that close them (`capture_lag`, named-reason terminals).
+  const cutStarts = new Map<string, number>();
+  const cutCloses = new Map<string, number>();
   for (const line of lines) {
     const f = parseLine(line);
     if (!f) continue;
@@ -298,16 +314,22 @@ export function captureHealth(
     if (ev === "capture_lag") {
       // Completion receipt: the model call finished whether or not it found
       // candidates. Execution evidence on its own ( F1).
-      if (ts && ts >= cutoff && (!lastExecuted || ts > lastExecuted))
-        lastExecuted = ts;
+      if (ts && ts >= cutoff) {
+        const key = String(f.sid ?? f.session ?? "");
+        cutCloses.set(key, (cutCloses.get(key) ?? 0) + 1);
+        if (!lastExecuted || ts > lastExecuted) lastExecuted = ts;
+      }
       continue;
     }
     if (ev === "auto_capture_start") {
       // A pass began (the turn-end event reached the plugin). Tracked apart from
       // lastFired: a start with no completion is a cut, not a verdict, so
       // it must not make a never-completed capture look "fired and alive."
-      if (ts && ts >= cutoff && (!lastStarted || ts > lastStarted))
-        lastStarted = ts;
+      if (ts && ts >= cutoff) {
+        const key = String(f.sid ?? f.session ?? "");
+        cutStarts.set(key, (cutStarts.get(key) ?? 0) + 1);
+        if (!lastStarted || ts > lastStarted) lastStarted = ts;
+      }
       continue;
     }
     if (
@@ -320,10 +342,15 @@ export function captureHealth(
         "host_shutdown",
         "capture_threw",
         "insufficient_host_grant",
-      ].includes(String(f.reason)) &&
-      (!lastTerminal || ts >= lastTerminal.at)
-    )
-      lastTerminal = { at: ts, reason: String(f.reason) };
+      ].includes(String(f.reason))
+    ) {
+      // A named terminal closes its session's pass. Counted outside the
+      // recency gate below, so repeated terminals all count toward pairing.
+      const key = String(f.sid ?? f.session ?? "");
+      cutCloses.set(key, (cutCloses.get(key) ?? 0) + 1);
+      if (!lastTerminal || ts >= lastTerminal.at)
+        lastTerminal = { at: ts, reason: String(f.reason) };
+    }
     if (ev === "auto_capture_dispose") {
       // The disposal flush: armed, disposed, never a turn-end event.
       if (ts && ts >= cutoff && (!lastMissed || ts > lastMissed))
@@ -380,6 +407,12 @@ export function captureHealth(
       blocked++;
     if (ts && (!lastFired || ts > lastFired)) lastFired = ts;
   }
+  // Cuts: per-session clamp, summed across sessions. The `max(0, …)` keeps
+  // the pairing honest — one session's surplus completion never buys off
+  // another session's missing one.
+  let cutPasses = 0;
+  for (const [key, starts] of cutStarts)
+    cutPasses += Math.max(0, starts - (cutCloses.get(key) ?? 0));
   // The newest outcome that could account for an arrival. A same-millisecond
   // start or skip counts as accounted for: this comparison withholds a
   // verdict when unsure, never invents one — the opposite bias of the
@@ -395,6 +428,7 @@ export function captureHealth(
     lastFired,
     lastExecuted,
     lastStarted,
+    ...(cutPasses > 0 ? { cutPasses } : {}),
     ...(lastTerminal ? { lastTerminal } : {}),
     lastMissed,
     lastArrived,
