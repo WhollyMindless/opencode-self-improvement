@@ -2,6 +2,8 @@ name: ci
 
 on:
   pull_request:
+  push:
+    branches: [main]
   workflow_dispatch:
 
 permissions:
@@ -11,6 +13,20 @@ permissions:
 # Bun behaviour differs between releases (e.g. Bun.write({append:true})), and
 # local dev may run a different version. Keep all CI and release pins in sync.
 
+# Three events, three deliberate job sets — asymmetry by decision, not drift:
+# - pull_request: every job in this file. A leg that no event ever runs cannot
+#   fail here, so the Windows legs and the pinned-CLI/adapter legs belong to
+#   the pull, where a break still blocks a merge.
+# - push (main): lint, test and coverage only. main re-runs on every merge and
+#   merges arrive several per hour; the legs held back re-execute mostly the
+#   same signal the pull already ran, for double runner minutes. A red main
+#   stays the stop-the-line signal, now without anyone having to remember to
+#   verify the merged tree.
+# - workflow_dispatch: the same set as push. The PR-only jobs carry the
+#   condition `github.event_name == 'pull_request'` rather than "not push",
+#   and that is a decision, not an accident of wording: "not push" would hand
+#   every manual run the full Windows matrix, so dispatch from any branch is
+#   the cheap gate and the full matrix stays where a break blocks a merge.
 jobs:
   lint:
     runs-on: ubuntu-latest
@@ -19,6 +35,12 @@ jobs:
       # started from. A PR checkout is shallow and has no origin/main, so the
       # base arrives explicitly; without it the lint refuses to run rather than
       # report green on an empty diff. fetch-depth 0 makes that sha reachable.
+      # The expression below is empty for push and for workflow_dispatch —
+      # there is no pull request, so there is no base to name. That is why the
+      # policy step is gated to `pull_request` and never runs with the empty
+      # value: on a push the merge already carried the review, and comparing
+      # main against its own tip would report green while checking nothing.
+      # push and dispatch still get typecheck and biome below.
       COMMENT_LINT_BASE: ${{ github.event.pull_request.base.sha }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -30,6 +52,7 @@ jobs:
           bun-version: 1.4.4
       - run: bun install --frozen-lockfile
       - name: Comment policy (no tickets, no review narrative in comments)
+        if: github.event_name == 'pull_request'
         run: bun run lint:comments
       - name: Typecheck
         run: bun run typecheck
@@ -81,6 +104,8 @@ jobs:
         run: bun test --coverage ./test/ --timeout=20000 --coverage-reporter=text
 
   test-windows:
+    # Pull-request-only, like every leg below: see the event matrix up top.
+    if: github.event_name == 'pull_request'
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -104,6 +129,7 @@ jobs:
   # V2 ships on npm as per-platform binaries under @opencode (NOT opencode-ai,
   # which is frozen at 1.x).
   smoke:
+    if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     env:
       OPENCODE_VERSION: 2.0.26
@@ -129,12 +155,14 @@ jobs:
   # Keep this separate from the required compatibility check. Update the
   # stable v2 pin by PR so any host failure is reproducible.
   smoke-stable:
+    if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     env:
       OPENCODE_VERSION: 2.4.1
     steps: *opencode_smoke_steps
 
   oh-my-pi:
+    if: github.event_name == 'pull_request'
     strategy:
       fail-fast: false
       matrix:
@@ -177,6 +205,7 @@ jobs:
         run: bun run test:oh-my-pi
 
   pi:
+    if: github.event_name == 'pull_request'
     strategy:
       fail-fast: false
       matrix:
