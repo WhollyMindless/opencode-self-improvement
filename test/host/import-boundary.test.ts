@@ -79,7 +79,7 @@ function violations(file: string, source: string): string[] {
           : undefined;
     const reject = () =>
       found.push(
-        `${relative(ROOT, file)}:${node?.loc?.start.line}: unsupported dependency ${specifier ?? "(computed)"}`,
+        `${rel}:${node?.loc?.start.line}: unsupported dependency ${specifier ?? "(computed)"}`,
       );
     if (specifier === undefined) {
       if (owner) reject();
@@ -125,9 +125,7 @@ function violations(file: string, source: string): string[] {
       forwarders.has(target) ||
       forwarders.has(`${target}.ts`)
     ) {
-      found.push(
-        `${relative(ROOT, file)}:${node.loc.start.line}: core imports ${specifier}`,
-      );
+      found.push(`${rel}:${node.loc.start.line}: core imports ${specifier}`);
     }
   }
   function visit(node: any) {
@@ -349,6 +347,25 @@ test("a subpath of a host SDK is the same host SDK", () => {
     'import { runner } from "@oh-my-pi/pi-coding-agent/extensibility/extensions/runner";',
   ])
     expect(violations(file, source), source).toHaveLength(1);
+});
+
+test("every violation message reports one portable path", () => {
+  // Each message site interpolates the same normalised relative path, so a
+  // nested source file is reported with `/` separators and no backslash on
+  // any platform. A file argument whose name contains `\` behaves like a
+  // Windows path on macOS and Linux, so a raw platform path leaking into any
+  // message fails this guard everywhere, not only where it originates.
+  const file = join(ROOT, "src", "runtime\\nested", "setup.ts");
+  const messages = [
+    'import "opencode-self-improvement/sdk";',
+    'import { Plugin } from "@opencode/plugin";',
+    'import "../adapters/opencode/identity.ts";',
+  ].flatMap((source) => violations(file, source));
+  expect(messages).toHaveLength(3);
+  for (const message of messages) {
+    expect(message.includes("\\")).toBe(false);
+    expect(message.startsWith("src/runtime/nested/setup.ts:")).toBe(true);
+  }
 });
 
 test("a computed or empty specifier stays outside the host SDK verdict", () => {
