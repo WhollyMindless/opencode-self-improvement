@@ -81,6 +81,7 @@ import { QUERY_STOPWORDS } from "../../src/recall/score.ts";
 import { loadAll } from "../../src/store/files/load.ts";
 import type { Memory } from "../../src/store/model/memory.ts";
 import { isActive } from "../../src/store/model/predicates.ts";
+import { scanControlHolds } from "../lib/scan-control.ts";
 import { loadPlugin } from "../../test/harness.ts";
 import { AVAILABILITY_CASES } from "../fixtures/availability-cases.ts";
 import { availabilityIndex as historicalAvailabilityIndex } from "../fixtures/available-362655c.ts";
@@ -1053,12 +1054,16 @@ try {
     `no drop: the tag arm holds every row the no-check arm holds (${arms.tag!.length}), of which ${arms["tag"]!.filter((m) => m.tags?.includes(RESTATABLE_TAG)).length} carry the tag — RED if any path in available.ts prevents a write`,
   );
   // Pins the MEANING of the two scan fields. `verdicts` counts candidates the
-  // availability check matched; `restatements` counts candidates refused because
-  // of it — under ADR 0009 those are the same population, and neither may leak
-  // into the store: `restatements` must equal the number of rows this pass wrote
-  // that carry the tag, which under the refusal policy is zero. If a future path
-  // starts storing restatable rows, the counts separate and this control goes red
-  // until the report says which number means what.
+  // availability check matched; `restatements` counts candidates it refused
+  // because of it. Under ADR 0009 every candidate the check matched is refused
+  // by it and none reaches the store, so the control holds when the two counts
+  // are equal and ZERO stored rows carry the tag: red when a refused candidate
+  // is stored (`tagged > 0`) or when a matched candidate escaped unrefused
+  // (`verdicts > restatements`). Neither count is compared with the tagged
+  // rows, because a healthy refusal reports verdicts=1 restatements=1 tagged=0
+  // — the shape pinned below — and an equality against the tag count would
+  // measure the fixture, not the code. Every shape of the predicate is pinned
+  // without model time in test/capture/bench-scan-control.test.ts.
   const scanLine = readFileSync(
     join(evidenceDir(), `${dateStr()}.logfmt`),
     "utf8",
@@ -1072,9 +1077,12 @@ try {
   const scan = scanLine[0] ?? {};
   check(
     scanLine.length === 1 &&
-      Number(scan.restatements) === tagged.length &&
-      Number(scan.verdicts) >= tagged.length,
-    `the scan line separates its numbers: verdicts=${scan.verdicts} (candidates the check matched), restatements=${scan.restatements} (refused because of it), ${tagged.length} stored rows carry the tag — RED if a refused candidate is reported as a stored row, or if either field drifts`,
+      scanControlHolds({
+        verdicts: Number(scan.verdicts),
+        restatements: Number(scan.restatements),
+        taggedRows: tagged.length,
+      }),
+    `the scan line separates its numbers: verdicts=${scan.verdicts} (candidates the check matched), restatements=${scan.restatements} (refused because of it), ${tagged.length} stored rows carry the tag — RED when a refused candidate is stored (tagged > 0) or a matched candidate escaped unrefused (verdicts > restatements)`,
   );
   // Whether THIS fixture happens to contain a refused candidate is a property of
   // the fixture, not a claim about the code, so it is reported and not asserted.
