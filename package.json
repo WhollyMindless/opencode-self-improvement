@@ -1,10 +1,12 @@
 {
   "name": "opencode-self-improvement",
-  "version": "0.41.2",
+  "version": "0.42.0",
   "description": "Durable memory for opencode: remember facts, decisions, and commands across sessions, plus a one-command per-repo setup (/repo-init).",
   "main": "index.ts",
   "exports": {
     ".": "./index.ts",
+    "./host": "./src/host/index.ts",
+    "./status": "./src/status/index.ts",
     "./tui": "./src/adapters/opencode/tui/panel.tsx",
     "./oh-my-pi": "./src/adapters/oh-my-pi/extension.ts",
     "./pi": "./src/adapters/pi/extension.ts"
@@ -73,6 +75,7 @@
     "typescript": "^7.0.2"
   },
   "scripts": {
+    "test:adapter-package": "bun scripts/test-adapter-package.ts",
     "test": "bun test ./test/ --parallel=4 --timeout=20000",
     "test:simulator": "bun test ./test/simulator/ ./test/runtime/ --timeout=20000",
     "test:oh-my-pi": "bun x tsc --noEmit -p integration/oh-my-pi/tsconfig.json && bun test ./integration/oh-my-pi/ --timeout=240000",

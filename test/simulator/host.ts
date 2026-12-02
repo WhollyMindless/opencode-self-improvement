@@ -144,6 +144,7 @@ export class TestHost {
     const available = (key: keyof NonNullable<HostOptions["capabilities"]>) =>
       config.capabilities?.[key] !== false;
     this.host = {
+      apiVersion: "0.1.0",
       capabilities: {
         tools: available("tools"),
         identityEvents: available("identityEvents"),

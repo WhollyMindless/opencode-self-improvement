@@ -1,4 +1,5 @@
-import type { SessionUsage } from "../../host/observations.ts";
+import type { SessionUsage } from "opencode-self-improvement/host";
+
 interface HistoryContext {
   sessionManager: { getSessionId(): string; getEntries?(): readonly unknown[] };
 }

@@ -1,4 +1,7 @@
-import type { CaptureMessage, CaptureTranscript } from "../../host/capture.ts";
+import type {
+  CaptureMessage,
+  CaptureTranscript,
+} from "opencode-self-improvement/host";
 
 function roleOf(
   m: Record<string, unknown>,

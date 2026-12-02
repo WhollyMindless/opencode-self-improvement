@@ -1,4 +1,4 @@
-import type { ObservedToolResult } from "../../host/lifecycle.ts";
+import type { ObservedToolResult } from "opencode-self-improvement/host";
 export type PiContent =
   | { type: "text"; text: string }
   | { type: "image"; data: string; mimeType: string };

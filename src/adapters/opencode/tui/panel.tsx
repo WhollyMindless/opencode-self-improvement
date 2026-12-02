@@ -12,31 +12,25 @@ import { watch, type FSWatcher } from "node:fs";
 import { For, Show, createSignal } from "solid-js";
 import { Plugin, usePlugin } from "@opencode/plugin/tui";
 import type { PanelInput } from "@opencode/plugin/tui/context";
-import { evidenceDir, memoryRoot } from "../../../core/config/paths.ts";
-import { fmtBytes, fmtMs } from "../../../status/format.ts";
 import {
+  assertAdapterApiVersion,
+  memoryStatusPaths,
+  readBlockedWrites,
+  readStatus,
+  fmtBytes,
+  fmtMs,
   cacheHealth,
   cacheRate,
-  type CacheHealth,
-} from "../../../status/format.ts";
-import { ledgerIsYoung } from "../../../status/metrics.ts";
-import {
-  type BlockedRow,
-  type StatusPayload,
-} from "../../../status/payload.ts";
-import {
+  ledgerIsYoung,
   attributionLines,
   cacheLines,
   contextLines,
   evidenceWriteLines,
   windowLines,
-} from "../../../status/report.ts";
-import {
-  blockedReaderFor,
-  blockedRecent,
-  readStatus,
-  statusDir,
-} from "../../../status/write.ts";
+  type CacheHealth,
+  type BlockedRow,
+  type StatusPayload,
+} from "opencode-self-improvement/status";
 
 const PANEL = "self-improvement.memory";
 const POLL_MS = 5000;
@@ -61,6 +55,7 @@ function Section(props: { t: string }) {
 export default Plugin.define({
   id: "self-improvement.tui",
   setup(context) {
+    assertAdapterApiVersion("0.1.0");
     const notifyBlocked = context.options?.notifyBlocked !== false;
     const [status, setStatus] = createSignal<StatusPayload | null>(null);
     const [blocked, setBlocked] = createSignal<BlockedRow[]>([]);
@@ -104,7 +99,11 @@ export default Plugin.define({
       } catch {
         rootDir = undefined; // an unknown session has no repository here
       }
-      const rows = await blockedRecent(8, blockedReaderFor(rootDir), activeSid);
+      const rows = await readBlockedWrites({
+        limit: 8,
+        directory: rootDir,
+        sessionID: activeSid,
+      });
       setBlocked(rows);
       const keys = new Set(rows.map((r) => `${r.ts}|${r.reason}`));
       if (notifyBlocked && seenBlockKeys) {
@@ -159,11 +158,17 @@ export default Plugin.define({
     };
     const ensureWatchers = () => {
       if (!rootWatcher)
-        rootWatcher = attach(() => watch(memoryRoot(), scheduleRefresh));
+        rootWatcher = attach(() =>
+          watch(memoryStatusPaths().root, scheduleRefresh),
+        );
       if (!dirWatcher)
-        dirWatcher = attach(() => watch(statusDir(), scheduleRefresh));
+        dirWatcher = attach(() =>
+          watch(memoryStatusPaths().status, scheduleRefresh),
+        );
       if (!evWatcher)
-        evWatcher = attach(() => watch(evidenceDir(), scheduleRefresh));
+        evWatcher = attach(() =>
+          watch(memoryStatusPaths().evidence, scheduleRefresh),
+        );
     };
     ensureWatchers();
     const timer = setInterval(() => {

@@ -34,7 +34,17 @@ const names = [
 for (const n of names) writeFileSync(join(root, n), "x\n");
 mkdirSync(join(root, "sub.logfmt")); // a DIRECTORY matching the day pattern
 writeFileSync(join(root, "sub.logfmt", "nested.logfmt"), "x\n");
-symlinkSync(join(root, "today.logfmt"), join(root, "link.logfmt"));
+let canSymlink = true;
+try {
+  symlinkSync(join(root, "today.logfmt"), join(root, "link.logfmt"));
+} catch (error) {
+  if (
+    process.platform !== "win32" ||
+    (error as NodeJS.ErrnoException).code !== "EPERM"
+  )
+    throw error;
+  canSymlink = false;
+}
 writeFileSync(join(root, "bom.json"), "\uFEFF{}\n");
 
 afterAll(() => rmSync(root, { recursive: true, force: true }));
@@ -49,6 +59,17 @@ async function bunScan(dir: string, pattern: string, onlyFiles: boolean) {
 }
 
 describe("listGlob parity with Bun.Glob", () => {
+  test.skipIf(!canSymlink)(
+    "symlink exclusion and existence match Bun",
+    async () => {
+      const want = sorted(await bunScan(root, "*.logfmt", true));
+      expect(want).not.toContain("link.logfmt");
+      expect(sorted(await listGlob(root, "*.logfmt"))).toEqual(want);
+      expect(sorted(listGlobSync(root, "*.logfmt"))).toEqual(want);
+      const link = join(root, "link.logfmt");
+      expect(await fileExists(link)).toBe(await Bun.file(link).exists());
+    },
+  );
   test("*.logfmt matches the same file set", async () => {
     const want = sorted(await bunScan(root, "*.logfmt", true));
     expect(sorted(await listGlob(root, "*.logfmt"))).toEqual(want);
@@ -56,7 +77,6 @@ describe("listGlob parity with Bun.Glob", () => {
     // The pin has to see the interesting members, not just equality.
     expect(want).toContain("a file.logfmt");
     expect(want).toContain("a[b].logfmt");
-    expect(want).not.toContain("link.logfmt"); // Bun does not follow symlinks
     expect(want).not.toContain(".hidden.logfmt"); // dot rule
     expect(want).not.toContain("sub.logfmt"); // onlyFiles drops the directory
     expect(want).not.toContain("nested.logfmt"); // single level, never recursive
@@ -111,11 +131,10 @@ describe("readTextFile / fileExists parity with Bun.file", () => {
     expect(got).toBe(want);
     expect(got.charCodeAt(0)).not.toBe(0xfeff);
   });
-  test("exists agrees for file, directory, symlink and miss", async () => {
+  test("exists agrees for file, directory and miss", async () => {
     for (const p of [
       join(root, "today.logfmt"),
       join(root, "sub.logfmt"),
-      join(root, "link.logfmt"),
       join(root, "missing.logfmt"),
     ]) {
       expect(await fileExists(p)).toBe(await Bun.file(p).exists());
@@ -137,12 +156,13 @@ describe("runCommandSync parity with Bun.spawnSync", () => {
     expect(shim.stdout?.toString()).toBe(bun.stdout.toString());
   });
   test("a timeout refuses on both with a null exit code", () => {
-    const bun = Bun.spawnSync(["sleep", "5"], {
+    const cmd = [process.execPath, "-e", "setTimeout(() => {}, 5000)"];
+    const bun = Bun.spawnSync(cmd, {
       stdout: "pipe",
       stderr: "pipe",
       timeout: 100,
     });
-    const shim = runCommandSync(["sleep", "5"], {
+    const shim = runCommandSync(cmd, {
       cwd: import.meta.dir,
       timeout: 100,
     });
@@ -150,7 +170,11 @@ describe("runCommandSync parity with Bun.spawnSync", () => {
     expect(shim.exitCode).toBeNull();
   });
   test("stderr ignore yields null, pipe yields the bytes", () => {
-    const cmd = ["sh", "-c", "echo out; echo err 1>&2"];
+    const cmd = [
+      process.execPath,
+      "-e",
+      "console.log('out'); console.error('err')",
+    ];
     const ignored = runCommandSync(cmd, {
       cwd: import.meta.dir,
       stderr: "ignore",

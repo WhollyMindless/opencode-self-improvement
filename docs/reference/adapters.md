@@ -1,12 +1,12 @@
 # Writing an adapter for another harness
 
-**A starting point, not a finished guide.** Everything below is true of the
-interface the shipped adapters use today. That interface is internal: the
-published package carries entry points for OpenCode, Pi and oh-my-pi and nothing
-for a third-party adapter, so the working path today is to build the adapter in
-this repository and send it as a pull request. `src/adapters/AGENTS.md` states
-the same limit in one line — do not treat the internal interface as a stable
-external SDK.
+**A starting point, not a finished guide.** This source revision exposes an
+experimental adapter API through `opencode-self-improvement/host` and
+`opencode-self-improvement/status`. The published 0.41.1 package does not contain
+these entry points; use a packed artifact from this revision for experiments.
+See the [external adapter API](adapter-api.md) for installation, exact version
+checks and compatibility limits. This is not a stable external SDK or a complete
+release workflow for independently maintained adapters.
 
 ## What you write, and what you do not
 
@@ -16,11 +16,12 @@ the parts a harness actually differs on — its SDK types and payload decoding,
 tool registration, reading the conversation and making the model call for
 capture, and any host-native commands.
 
-The adapter implements one interface, `MemoryHost` in `src/host/runtime.ts`: six
-members, two of them optional.
+The adapter implements `MemoryHost`, imported from
+`opencode-self-improvement/host`: seven members, two of them optional.
 
 | Member | What you wire up |
 | --- | --- |
+| `apiVersion` | The adapter's expected contract version, currently the literal `"0.1.0"`. Required; do not copy it from the installed engine. |
 | `capabilities` | An honest declaration of what your host can do. Required. |
 | `tools` | Register the fourteen shared tool definitions once, pass calls through, hand results back. Required. |
 | `lifecycle` | Tell the engine when a session starts, when the prompt is built, when compaction runs, when the host shuts down. Required. |
@@ -28,11 +29,10 @@ members, two of them optional.
 | `harness` | A label for statistics. Optional, and never a memory ownership boundary. |
 | `installCommands` | Host-native commands, completed before tools are registered. Optional. |
 
-You hand that object to `setupMemory` in `src/runtime/setup.ts`, which returns a
-runtime exposing the same `capabilities` and a `dispose()` that stops admission
-and joins cleanup. The types live in `src/host/`: `contracts.ts` for tools,
-`lifecycle.ts` for events, `capture.ts` for capture, `capabilities.ts` for the
-declaration.
+You hand that object to `setupMemory` from the same public entry point, which
+returns a runtime exposing the same `capabilities` and a `dispose()` that stops
+admission and joins cleanup. Import the tool, lifecycle, capture and capability
+types through that entry point too, rather than private `src/` paths.
 
 ## Declare what your host cannot do
 
@@ -69,8 +69,10 @@ extracted from this repository on its own.
 3. Run the conformance suite in `test/host/runtime-contract.ts` against your
    host. All three shipped adapters run their host through it; see the
    `test/runtime/*-runtime-contract.test.ts` files for how that is wired.
-4. Add `src/adapters/<harness>/` and an entry point for it in `package.json`.
-   Vendor SDK types and dependency declarations stay in that directory.
+4. For a bundled adapter, add `src/adapters/<harness>/` and an entry point in
+   `package.json`. For an external experiment, follow the package setup in the
+   [API guide](adapter-api.md). Keep vendor SDK types and dependencies with the
+   adapter; import engine services only through its public entry points.
 5. Test shutdown on purpose: start a capture, shut the host down, then read the
    store from a second process. This is where a harness that does not join
    cleanup shows up, and nothing else catches it.
@@ -81,10 +83,9 @@ extracted from this repository on its own.
 
 ## Not settled yet
 
-- No published entry point or versioned API for adapters outside this
-  repository. An experiment exploring that surface is open in
-  [pull request #601](https://github.com/abogartz/opencode-self-improvement/pull/601);
-  nothing there is a commitment.
+- The external API is experimental and uses exact version matching. A stable
+  compatibility promise and an independently tested release/upgrade workflow
+  remain unsettled; the current package tests use one engine revision.
 - How a host installs an adapter from the published package rather than from a
   checkout, for each harness's own install command.
 - What "supported" means for a harness beyond a pin on the one version tested.

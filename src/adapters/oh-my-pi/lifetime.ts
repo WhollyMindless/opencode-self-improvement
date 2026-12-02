@@ -1,4 +1,25 @@
-import type { CaptureLifetime } from "../../host/capture-lifetime.ts";
+import type { CaptureLifetime } from "opencode-self-improvement/host";
+
+type ProbeRunner = {
+  createContext: () => { ui: object };
+  emitError: (error: { error: string }) => void;
+  emit(event: { type: "session_shutdown"; reason: "quit" }): Promise<unknown>;
+};
+
+function probeSDK(value: unknown): {
+  SESSION_SHUTDOWN_HANDLER_TIMEOUT_MS: number;
+  ExtensionRunner: new (...args: unknown[]) => ProbeRunner;
+} {
+  if (!value || typeof value !== "object")
+    throw new Error("oh-my-pi shutdown dispatcher is unavailable");
+  const sdk = value as Record<string, unknown>;
+  const grant = sdk.SESSION_SHUTDOWN_HANDLER_TIMEOUT_MS;
+  if (typeof grant !== "number" || !Number.isSafeInteger(grant) || grant <= 0)
+    throw new Error("oh-my-pi does not expose a valid shutdown grant");
+  if (typeof sdk.ExtensionRunner !== "function")
+    throw new Error("oh-my-pi shutdown dispatcher is unavailable");
+  return sdk as ReturnType<typeof probeSDK>;
+}
 
 /** Exercise the installed dispatcher's limit without a session, provider or store. */
 export async function verifyOhMyPiLifetime(installedSDK?: unknown): Promise<{
@@ -6,15 +27,14 @@ export async function verifyOhMyPiLifetime(installedSDK?: unknown): Promise<{
 }> {
   // The host rewrites literal SDK imports to its own instance. This optional
   // SDK is deliberately absent from the core/OpenCode dependency tree.
-  const sdk =
+  const sdk = probeSDK(
     installedSDK ??
-    (await import(
-      // @ts-expect-error -- runtime-only SDK supplied by oh-my-pi's extension loader
-      "@oh-my-pi/pi-coding-agent/extensibility/extensions/runner"
-    ));
+      (await import(
+        // @ts-ignore -- optional runtime SDK; validated whether its types are installed or absent
+        "@oh-my-pi/pi-coding-agent/extensibility/extensions/runner"
+      )),
+  );
   const declared = sdk.SESSION_SHUTDOWN_HANDLER_TIMEOUT_MS;
-  if (!Number.isSafeInteger(declared) || declared <= 0)
-    throw new Error("oh-my-pi does not expose a valid shutdown grant");
   const release = Promise.withResolvers<void>();
   const extension = {
     path: "memory-host-contract-probe",

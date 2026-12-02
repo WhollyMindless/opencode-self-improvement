@@ -1,7 +1,9 @@
 # Host interface and reference implementation
 
-`src/host/` defines the internal interface supplied to `setupMemory` in
-`src/runtime/setup.ts`. The shared runtime owns tools, write gates, selection,
+`src/host/` defines the interface supplied to `setupMemory` in
+`src/runtime/setup.ts`. External adapters import setup and its types through the
+[public adapter API](../reference/adapter-api.md), `opencode-self-improvement/host`.
+The shared runtime owns tools, write gates, selection,
 capture policy, receipts and disposal. The programmable host in `test/simulator/`
 is the reference implementation: it runs that real engine without a vendor SDK.
 
@@ -13,6 +15,13 @@ Vendor payload decoding, registration, transcript/model calls and native command
 installation belong to the adapter. Shared policy remains in `src/runtime/`.
 
 ## Required semantics
+
+`MemoryHost.apiVersion` declares the adapter's expected public contract. Shared
+setup checks it before touching the other ports. The experimental version is
+`0.1.0`, shared with the public status API; adapters keep that expectation as a
+literal rather than borrowing the installed engine's version constant. See the
+[version policy](../reference/adapter-api.md#experimental-version-policy) for
+early native-registration checks and status snapshot compatibility.
 
 The dependency boundary is enforced by `test/host/import-boundary.test.ts` in the
 normal unit/CI suite. Shared `src/` modules cannot import or re-export adapters,
@@ -153,8 +162,8 @@ Remaining inherited assumptions include engagement tools named
 metadata, default pull tools `read/grep/glob`, and transcript positions counting
 source slots. Adapters must normalize genuine semantics rather than relabel
 failed operations as successful evidence. Default paths and some status wording
-retain OpenCode names for compatibility. This is not a public adapter SDK or
-proof that an arbitrary harness satisfies the protocol.
+retain OpenCode names for compatibility. The public API remains experimental;
+importing it is not proof that an arbitrary harness satisfies the protocol.
 
 ## Reference host and verification
 

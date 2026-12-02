@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
+import type { OmpCaptureBinding } from "./capture.ts";
 import { completionFailure, providerRequest } from "./completion-error.ts";
 import type { OmpContext } from "./context.ts";
-import type { OmpCaptureBinding } from "./capture.ts";
 
 /** Bind routing and transcript before any asynchronous usage or model work. */
 export function bindCompletion(

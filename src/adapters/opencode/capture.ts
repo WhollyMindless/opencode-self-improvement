@@ -1,4 +1,4 @@
-import type { MemoryCaptureHost } from "../../host/capture.ts";
+import type { MemoryCaptureHost } from "opencode-self-improvement/host";
 import type { PluginCtx } from "./context.ts";
 import { captureSessionID } from "./observations.ts";
 import { decodeTranscript } from "./transcript.ts";

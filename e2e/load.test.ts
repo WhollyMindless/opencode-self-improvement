@@ -11,7 +11,12 @@ import {
   expect,
   test,
 } from "bun:test";
-import { rmSync } from "node:fs";
+import { readdirSync, rmSync } from "node:fs";
+import { dirname, join } from "node:path";
+import {
+  installExtractedAdapter,
+  removeBundledAdapters,
+} from "../integration/adapter/package.ts";
 import {
   MEMORY_TOOLS,
   REPO,
@@ -44,6 +49,7 @@ afterAll(() => fake.stop());
 async function assertLoads(pluginPath: string, marker: string) {
   const g = makeGuest(fake, pluginPath);
   guests.push(g);
+  g.env.OPENCODE_COMMANDS_DIR = join(g.root, "commands");
   fake.setSteps({ [marker]: [{ content: "LOAD-DONE" }] });
   const run = await turn(fake, g, `${marker} hello`);
 
@@ -54,6 +60,11 @@ async function assertLoads(pluginPath: string, marker: string) {
   // Every registered tool must reach the model, or the plugin is broken.
   const tools = await toolsOffered(fake);
   for (const name of MEMORY_TOOLS) expect(tools).toContain(name);
+  for (const name of ["repo-init", "memory-report"])
+    expect(
+      await Bun.file(join(g.env.OPENCODE_COMMANDS_DIR, `${name}.md`)).text(),
+    ).toBe(await Bun.file(join(REPO, "command", `${name}.md`)).text());
+  return g;
 }
 
 describe("Feature: candidate plugin loads in a real opencode host", () => {
@@ -77,6 +88,80 @@ describe("Feature: candidate plugin loads in a real opencode host", () => {
     packedPath ??= installPacked();
     const installed = await packedPath;
     const jsx = tuiJsxSource(installed);
+    expect(jsx).toInclude("@opentui/solid");
+    expect(jsx).not.toInclude("react/jsx");
+  }, 300_000);
+
+  test("Scenario: external OpenCode adapter loads without bundled adapter sources", async () => {
+    const engine = await installPacked();
+    const consumer = dirname(dirname(engine));
+    const packDir = join(dirname(consumer), "packdir");
+    const archive = readdirSync(packDir).find((file) => file.endsWith(".tgz"));
+    expect(archive).toBeDefined();
+    const plugin = await installExtractedAdapter({
+      adapter: "opencode",
+      consumer,
+      engineTarball: join(packDir, archive!),
+    });
+    removeBundledAdapters(consumer);
+    const g = await assertLoads(plugin.installed, "SMOKE::load-external");
+    const fact =
+      "When azurite deployment reports a stale manifest: rebuild the project manifest using the cobalt queue before retrying the release.";
+    const call = (name: string, args: Record<string, unknown>) => ({
+      tool_calls: [
+        {
+          id: crypto.randomUUID(),
+          type: "function",
+          function: { name, arguments: JSON.stringify(args) },
+        },
+      ],
+    });
+    fake.setSteps({
+      "EXTERNAL::write": [
+        call("memory_remember", {
+          type: "learning",
+          scope: "azurite",
+          content: fact,
+          status: "open",
+        }),
+        { content: "WRITE-DONE" },
+      ],
+    });
+    const write = await turn(fake, g, `EXTERNAL::write remember ${fact}`);
+    expect(loadFailure(write)).toBeUndefined();
+    expect(write.outputs("memory_remember")[0]).toInclude("Remembered");
+    for (const foreign of [false, true]) {
+      const guest = foreign ? makeGuest(fake, plugin.installed) : g;
+      if (foreign) {
+        guests.push(guest);
+        guest.env.OPENCODE_MEMORY_DIR = g.memoryDir;
+      }
+      fake.setSteps({
+        "EXTERNAL::recall": [
+          call("memory_recall", {
+            query: "azurite deployment stale manifest cobalt queue",
+          }),
+          { content: "RECALL-DONE" },
+        ],
+      });
+      const recall = await turn(
+        fake,
+        guest,
+        "EXTERNAL::recall azurite deployment stale manifest cobalt queue",
+      );
+      expect(loadFailure(recall)).toBeUndefined();
+      expect(recall.outputs("memory_recall")[0]?.includes(fact)).toBe(!foreign);
+      const requests = await fake.requests();
+      const initial = requests.find((r) =>
+        r.tools?.some((t: any) => t.function?.name === "memory_recall"),
+      );
+      expect(initial).toBeDefined();
+      const system = initial.messages.filter(
+        (m: any) => m.role === "system" || m.role === "developer",
+      );
+      expect(JSON.stringify(system).includes(fact)).toBe(!foreign);
+    }
+    const jsx = tuiJsxSource(plugin.installed);
     expect(jsx).toInclude("@opentui/solid");
     expect(jsx).not.toInclude("react/jsx");
   }, 300_000);
