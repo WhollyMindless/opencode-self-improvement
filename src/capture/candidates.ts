@@ -3,8 +3,8 @@
 // calls live in src/index.ts. Every candidate that leaves this module flows
 // through runWriteGate in index.ts: capture NEVER writes memories directly,
 // so dupes/stale/canonical rules keep the moat (same as model-authored writes).
-// All parsing functions are TOTAL: any malformed input yields [] / "" / null,
-// never a throw.
+// All parsing functions are TOTAL: any malformed input yields [] / "" /
+// null / a false decode verdict, never a throw.
 import { TYPES } from "../core/types.ts";
 import { flattenMemoryText } from "../store/sanitize.ts";
 import {
@@ -60,17 +60,34 @@ function firstJsonArray(text: string): string | null {
   return null;
 }
 
-// Extract memory candidates from a model reply. Never throws: any malformed
-// input yields []. Items missing fields, with unknown types, or with content
+// Extract memory candidates from a model reply AND record the candidate
+// JSON decoder's own verdict on the selected span. `decoded` is true
+// exactly when firstJsonArray found a span and JSON.parse accepted it as
+// an array — a literal [] decodes, and so does an array whose items all
+// fail validation. A span that closes without being JSON (a bracketed
+// preamble like `Draft [analysis].`, a Markdown link) decodes false, and
+// so does an array that never closed. The outcome label MUST come from
+// this verdict and never from a span predicate: closure without a decode
+// is not an answer — `[analysis]` closes and says nothing. `decoded` is a
+// property of the reply, not of `max`, so the clamp below never moves it.
+// Stays total: any malformed input yields { candidates: [], decoded: false },
+// never a throw. Items missing fields, with unknown types, or with content
 // outside 20-600 chars are dropped; the result is clamped to `max`.
-export function parseCandidates(raw: string, max: number): CaptureCandidate[] {
+export function parseCandidatesDecoded(
+  raw: string,
+  max: number,
+): { candidates: CaptureCandidate[]; decoded: boolean } {
+  let decoded = false;
   try {
-    if (typeof raw !== "string" || !raw.trim() || !(max > 0)) return [];
+    if (typeof raw !== "string" || !raw.trim())
+      return { candidates: [], decoded };
     const span = firstJsonArray(stripFences(raw));
-    if (!span) return [];
+    if (!span) return { candidates: [], decoded };
     const parsed = JSON.parse(span);
-    if (!Array.isArray(parsed)) return [];
+    if (!Array.isArray(parsed)) return { candidates: [], decoded };
+    decoded = true;
     const out: CaptureCandidate[] = [];
+    if (!(max > 0)) return { candidates: out, decoded };
     for (const item of parsed) {
       if (out.length >= max) break;
       if (!item || typeof item !== "object" || Array.isArray(item)) continue;
@@ -151,10 +168,17 @@ export function parseCandidates(raw: string, max: number): CaptureCandidate[] {
         ...(failure ? { failure } : {}),
       });
     }
-    return out;
+    return { candidates: out, decoded };
   } catch {
-    return [];
+    return { candidates: [], decoded };
   }
+}
+
+// Extract memory candidates from a model reply — the row list of
+// parseCandidatesDecoded, filtering unchanged. The shape every caller
+// that has no use for the decode verdict keeps.
+export function parseCandidates(raw: string, max: number): CaptureCandidate[] {
+  return parseCandidatesDecoded(raw, max).candidates;
 }
 
 // "provider/id" -> { providerID, id }, splitting on the FIRST "/". Returns

@@ -6,11 +6,11 @@ Save your repo’s test command once, and OpenCode can recall it the next time y
 
 ## Use with your harness
 
-Memories are plain files in one directory on your machine rather than state inside one agent, so the same memory can serve more than one harness. This package ships adapters for [OpenCode](https://opencode.ai), which the quick start below installs, and for [Pi](README.pi.md) and [oh-my-pi](README.oh-my-pi.md). All three read and write the same store: point them at the same `OPENCODE_MEMORY_DIR` and a convention you save in one is waiting for you in the others. The newer adapters cover less than OpenCode, and how much each one captures per turn depends on what its host allows at shutdown, so their pages spell out what applies. Using something else? [Writing an adapter](docs/reference/adapters.md) explains the seam — one interface of six members, two of them optional, with the Pi-family adapters as worked examples.
+Memories are plain files in one directory on your machine rather than state inside one agent, so the same memory can serve more than one harness. This package ships adapters for [OpenCode](https://opencode.ai), which the quick start below installs, and for [Pi](README.pi.md) and [oh-my-pi](README.oh-my-pi.md). All three read and write the same store: point them at the same `OPENCODE_MEMORY_DIR` and a convention you save in one is waiting for you in the others. The newer adapters cover less than OpenCode, and how much each one captures per turn depends on what its host allows at shutdown, so their pages spell out what applies. Using something else? [Writing an adapter](docs/reference/adapters.md) explains the seam — one interface of seven members, two of them optional, with the Pi-family adapters as worked examples.
 
 ## Quick start
 
-**Before you install.** Auto-capture is on by default. At turn-end and compaction it can send conversation content to your configured model after a best-effort credential scrub. [See what it sends and how to opt out](#auto-capture).
+**Before you install.** Auto-capture is on by default and can send conversation content to your configured model. [See what it sends and how to opt out](#auto-capture).
 
 Install in OpenCode (Bun 1.3.0+).
 
@@ -75,9 +75,9 @@ Everything else goes in the object form of the plugin entry — capture options,
 
 ## Auto-capture
 
-At turn-end and compaction, auto-capture can use a model call to propose up to `captureMax` candidates (default 3). They go through the same write gates as manual saves. Each session and trigger has a 5-minute cooldown. An invalid `captureModel` disables auto-capture with a startup warning. The setting expects `provider/id`.
+At turn-end and compaction, auto-capture can use a model call to propose up to `captureMax` candidates (default 3), through the same write gates as manual saves, with a 5-minute cooldown per session and trigger. An invalid `captureModel` disables it with a startup warning; the setting expects `provider/id`. Prefer a `captureModel` that does not think: one recorded call (n=1, cache excluded) on seat `evo/Qwen3.8-Flash-Next-UD-Q4_K_XL` decoded 1,232 completion tokens for a ~1,200-token prompt, only ~343 of them the JSON answer — one call's shape, not a cost claim.
 
-Auto-capture is on by default and sends conversation content to your configured model. The plugin excludes reasoning content and runs the copy through a best-effort credential scrubber. To disable those model calls, set `autoCapture` to `false`.
+Auto-capture is on by default and sends conversation content to your configured model — reasoning excluded, credentials best-effort scrubbed — until you set `autoCapture` to `false`.
 
 ```json
 {

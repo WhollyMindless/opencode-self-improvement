@@ -1,24 +1,28 @@
 import { afterAll, afterEach, beforeAll, expect, test } from "bun:test";
 import {
   mkdirSync,
+  readdirSync,
+  readFileSync,
   realpathSync,
   rmSync,
-  readFileSync,
-  readdirSync,
 } from "node:fs";
 import { delimiter, dirname, join } from "node:path";
 import {
-  MEMORY_TOOLS,
-  REPO,
-  makeGuest,
-  startFake,
-  turn,
-  loadFailure,
   type Fake,
   type Guest,
+  loadFailure,
+  MEMORY_TOOLS,
+  makeGuest,
+  REPO,
+  startFake,
+  turn,
 } from "../../e2e/support/harness.ts";
-import { PULL_HEADER } from "../../src/inject/pull.ts";
 import { parseLine } from "../../src/core/logfmt/format.ts";
+import { PULL_HEADER } from "../../src/inject/pull.ts";
+import {
+  installExtractedAdapter,
+  removeBundledAdapters,
+} from "../adapter/package.ts";
 
 let fake: Fake;
 let proxy: ReturnType<typeof Bun.serve>;
@@ -107,7 +111,10 @@ async function run(args: string[], cwd: string, env: Record<string, string>) {
   }
 }
 
-test("a packed plugin installs into a fresh pi home and shares memory after process restart", async () => {
+async function installation(packaging: "bundled" | "external") {
+  captureDelay = 0;
+  captureAborted = false;
+  slowCaptures = 0;
   const manifest = await Bun.file(join(REPO, "package.json")).json();
   expect(manifest.pi?.extensions).toEqual(["./src/adapters/pi/extension.ts"]);
   const g = makeGuest(fake, REPO);
@@ -152,9 +159,29 @@ test("a packed plugin installs into a fresh pi home and shares memory after proc
       join(installed, "integration/pi/capture-extension.ts"),
     ).exists(),
   ).toBe(false);
-  await run([process.execPath, CLI, "install", installed], g.projDir, env);
+  const plugin =
+    packaging === "external"
+      ? await installExtractedAdapter({
+          adapter: "pi",
+          consumer,
+          engineTarball: archive,
+          env,
+        })
+      : {
+          name: "opencode-self-improvement",
+          installed,
+          entry: join(installed, packed.exports["./pi"]),
+        };
+  if (packaging === "external") removeBundledAdapters(consumer);
+  const packageImport =
+    packaging === "external" ? plugin.name : "opencode-self-improvement/pi";
+  await run(
+    [process.execPath, CLI, "install", plugin.installed],
+    g.projDir,
+    env,
+  );
   const listing = await run([process.execPath, CLI, "list"], g.projDir, env);
-  expect(listing.stdout).toInclude("opencode-self-improvement");
+  expect(listing.stdout).toInclude(plugin.name);
   await Bun.write(
     join(agentDir, "models.json"),
     JSON.stringify({
@@ -259,13 +286,17 @@ test("a packed plugin installs into a fresh pi home and shares memory after proc
   const configuredExtension = join(consumer, "memory-extension.ts");
   await Bun.write(
     configuredExtension,
-    `import { createPiMemory } from "opencode-self-improvement/pi";
+    `import { createPiMemory } from "${packageImport}";
 export default createPiMemory({ options: {
   autoCapture: false,
   injectBudget: 1, frontierBudget: 1, pullTools: [], contradictionSurface: false,
 } });\n`,
   );
-  await run([process.execPath, CLI, "remove", installed], g.projDir, env);
+  await run(
+    [process.execPath, CLI, "remove", plugin.installed],
+    g.projDir,
+    env,
+  );
   const configured = await cliTurn(
     [
       call("read", { path: join(g.projDir, "observations.txt") }),
@@ -278,7 +309,11 @@ export default createPiMemory({ options: {
   expect(JSON.stringify(configured.requests)).not.toInclude(PULL_HEADER);
   expect(configured.stdout).toInclude(FACT);
   expect(configured.captures).toHaveLength(0);
-  await run([process.execPath, CLI, "install", installed], g.projDir, env);
+  await run(
+    [process.execPath, CLI, "install", plugin.installed],
+    g.projDir,
+    env,
+  );
   const settings = join(g.env.OPENCODE_MEMORY_DIR, "pi.json");
   await Bun.write(
     settings,
@@ -297,7 +332,7 @@ export default createPiMemory({ options: {
       g.projDir,
       agentDir,
       `http://127.0.0.1:${proxy.port}/v1`,
-      join(installed, packed.exports["./pi"]),
+      plugin.entry,
     ],
     g.projDir,
     env,
@@ -319,7 +354,12 @@ export default createPiMemory({ options: {
     other,
     [],
     JSON.stringify([
-      { type: "learning", scope: "azurite", content: FACT, status: "settled" },
+      {
+        type: "learning",
+        scope: "azurite",
+        content: FACT,
+        status: "settled",
+      },
     ]),
   );
   expect(captured.captures, captured.stderr).toHaveLength(1);
@@ -359,9 +399,13 @@ export default createPiMemory({ options: {
   ).toBe(true);
   captureDelay = 0;
   rmSync(settings);
-  await run([process.execPath, CLI, "remove", installed], g.projDir, env);
+  await run(
+    [process.execPath, CLI, "remove", plugin.installed],
+    g.projDir,
+    env,
+  );
   const removed = await run([process.execPath, CLI, "list"], g.projDir, env);
-  expect(removed.stdout).not.toInclude("opencode-self-improvement");
+  expect(removed.stdout).not.toInclude(plugin.name);
   fake.setSteps({
     "INSTALL::readback": [
       call("memory_recall", { query: "azurite deployment cobalt queue" }),
@@ -375,4 +419,11 @@ export default createPiMemory({ options: {
   );
   expect(loadFailure(readback)).toBeUndefined();
   expect(readback.outputs("memory_recall")[0]).toInclude(FACT);
-}, 240_000);
+}
+
+for (const packaging of ["bundled", "external"] as const)
+  test(
+    `${packaging} adapter installs into a fresh pi home and shares memory after process restart`,
+    () => installation(packaging),
+    240_000,
+  );

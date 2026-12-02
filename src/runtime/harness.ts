@@ -6,6 +6,7 @@ import { harnessName, withHarness } from "../telemetry/harness.ts";
 export function attributedHost(host: MemoryHost): MemoryHost {
   const harness = harnessName(host.harness);
   return {
+    apiVersion: host.apiVersion,
     harness,
     get capabilities() {
       return host.capabilities;

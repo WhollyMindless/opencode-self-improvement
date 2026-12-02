@@ -1,7 +1,7 @@
 import type { Plugin } from "@opencode/plugin/promise/plugin";
+import { setupMemory } from "opencode-self-improvement/host";
 import type { PluginCtx } from "./context.ts";
 import { createOpenCodeMemoryHost } from "./memory-host.ts";
-import { setupMemory } from "../../runtime/setup.ts";
 
 // Type-only SDK import: published installs have runtime dependencies only.
 const plugin: Plugin = {

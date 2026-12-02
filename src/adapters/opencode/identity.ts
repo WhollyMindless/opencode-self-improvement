@@ -1,4 +1,4 @@
-import type { ToolCallContext } from "../../host/contracts.ts";
+import type { ToolCallContext } from "opencode-self-improvement/host";
 
 function fields(value: unknown): Record<string, unknown> {
   return value !== null && typeof value === "object"

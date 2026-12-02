@@ -138,6 +138,8 @@ export interface Measured {
 }
 
 export interface StatusPayload {
+  /** Missing on legacy files; the public status reader requires a matching stamp. */
+  apiVersion?: string;
   /** Adapter that produced this snapshot; absent legacy snapshots are OpenCode. */
   harness?: string;
   /** ISO instant of the epoch recompute that produced this snapshot. */
