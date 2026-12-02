@@ -1,19 +1,20 @@
 // The scan-count control of `bench/runners/availability-policy-compare.ts`,
 // pinned shape by shape without the bench and without an inference server.
 //
-// The control as shipped asserted `restatements === tagged.length`, which reads
-// red on a healthy refusal (verdicts=1 restatements=1 and ZERO tagged rows —
-// the shape `capture-available.test.ts` pins) and green only when the fixture
-// contains no candidate at all: it measured the fixture, not the code.
-// WhollyMindless found it in review on #639; these are the shapes the extracted
-// predicate must separate deterministically.
+// The contract: the control holds only when `verdicts === restatements` and no
+// stored row carries the tag. An equality against the tagged-row count is the
+// trap it avoids — a healthy refusal reports verdicts=1 restatements=1 and
+// ZERO tagged rows (the shape `capture-available.test.ts` pins), so such an
+// equality reads red on that correct behaviour and green only when the fixture
+// contains no candidate at all: it measures the fixture, not the code. These
+// are the shapes the extracted predicate must separate deterministically.
 import { describe, expect, test } from "bun:test";
 import { scanControlHolds } from "../../bench/lib/scan-control.ts";
 
 describe("scan control", () => {
   test("a healthy refusal holds: one candidate matched, refused, stored nowhere", () => {
-    // The case the shipped predicate failed — `1 === 0` read red on the
-    // correct behaviour the control exists to accept.
+    // The shape an equality against the tag count cannot meet: it reads
+    // `1 === 0` and calls a healthy refusal red.
     expect(
       scanControlHolds({ verdicts: 1, restatements: 1, taggedRows: 0 }),
     ).toBe(true);
