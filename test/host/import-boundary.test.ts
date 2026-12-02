@@ -350,21 +350,36 @@ test("a subpath of a host SDK is the same host SDK", () => {
 });
 
 test("every violation message reports one portable path", () => {
-  // Each message site interpolates the same normalised relative path, so a
-  // nested source file is reported with `/` separators and no backslash on
-  // any platform. A file argument whose name contains `\` behaves like a
-  // Windows path on macOS and Linux, so a raw platform path leaking into any
-  // message fails this guard everywhere, not only where it originates.
-  const file = join(ROOT, "src", "runtime\\nested", "setup.ts");
-  const messages = [
-    'import "opencode-self-improvement/sdk";',
-    'import { Plugin } from "@opencode/plugin";',
-    'import "../adapters/opencode/identity.ts";',
-  ].flatMap((source) => violations(file, source));
-  expect(messages).toHaveLength(3);
-  for (const message of messages) {
-    expect(message.includes("\\")).toBe(false);
-    expect(message.startsWith("src/runtime/nested/setup.ts:")).toBe(true);
+  // Every message site interpolates one normalised relative path, so each
+  // pair below must produce at least one message that contains no backslash
+  // and starts with `src/runtime/nested/setup.ts:`, on every platform.
+  // Pairs are judged one at a time because they can bite on different
+  // platforms. The backslash-named directory is a single file name on macOS
+  // and Linux but a path separator on Windows, so an unnormalised path
+  // there carries a literal backslash even in a local run: the own-package
+  // and host-SDK pairs fail this guard everywhere. A relative specifier is
+  // resolved by string arithmetic, where `..` pops a platform-dependent
+  // number of components from such a name, so whether a traversal reaches
+  // an adapter is not portable and no assertion here may depend on it. The
+  // core-imports pair therefore resolves from the forward-slash file, whose
+  // `../..` lands on the adapter identically on every platform; its
+  // no-backslash check can only bite on Windows, where the raw path
+  // actually differs.
+  const backslashFile = join(ROOT, "src", "runtime\\nested", "setup.ts");
+  const nestedFile = join(ROOT, "src", "runtime", "nested", "setup.ts");
+  const portable = "src/runtime/nested/setup.ts:";
+  const pairs: [string, string][] = [
+    [backslashFile, 'import "opencode-self-improvement/sdk";'],
+    [backslashFile, 'import { Plugin } from "@opencode/plugin";'],
+    [nestedFile, 'import "../../adapters/opencode/identity.ts";'],
+  ];
+  for (const [file, source] of pairs) {
+    const messages = violations(file, source);
+    expect(messages.length, source).toBeGreaterThan(0);
+    for (const message of messages) {
+      expect(message.includes("\\")).toBe(false);
+      expect(message.startsWith(portable), message).toBe(true);
+    }
   }
 });
 
