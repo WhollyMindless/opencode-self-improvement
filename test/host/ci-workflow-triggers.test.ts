@@ -98,7 +98,7 @@ const PR_ONLY = "github.event_name == 'pull_request'";
 test("push trigger is present and scoped to main", () => {
   const on = onBlock(readWorkflow());
   const push = stanza(on, "push");
-  expect(push).toMatch(/branches:\s*\[\s*main\s*\]/);
+  expect(push).toMatch(/^\s*branches:\s*\[\s*main\s*\]/m);
 });
 
 test("pull_request and workflow_dispatch triggers are present; the pull_request trigger is unrestricted", () => {
@@ -109,6 +109,11 @@ test("pull_request and workflow_dispatch triggers are present; the pull_request 
   expect(
     pr,
     "the pull_request trigger must stay unrestricted — no branches filter on it",
+  ).not.toMatch(/^\s*branches:/m);
+  const dispatch = stanza(on, "workflow_dispatch");
+  expect(
+    dispatch,
+    "the workflow_dispatch trigger must stay unrestricted — no branches filter on it",
   ).not.toMatch(/^\s*branches:/m);
 });
 
