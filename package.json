@@ -154,7 +154,8 @@
     "lint:comments": "bun scripts/comment-lint.ts",
     "test:pi": "bun x tsc --noEmit -p integration/pi/tsconfig.json && bun test ./integration/pi/ --timeout=240000",
     "test:dsh": "cd integration/dsh && node scripts/check-node.mjs && tsc -p tsconfig.json && node --import tsx --test test/*.test.ts",
-    "test:dsh:profile": "cd integration/dsh && node scripts/check-node.mjs && node scripts/test-profile.mjs"
+    "test:dsh:profile": "cd integration/dsh && node scripts/check-node.mjs && node scripts/test-profile.mjs",
+    "test:store-lock": "bun test ./integration/pi/store-lock-cross-runtime.test.ts --timeout=120000"
   },
   "dependencies": {
     "@babel/parser": "7.29.9",

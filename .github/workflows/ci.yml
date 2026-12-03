@@ -258,6 +258,7 @@ jobs:
         run: bun run test:pi
 
   dsh:
+    if: github.event_name == 'pull_request'
     strategy:
       fail-fast: false
       matrix:
