@@ -31,6 +31,32 @@ function onBlock(text: string): string {
   return m[1];
 }
 
+/**
+ * The stanza of one event inside the `on:` block: its `name:` line through to
+ * the next event-level key. Asserting against a stanza — not the whole `on:`
+ * block — scopes the assertion to the event it was written for, so a
+ * `branches:` filter on a neighbouring event cannot satisfy it.
+ */
+function stanza(on: string, name: string): string {
+  const lines = on.split("\n");
+  const start = lines.findIndex((l) =>
+    new RegExp(`^\\s*${name}:\\s*$`).test(l),
+  );
+  if (start === -1) throw new Error(`no ${name}: trigger in the on: block`);
+  const indent = lines[start].length - lines[start].trimStart().length;
+  const out: string[] = [];
+  for (const line of lines.slice(start + 1)) {
+    if (line.trim() === "") {
+      out.push(line);
+      continue;
+    }
+    const cur = line.length - line.trimStart().length;
+    if (cur <= indent) break;
+    out.push(line);
+  }
+  return out.join("\n");
+}
+
 type Job = { name: string; lines: string[] };
 
 function jobs(text: string): Job[] {
@@ -71,14 +97,19 @@ const PR_ONLY = "github.event_name == 'pull_request'";
 
 test("push trigger is present and scoped to main", () => {
   const on = onBlock(readWorkflow());
-  expect(on).toMatch(/^\s*push:\s*$/m);
-  expect(on).toMatch(/branches:\s*\[\s*main\s*\]/);
+  const push = stanza(on, "push");
+  expect(push).toMatch(/branches:\s*\[\s*main\s*\]/);
 });
 
-test("pull_request and workflow_dispatch triggers are present", () => {
+test("pull_request and workflow_dispatch triggers are present; the pull_request trigger is unrestricted", () => {
   const on = onBlock(readWorkflow());
   expect(on).toMatch(/^\s*pull_request:\s*$/m);
   expect(on).toMatch(/^\s*workflow_dispatch:\s*$/m);
+  const pr = stanza(on, "pull_request");
+  expect(
+    pr,
+    "the pull_request trigger must stay unrestricted — no branches filter on it",
+  ).not.toMatch(/^\s*branches:/m);
 });
 
 test("the job list is the one a pull request has today", () => {
