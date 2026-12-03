@@ -128,9 +128,7 @@ test("windows-latest legs are pull-request-only", () => {
 });
 
 test("the comment policy step runs only on pull requests", () => {
-  const lint = jobs(readWorkflow()).find(
-    (j) => j.name === "lint",
-  );
+  const lint = jobs(readWorkflow()).find((j) => j.name === "lint");
   if (!lint) throw new Error("lint job is missing from ci.yml");
   const text = lint.lines.join("\n");
   const m =
@@ -145,9 +143,7 @@ test("the comment policy step runs only on pull requests", () => {
 });
 
 test("the lint job keeps the explicit pull base for the comment policy", () => {
-  const lint = jobs(readWorkflow()).find(
-    (j) => j.name === "lint",
-  );
+  const lint = jobs(readWorkflow()).find((j) => j.name === "lint");
   if (!lint) throw new Error("lint job is missing from ci.yml");
   const text = lint.lines.join("\n");
   // biome-ignore lint/suspicious/noTemplateCurlyInString: literal workflow expression, not a JS placeholder
