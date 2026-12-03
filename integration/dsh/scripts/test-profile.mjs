@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, readdirSync, watch, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { homedir, tmpdir } from 'node:os';
 import { resolve, join, delimiter, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { fact } from '../test/fixtures/profile-provider.mjs';
@@ -16,7 +16,8 @@ const npm = (args, cwd) => execFileSync(process.execPath, [npmCli, ...args], {
 });
 // Cache only the host installation. Every test gets a new profile and store.
 // Keep the launcher outside the checkout so bundle lookup cannot find source.
-const runtime = join(tmpdir(), 'osi-dsh-runtime-0.2.2-rc.5');
+// Linux's workspace-write sandbox masks /tmp, including a runtime placed there.
+const runtime = join(homedir(), '.cache', 'osi-dsh-runtime-0.2.2-rc.5');
 console.log('Installing pinned dsh test runtime (cached on subsequent runs)');
 mkdirSync(runtime, { recursive: true });
 writeFileSync(join(runtime, 'package.json'), JSON.stringify({ private: true, type: 'module', dependencies: {
@@ -94,6 +95,11 @@ try {
         const result = await session.run(`For the azurite workspace, explain the durable pnpm convention and use the appropriate read or recall tool. Evaluation: ${scenario}.`
           + (scenario.includes('compaction') ? ' Investigated src/pre-compaction-only.ts.'
             + ' Temporary investigation detail about README.md.'.repeat(250) : ''));
+        if (result.finishReason !== 'completed') {
+          console.error(JSON.stringify({ mode, scenario, response: result.finalResponse,
+            events: result.events.filter(e => e.type === 'tool/result' || e.type === 'turn/end'),
+          }, null, 2));
+        }
         assert.equal(result.finishReason, 'completed', `${mode}/${scenario} must complete`);
         const seen = () => readFileSync(records, 'utf8');
         if (scenario === 'capture') {
