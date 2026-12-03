@@ -59,11 +59,38 @@ Once a release includes this adapter, the same plugin command can take that exac
 separate adapter package or second engine installation is needed. Remove it with
 `dsh plugin --profile osi-eval remove opencode-self-improvement`.
 
+### Runtime and dependency choices
+
 The host SDK dependencies are optional peers: the pinned dsh profile provides
-them, while OpenCode/Pi installations need not install them. `tsx` loads the
-package's TypeScript from the JavaScript dsh entry point without a global loader.
-The dsh projection uses its SDK's Zod 4.6.6 via `dsh-zod`; the engine retains its
-own Zod version. A new host pin requires re-auditing the shutdown artifacts.
+them, while OpenCode/Pi installations need not install them. In contrast, `tsx`
+and `dsh-zod` are mandatory runtime dependencies of the main package. Every
+installer receives them and their transitive dependencies, including esbuild,
+even when dsh is never used. Subpath exports do not scope dependency installation;
+experimental status does not remove this cost. Bundling them makes the documented
+single-package profile installation self-contained. They are loaded through the
+dsh entry point, rather than added to the other adapters' execution paths.
+
+Dsh loads JavaScript plugins, while the engine ships TypeScript. The `.mjs` entry
+uses `tsx`'s scoped `tsImport` for the adapter and public engine entry, without
+requiring a global loader or changing the existing adapters' entry points.
+
+The projection uses Zod 4.6.6 via `dsh-zod`, matching the pinned SDK. Substituting
+the engine's Zod 4.6.7 fails the native typecheck at the projection schema:
+`ZodType.toJSONSchema` parameter types are incompatible. The alias preserves that
+SDK boundary without downgrading the engine or casting away the mismatch; this
+is a verified type constraint, not proof of a runtime failure with 4.6.7.
+
+The adapter owns the launcher audit because shutdown behavior belongs to the
+host. It verifies the release, entry path and four artifact hashes before enabling
+capture. The five-second grant describes the host's whole-application ceiling;
+the adapter adds no teardown timer. A new host pin requires re-auditing those
+artifacts and rerunning the lifecycle/profile checks. An unknown release or
+modified launcher that reaches adapter setup disables automatic capture with
+status and evidence reporting; manual tools and recall remain available if the
+host API is otherwise compatible. Dsh also consumes `engines.dsh` in its own
+plugin compatibility preflight and can reject an incompatible release before
+adapter setup. The field is host-enforced compatibility metadata, not just an
+informal version note.
 
 ## Contributor checks
 

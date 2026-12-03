@@ -88,7 +88,7 @@ The engine supports Node.js 22.19+ and Bun 1.4.0+, with local filesystem access
 and git. Public-entry consumers can typecheck with Node-only declarations;
 they do not need Bun typings or a Bun process bridge. The package exports
 TypeScript source, so Node consumers need a TypeScript loader. The package test
-uses `tsx`'s scoped `tsImport`, as the external dsh adapter does; this is a runtime
+uses `tsx`'s scoped `tsImport`, as the bundled dsh adapter does; this is a runtime
 dependency for that loading path, not a compiled-JavaScript export. Development
 and the package-boundary test runner use Bun; the host supplies its own SDK and
 model access. See the [runtime decision](../adr/0010-node-store-lock-node-and-bun-runtimes.md)
