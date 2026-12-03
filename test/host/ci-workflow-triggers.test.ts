@@ -50,6 +50,10 @@ function stanza(on: string, name: string): string {
       out.push(line);
       continue;
     }
+    // A comment at any indent sits inside the stanza, not at the next key —
+    // skip it instead of ending the stanza, so a filter below the comment
+    // still cannot slip past the unrestricted assertion.
+    if (line.trim().startsWith("#")) continue;
     const cur = line.length - line.trimStart().length;
     if (cur <= indent) break;
     out.push(line);
@@ -113,8 +117,8 @@ test("pull_request and workflow_dispatch triggers are present; the pull_request 
   const dispatch = stanza(on, "workflow_dispatch");
   expect(
     dispatch,
-    "the workflow_dispatch trigger must stay unrestricted — no branches filter on it",
-  ).not.toMatch(/^\s*branches:/m);
+    "the workflow_dispatch trigger must stay unrestricted — no branches or paths filter on it",
+  ).not.toMatch(/^\s*(branches|branches-ignore|paths|paths-ignore)\s*:/m);
 });
 
 test("the job list is the one a pull request has today", () => {
