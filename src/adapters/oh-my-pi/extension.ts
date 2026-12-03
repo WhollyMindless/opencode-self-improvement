@@ -267,6 +267,22 @@ export function createOhMyPiMemory<C extends OmpContext = OmpContext>(
                   event.details && typeof event.details === "object"
                     ? (event.details as Record<string, unknown>)
                     : {};
+                const asyncJob = metadata.async;
+                // Background starts/cancellation are not successful shell exits.
+                if (
+                  (event.toolName === "bash" || event.toolName === "shell") &&
+                  asyncJob &&
+                  typeof asyncJob === "object" &&
+                  "state" in asyncJob &&
+                  (asyncJob.state === "running" ||
+                    (asyncJob.state !== "completed" &&
+                      !(
+                        typeof metadata.exitCode === "number" &&
+                        Number.isFinite(metadata.exitCode) &&
+                        metadata.exitCode !== 0
+                      )))
+                )
+                  return;
                 // A reported nonzero shell exit is real gate evidence. Other
                 // errors may mean the tool never ran and cannot ground a write.
                 const failedCommand =

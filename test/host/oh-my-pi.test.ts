@@ -76,6 +76,42 @@ async function driver(cwd: string) {
 }
 
 describe("oh-my-pi adapter", () => {
+  test("background shell notices cannot turn a failure into a recovery", async () => {
+    const d = await driver(store.root);
+    const emit = (details: unknown, isError = false) =>
+      d.emit("tool_result", {
+        toolName: "bash",
+        toolCallId: "background-gate",
+        input: { command: "bun test" },
+        content: [{ type: "text", text: "job notice" }],
+        details,
+        isError,
+      });
+    try {
+      await emit({ exitCode: 1 }, true);
+      for (const state of ["running", "cancelled", "failed"]) {
+        await emit({ async: { state, jobId: "job-1", type: "bash" } });
+      }
+      expect(
+        readEvidenceLog()
+          .filter((e) => e.ev === "gate_check")
+          .map((e) => e.status),
+      ).toEqual(["FAIL"]);
+      expect(readEvidenceLog().filter((e) => e.ev === "t4_learning")).toEqual(
+        [],
+      );
+      await emit({ async: { state: "failed" }, exitCode: 1 }, true);
+      // Native successful completions may omit exitCode entirely.
+      await emit({ async: { state: "completed" } });
+      expect(
+        readEvidenceLog()
+          .filter((e) => e.ev === "gate_check")
+          .map((e) => e.status),
+      ).toEqual(["FAIL", "FAIL", "PASS"]);
+    } finally {
+      await d.close();
+    }
+  });
   test("failed shell exits retain gate failure and recovery evidence", async () => {
     const d = await driver(store.root);
     try {
