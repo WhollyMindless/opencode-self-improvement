@@ -129,47 +129,58 @@ export async function apply(ctx: Context, config: Config = {}): Promise<void> {
         unregister.push(
           ctx.on("tools/execute", async (exec, next) => {
             if (closing || !exec.agent) return next();
-            return track(
-              (async () => {
-                identity(exec.agent!);
-                const event = {
-                  sessionID: exec.agent!.id,
-                  callID: exec.callId,
-                  tool: exec.name,
-                };
-                await value.beforeTool(event);
-                const result = await next();
-                const output = result.value;
-                const exitCode =
-                  exec.name === "bash" &&
-                  output &&
-                  typeof output === "object" &&
-                  "exitCode" in output &&
-                  typeof output.exitCode === "number"
-                    ? output.exitCode
-                    : undefined;
-                // A failed read must not establish grounding. Failed shell results
-                // still supply failure evidence to the engine's write gates.
-                if (
-                  result.isError &&
-                  !(exitCode !== undefined && exitCode !== 0)
-                )
-                  return result;
-                // This slice observes evidence only; it does not mutate native results.
-                const text = result.content
-                  .filter((part) => part.type === "text")
-                  .map((part) => part.text)
-                  .join("\n");
-                await value.afterTool({
-                  ...event,
-                  args: exec.arguments,
-                  text,
-                  metadata: exitCode === undefined ? {} : { exitCode },
-                  appendResult: () => false,
-                });
-                return result;
-              })(),
+            identity(exec.agent);
+            const event = {
+              sessionID: exec.agent.id,
+              callID: exec.callId,
+              tool: exec.name === "pwsh" ? "shell" : exec.name,
+            };
+            await track(value.beforeTool(event));
+            const result = await next();
+            // Host tools can outlive an unload. Only join our own hook work.
+            if (closing) return result;
+            const output = result.value;
+            const shell = exec.name === "bash" || exec.name === "pwsh";
+            const exitCode =
+              shell &&
+              output &&
+              typeof output === "object" &&
+              "exitCode" in output &&
+              typeof output.exitCode === "number" &&
+              Number.isFinite(output.exitCode)
+                ? output.exitCode
+                : undefined;
+            // Background/promotion/signal results do not attest completion.
+            // Omitting the hook prevents the core's text fallback inventing PASS.
+            if (shell && exitCode === undefined) return result;
+            // A failed read must not establish grounding. Failed shell results
+            // still supply failure evidence to the engine's write gates.
+            if (result.isError && !(exitCode !== undefined && exitCode !== 0))
+              return result;
+            // This slice observes evidence only; it does not mutate native results.
+            const text = result.content
+              .filter((part) => part.type === "text")
+              .map((part) => part.text)
+              .join("\n");
+            const args = exec.arguments;
+            const fileArgs =
+              ["read", "edit", "write"].includes(exec.name) &&
+              args &&
+              typeof args === "object" &&
+              "file_path" in args &&
+              typeof args.file_path === "string"
+                ? { ...args, filePath: args.file_path }
+                : args;
+            await track(
+              value.afterTool({
+                ...event,
+                args: fileArgs,
+                text,
+                metadata: exitCode === undefined ? {} : { exitCode },
+                appendResult: () => false,
+              }),
             );
+            return result;
           }),
         );
         // dsh assembles the system prompt BEFORE agent/pre-step. Inbox claims
@@ -177,7 +188,12 @@ export async function apply(ctx: Context, config: Config = {}): Promise<void> {
         // observation here and join it at the actual context-delivery boundary.
         unregister.push(
           ctx.on("agent/inbox/claimed", ({ agent, message }) => {
-            if (closing || message.source.kind !== "user") return;
+            if (
+              closing ||
+              message.source.kind !== "user" ||
+              agent.session.header.origin === "subagent"
+            )
+              return;
             identity(agent);
             const text = message.content
               .filter((part) => part.type === "text")
@@ -233,7 +249,12 @@ export async function apply(ctx: Context, config: Config = {}): Promise<void> {
         };
       },
     },
-    capture: capture?.host ?? { subscribedEvents: [] },
+    capture: capture?.host ?? {
+      subscribedEvents: [],
+      ...(unverified
+        ? { captureDisabledReason: "unverified_host_lifetime" as const }
+        : {}),
+    },
   };
   const runtime = await engine
     .setupMemory(host, {
@@ -247,5 +268,11 @@ export async function apply(ctx: Context, config: Config = {}): Promise<void> {
       capture?.stop();
       throw error;
     });
-  ctx.effect(() => () => runtime.dispose());
+  try {
+    ctx.effect(() => () => runtime.dispose());
+  } catch (error) {
+    // Setup can finish after the owning fiber has already been disposed.
+    await runtime.dispose();
+    throw error;
+  }
 }

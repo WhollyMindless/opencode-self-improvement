@@ -118,7 +118,9 @@ class Provider extends LlmAdapter {
                 scope: "build",
                 content: fact,
                 status: "settled",
-                kw: ["pnpm"],
+                kw: ["README"],
+                guided: true,
+                original: fact,
               },
             ])
           : "[]",
@@ -131,7 +133,7 @@ class Provider extends LlmAdapter {
         type: "tool-call" as const,
         id: ToolCallId("grounding-read"),
         name: "read",
-        arguments: JSON.stringify({ filePath: join(project, "README.md") }),
+        arguments: JSON.stringify({ file_path: join(project, "README.md") }),
       };
       yield { type: "block-start", index: 0, blockType: "tool-call" };
       yield {
@@ -188,7 +190,47 @@ try {
   const plugin = await import(
     process.env.DSH_ADAPTER_MODULE ?? "opencode-self-improvement/dsh"
   );
-  if (process.env.DSH_CAPTURE_SETUP_FAILURE_TEST) {
+  if (process.env.DSH_CAPTURE_STARTUP_DISPOSAL_TEST) {
+    // Hold the startup heartbeat's asynchronous package read after capture has
+    // subscribed. Dispose the real fiber while setupMemory is still pending.
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    let armed = false;
+    const unsubscribe = ctx.on("internal/listener", function (event) {
+      if (event === "session/event") armed = true;
+    });
+    const originalRead = fs.readFile;
+    fs.readFile = (async (...args: Parameters<typeof fs.readFile>) => {
+      if (
+        armed &&
+        String(args[0]).replaceAll("\\", "/").endsWith("/package.json")
+      ) {
+        armed = false;
+        entered.resolve();
+        await release.promise;
+      }
+      return originalRead(...args);
+    }) as typeof fs.readFile;
+    syncBuiltinESMExports();
+    try {
+      const fiber = ctx.plugin(plugin, { options: { autoCapture: true } });
+      await entered.promise;
+      const disposal = fiber.dispose();
+      release.resolve();
+      await disposal;
+      await receipt((lines) => /ev=auto_capture_dispose\b/.test(lines));
+      assert.equal(
+        ctx.tools.schemas().filter((tool) => tool.name.startsWith("memory_"))
+          .length,
+        0,
+      );
+    } finally {
+      release.resolve();
+      fs.readFile = originalRead;
+      syncBuiltinESMExports();
+      unsubscribe();
+    }
+  } else if (process.env.DSH_CAPTURE_SETUP_FAILURE_TEST) {
     const register = ctx.tools.register.bind(ctx.tools);
     ctx.tools.register = (tool) => {
       if (tool.name.startsWith("memory_"))
@@ -213,10 +255,15 @@ try {
       14,
     );
     const handles: Awaited<ReturnType<typeof ctx.agents.create>>[] = [];
-    const send = async (id: string, message = fact, directory = project) => {
+    const send = async (
+      id: string,
+      message = fact,
+      directory = project,
+      origin?: "subagent",
+    ) => {
       const handle = await ctx.agents.create({
         sessionId: SessionId(id),
-        meta: { cwd: directory },
+        meta: { cwd: directory, ...(origin ? { origin } : {}) },
         agentOptions: { provider: "scripted", model: "conversation-model" },
       });
       handles.push(handle);
@@ -295,6 +342,7 @@ try {
         JSON.stringify(status),
         /dsh automatic capture: DISABLED — unverified host lifetime/,
       );
+      assert.ok(!JSON.stringify(status).includes("autoCapture: false"));
     } else if (process.env.DSH_CAPTURE_TIMEOUT_TEST) {
       const count = finishes();
       const done = receipt(
@@ -318,8 +366,22 @@ try {
           );
         }
       });
+      await send(
+        "delegated-task",
+        "MODEL_AUTHORED_TASK: " + fact,
+        project,
+        "subagent",
+      );
       const writer = await send("writer");
       const request = await held.get("writer")!.entered.promise;
+      assert.equal(
+        provider.requests.filter(
+          (r) =>
+            r.sessionId === "delegated-task" &&
+            r.purpose === "osi-memory-capture",
+        ).length,
+        0,
+      );
       assert.equal(stops, 2);
       assert.match(JSON.stringify(request.messages), /FINAL_STEERED_DETAIL/);
       assert.equal(request.model, "conversation-model");
@@ -357,6 +419,9 @@ try {
         allowWrite.resolve();
         await disposal;
         await done;
+        // README is present only in the real read's file_path, not its output.
+        // The file target must reach the ledger to attest this guided candidate.
+        assert.match(evidence(), /ev=auto_capture_promoted[^\n]*guided=true/);
       } finally {
         allowWrite.resolve();
         fs.writeFile = originalWrite;

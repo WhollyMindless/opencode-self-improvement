@@ -83,7 +83,7 @@ The profile suite installs the full CLI and packed main package through dsh's
 pnpm-backed plugin manager into a fresh SDK profile. It checks native and PTC
 capture, restart/recall, project isolation, shutdown cancellation and compaction
 with scripted providers, no credentials or inference service. Only the CLI
-installation is cached in the operating system temporary directory.
+installation is cached under the user's home directory.
 
 These checks do not certify interactive profiles, arbitrary plugin combinations,
 forced-exit persistence or upgrades from a separately installed adapter. Remove
@@ -96,7 +96,7 @@ The adapter row accepts the engine's options under `config.options`. For example
 
 ```yaml
 - id: osi-memory
-  name: '@whollymindless/dsh-self-improvement'
+  name: 'opencode-self-improvement/dsh'
   config:
     options:
       autoCapture: true
@@ -110,6 +110,20 @@ Omit `captureModel` to use the model recorded for the captured turn. Set
 Each admitted extraction adds a separate, tool-free inference request. The engine
 owns cooldowns, request deadlines and capture-cost evidence; the adapter does not
 add a retry policy or switch models on its own.
+
+Delegated subagent sessions do not trigger automatic capture or contribute their
+model-authored task prompts as user guidance. Manual memory tools remain available.
+
+### Project ownership
+
+Memory belongs to the session's **original project directory**, recorded in dsh's
+session header. The `working_directory` tool changes where host tools execute; it
+does not move that session's memory ownership. Recall, writes, reference validation,
+capture and compaction anchors remain scoped to the original project. Start a new
+session in the other repository before using project memory there. A session with
+no original directory cannot write project memory.
+
+### Capture status
 
 Call the native **`memory_status`** tool to check this running adapter's capture
 availability. Its first line distinguishes enabled eligibility, explicitly disabled

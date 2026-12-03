@@ -109,6 +109,8 @@ export async function createCapture(
     ctx.on("session/event", (session, event) => {
       if (
         stopped ||
+        // The parent model authors a subagent's "user" prompt, not the user.
+        session.header.origin === "subagent" ||
         event.type !== "turn/end" ||
         event.data.reason.kind !== "completed"
       )

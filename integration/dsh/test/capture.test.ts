@@ -52,6 +52,7 @@ test("native capture: settled turn, model route, persistence, isolation, failure
       );
     };
     run("normal");
+    run("startup-disposal", { DSH_CAPTURE_STARTUP_DISPOSAL_TEST: "1" });
     run("timeout", { DSH_CAPTURE_TIMEOUT_TEST: "1" });
     const controller = join(dirname(cli), "profile-boot-QhDEDXsF.js");
     writeFileSync(

@@ -45,6 +45,13 @@ test("native log projection preserves cursors across compaction and freezes admi
       Symbol.asyncIterator
     ]();
     const firstEvent = events.next();
+    const child = ctx.sessions.create(SessionId("delegated-session"), {
+      meta: { cwd: process.cwd(), origin: "subagent" },
+    });
+    child.append("user/message", message("MODEL_AUTHORED_TASK"), {
+      surfaceOp: "append",
+    });
+    child.append("turn/end", { turn: 1, reason: { kind: "completed" } });
     session.append("turn/end", { turn: 1, reason: { kind: "completed" } });
     assert.equal((await firstEvent).value?.sessionID, session.id);
     const first = await capture.host.readTranscript!(session.id);
