@@ -102,7 +102,7 @@ const PR_ONLY = "github.event_name == 'pull_request'";
 test("push trigger is present and scoped to main", () => {
   const on = onBlock(readWorkflow());
   const push = stanza(on, "push");
-  expect(push).toMatch(/^\s*branches:\s*\[\s*main\s*\]/m);
+  expect(push).toMatch(/^\s*["']?branches["']?\s*:\s*\[\s*main\s*\]/m);
 });
 
 test("pull_request and workflow_dispatch triggers are present; the pull_request trigger is unrestricted", () => {
@@ -112,13 +112,17 @@ test("pull_request and workflow_dispatch triggers are present; the pull_request 
   const pr = stanza(on, "pull_request");
   expect(
     pr,
-    "the pull_request trigger must stay unrestricted — no branches or paths filter on it",
-  ).not.toMatch(/^\s*(branches|branches-ignore|paths|paths-ignore)\s*:/m);
+    "the pull_request trigger must stay unrestricted — no branches, branches-ignore, paths, paths-ignore or types filter on it",
+  ).not.toMatch(
+    /^\s*["']?(branches|branches-ignore|paths|paths-ignore|types)["']?\s*:/m,
+  );
   const dispatch = stanza(on, "workflow_dispatch");
   expect(
     dispatch,
-    "the workflow_dispatch trigger must stay unrestricted — no branches or paths filter on it",
-  ).not.toMatch(/^\s*(branches|branches-ignore|paths|paths-ignore)\s*:/m);
+    "the workflow_dispatch trigger must stay unrestricted — no branches, branches-ignore, paths, paths-ignore or types filter on it",
+  ).not.toMatch(
+    /^\s*["']?(branches|branches-ignore|paths|paths-ignore|types)["']?\s*:/m,
+  );
 });
 
 test("the job list is the one a pull request has today", () => {
