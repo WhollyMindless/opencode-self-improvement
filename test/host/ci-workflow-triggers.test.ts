@@ -18,6 +18,12 @@ const WORKFLOW = join(
   "ci.yml",
 );
 
+function readWorkflow(): string {
+  // Normalize line endings once, at read time, so a checkout that serializes
+  // the workflow with CRLF (a Windows clone) reads exactly like an LF one.
+  return readFileSync(WORKFLOW, "utf8").replace(/\r\n?/g, "\n");
+}
+
 function onBlock(text: string): string {
   const m = /^on:[ \t]*\r?\n([\s\S]*?)\r?\npermissions:/m.exec(text);
   if (!m)
@@ -64,19 +70,19 @@ function jobIf(job: Job): string | null {
 const PR_ONLY = "github.event_name == 'pull_request'";
 
 test("push trigger is present and scoped to main", () => {
-  const on = onBlock(readFileSync(WORKFLOW, "utf8"));
+  const on = onBlock(readWorkflow());
   expect(on).toMatch(/^\s*push:\s*$/m);
   expect(on).toMatch(/branches:\s*\[\s*main\s*\]/);
 });
 
 test("pull_request and workflow_dispatch triggers are present", () => {
-  const on = onBlock(readFileSync(WORKFLOW, "utf8"));
+  const on = onBlock(readWorkflow());
   expect(on).toMatch(/^\s*pull_request:\s*$/m);
   expect(on).toMatch(/^\s*workflow_dispatch:\s*$/m);
 });
 
 test("the job list is the one a pull request has today", () => {
-  const names = jobs(readFileSync(WORKFLOW, "utf8"))
+  const names = jobs(readWorkflow())
     .map((j) => j.name)
     .sort();
   expect(names).toEqual([
@@ -92,7 +98,7 @@ test("the job list is the one a pull request has today", () => {
 });
 
 test("the only jobs that run on push are lint, test and coverage", () => {
-  const pushScope = jobs(readFileSync(WORKFLOW, "utf8"))
+  const pushScope = jobs(readWorkflow())
     .filter((j) => jobIf(j) === null)
     .map((j) => j.name)
     .sort();
@@ -100,7 +106,7 @@ test("the only jobs that run on push are lint, test and coverage", () => {
 });
 
 test("every other job carries the pull_request condition", () => {
-  for (const job of jobs(readFileSync(WORKFLOW, "utf8"))) {
+  for (const job of jobs(readWorkflow())) {
     const ifLine = jobIf(job);
     if (ifLine === null) continue;
     expect(ifLine, `job ${job.name}`).toBe(PR_ONLY);
@@ -108,7 +114,7 @@ test("every other job carries the pull_request condition", () => {
 });
 
 test("windows-latest legs are pull-request-only", () => {
-  const windows = jobs(readFileSync(WORKFLOW, "utf8")).filter((j) =>
+  const windows = jobs(readWorkflow()).filter((j) =>
     /windows-latest/.test(j.lines.join("\n")),
   );
   expect(windows.map((j) => j.name).sort()).toEqual([
@@ -122,7 +128,7 @@ test("windows-latest legs are pull-request-only", () => {
 });
 
 test("the comment policy step runs only on pull requests", () => {
-  const lint = jobs(readFileSync(WORKFLOW, "utf8")).find(
+  const lint = jobs(readWorkflow()).find(
     (j) => j.name === "lint",
   );
   if (!lint) throw new Error("lint job is missing from ci.yml");
@@ -139,7 +145,7 @@ test("the comment policy step runs only on pull requests", () => {
 });
 
 test("the lint job keeps the explicit pull base for the comment policy", () => {
-  const lint = jobs(readFileSync(WORKFLOW, "utf8")).find(
+  const lint = jobs(readWorkflow()).find(
     (j) => j.name === "lint",
   );
   if (!lint) throw new Error("lint job is missing from ci.yml");
