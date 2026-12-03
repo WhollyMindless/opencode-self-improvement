@@ -74,12 +74,14 @@ function isShipped(path: string): boolean {
 }
 const GUIDE_PAGES = ["docs/README.md", "docs/internals/secret-redaction.md"];
 
-// Inline-code spans that name a repo-relative path: a `/` separates the first
-// segment from the rest, and that first segment is a top-level entry of the
-// repository root. Everything else in the guide pages is not a repo-relative
-// path — identifiers, record IDs, token shapes, store-relative files such as
-// `evidence/`, and directories relative to the doc's own directory — and is
-// not checked here.
+// A span is matched when it contains a `/` and its first segment — the part
+// before the first slash — is an existing top-level entry at the repository
+// root. Everything else in the guide pages is not matched here: identifiers,
+// record IDs, token shapes, store-relative files such as `evidence/`, and
+// directories relative to the doc's own directory. A dead path whose first
+// segment is misspelled (for example `src-/store/secrets.ts`) is path-shaped
+// but skipped — its first segment is not an existing top-level entry — so it
+// is not caught by this gate.
 function guidePagePaths(file: string): { raw: string; line: number }[] {
   const lines = readFileSync(join(ROOT, file), "utf8").split("\n");
   const out: { raw: string; line: number }[] = [];
@@ -166,11 +168,14 @@ describe("documentation links", () => {
     }
   });
   test("inline-code repo-relative paths in the guide pages resolve", () => {
-    // Scoped to the two guide pages and to spans that name a repo-relative
-    // path. What this cannot catch: a path that exists but is not the one
-    // meant (a citation could name a different real file), a claim written
-    // with no path identifier in it at all, historical references named in
-    // prose, and non-path citations such as identifiers and record IDs.
+    // Scoped to the two guide pages and to spans that match the predicate
+    // (a `/` with a first segment that is an existing top-level entry at the
+    // repository root). What this cannot catch: a path that exists but is not
+    // the one meant (a citation could name a different real file), a claim
+    // written with no path identifier in it at all, historical references
+    // named in prose, non-path citations such as identifiers and record IDs,
+    // and a dead path whose first segment is misspelled (for example
+    // `src-/store/secrets.ts`) — such spans are skipped by the predicate.
     const found: { file: string; line: number; raw: string }[] = [];
     for (const file of GUIDE_PAGES) {
       found.push(
