@@ -11,8 +11,8 @@ const repo = resolve('../..');
 const suite = resolve('.');
 const npmCli = process.env.npm_execpath;
 assert.ok(npmCli, 'Run through npm run test:dsh:profile');
-const npm = (args, cwd) => execFileSync(process.execPath, [npmCli, ...args], {
-  cwd, encoding: 'utf8', timeout: 300_000, stdio: 'pipe',
+const npm = (args, cwd, options = {}) => execFileSync(process.execPath, [npmCli, ...args], {
+  cwd, encoding: 'utf8', timeout: 300_000, stdio: 'pipe', ...options,
 });
 // Cache only the host installation. Every test gets a new profile and store.
 // Keep the launcher outside the checkout so bundle lookup cannot find source.
@@ -23,7 +23,10 @@ mkdirSync(runtime, { recursive: true });
 writeFileSync(join(runtime, 'package.json'), JSON.stringify({ private: true, type: 'module', dependencies: {
   '@deepseek-ai/dsh': '0.2.2-rc.5', '@deepseek-ai/dsh-sdk-client': '0.2.2-rc.5', pnpm: '11.28.5',
 } }));
-npm(['install', '--ignore-scripts', '--no-audit', '--no-fund'], runtime);
+// A cold Windows install can exceed five minutes before any profile test starts.
+npm(['install', '--ignore-scripts', '--no-audit', '--no-fund'], runtime, {
+  timeout: 900_000, stdio: 'inherit',
+});
 const cli = join(runtime, 'node_modules/@deepseek-ai/dsh/lib/bin.js');
 const { DeepSeekHarness } = await import(pathToFileURL(join(runtime, 'node_modules/@deepseek-ai/dsh-sdk-client/lib/index.js')).href);
 const root = mkdtempSync(join(tmpdir(), 'dsh-profile-'));
