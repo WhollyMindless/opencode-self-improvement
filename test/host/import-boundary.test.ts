@@ -20,6 +20,16 @@ const publicEngine = new Set([
 // in README.pi.md. Matching is by package root: a member or one of its
 // subpaths is that SDK; a package that merely contains a host name is not.
 const hostSdks = new Set([
+  "@deepseek-ai/cordis",
+  "@deepseek-ai/dsh-agent",
+  "@deepseek-ai/dsh-agent-loop",
+  "@deepseek-ai/dsh-compaction",
+  "@deepseek-ai/dsh-llm",
+  "@deepseek-ai/dsh-session",
+  "@deepseek-ai/dsh-session-projection",
+  "@deepseek-ai/dsh-system-prompt",
+  "@deepseek-ai/dsh-tool-executor-native",
+  "@deepseek-ai/dsh-tools",
   "@opencode/plugin",
   "@earendil-works/pi-coding-agent",
   "@earendil-works/pi-ai",

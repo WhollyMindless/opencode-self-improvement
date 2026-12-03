@@ -116,6 +116,8 @@ try {
       `A non-TUI consumer should not install ${peer}`,
     );
   for (const sdk of [
+    "@deepseek-ai/cordis",
+    "@deepseek-ai/dsh-agent",
     "@opencode/plugin",
     "@earendil-works/pi-coding-agent",
     "@oh-my-pi/pi-ai",

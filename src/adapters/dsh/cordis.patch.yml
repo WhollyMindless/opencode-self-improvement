@@ -1,0 +1,3 @@
+- insert:
+    - id: osi-memory
+      name: 'opencode-self-improvement/dsh'

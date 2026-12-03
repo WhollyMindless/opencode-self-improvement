@@ -8,6 +8,7 @@ const root = resolve(import.meta.dir, "../..");
 const adapters = join(root, "src/adapters");
 const entryPoints = new Map([
   ["opencode/memory-host.ts", true],
+  ["dsh/index.ts", true],
   ["pi/runtime.ts", true],
   ["oh-my-pi/extension.ts", true],
   ["opencode/tui/panel.tsx", false],
@@ -86,8 +87,10 @@ function inspect(source: string, version = ADAPTER_API_VERSION) {
       errors.push("adapter must not borrow ADAPTER_API_VERSION");
     if (
       node.type === "CallExpression" &&
-      node.callee.type === "Identifier" &&
-      checks.has(node.callee.name)
+      ((node.callee.type === "Identifier" && checks.has(node.callee.name)) ||
+        (node.callee.type === "MemberExpression" &&
+          !node.callee.computed &&
+          node.callee.property.name === "assertAdapterApiVersion"))
     ) {
       assertions++;
       if (node.arguments.length !== 1 || !literal(node.arguments[0]))
@@ -143,7 +146,10 @@ for (const [file, hasHost] of entryPoints) {
         replacement,
       ).toBeGreaterThan(0);
     }
-    const noCheck = source.replace(/assertAdapterApiVersion\([^;]+\);/, "");
+    const noCheck = source.replace(
+      /(?:engine\.)?assertAdapterApiVersion\([^;]+\);/,
+      "",
+    );
     expect(inspect(noCheck).assertions).toBe(0);
     if (hasHost) {
       expect(

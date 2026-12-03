@@ -9,7 +9,11 @@
     "./status": "./src/status/index.ts",
     "./tui": "./src/adapters/opencode/tui/panel.tsx",
     "./oh-my-pi": "./src/adapters/oh-my-pi/extension.ts",
-    "./pi": "./src/adapters/pi/extension.ts"
+    "./pi": "./src/adapters/pi/extension.ts",
+    "./dsh": {
+      "types": "./src/adapters/dsh/index.ts",
+      "import": "./src/adapters/dsh/entry.mjs"
+    }
   },
   "omp": {
     "description": "Shared memory, context, native commands, and automatic turn-end and compaction capture.",
@@ -22,7 +26,8 @@
   "license": "MIT",
   "engines": {
     "bun": ">=1.4.0",
-    "node": ">=22.19.0"
+    "node": ">=22.19.0",
+    "dsh": "0.2.2-rc.5"
   },
   "author": "Alex Bogartz",
   "repository": {
@@ -51,7 +56,8 @@
     "README.md",
     "README.oh-my-pi.md",
     "LICENSE",
-    "README.pi.md"
+    "README.pi.md",
+    "README.dsh.md"
   ],
   "devDependencies": {
     "@biomejs/biome": "2.6.2",
@@ -66,19 +72,62 @@
     "solid-js": "1.9.17",
     "typescript": "7.0.2",
     "@earendil-works/pi-ai": "1.7.0",
-    "@earendil-works/pi-coding-agent": "1.7.0"
+    "@earendil-works/pi-coding-agent": "1.7.0",
+    "@deepseek-ai/cordis": "4.1.0",
+    "@deepseek-ai/dsh-agent": "0.2.2-rc.5",
+    "@deepseek-ai/dsh-agent-loop": "0.2.2-rc.5",
+    "@deepseek-ai/dsh-compaction": "0.2.2-rc.5",
+    "@deepseek-ai/dsh-llm": "0.2.2-rc.5",
+    "@deepseek-ai/dsh-session": "0.2.2-rc.5",
+    "@deepseek-ai/dsh-session-projection": "0.2.2-rc.5",
+    "@deepseek-ai/dsh-system-prompt": "0.2.2-rc.5",
+    "@deepseek-ai/dsh-tool-executor-native": "0.2.2-rc.5",
+    "@deepseek-ai/dsh-tools": "0.2.2-rc.5",
+    "esbuild": "0.27.0"
   },
   "peerDependencies": {
     "@opentui/core": ">=0.6.6",
     "@opentui/solid": ">=0.6.6",
     "solid-js": ">=1.9.0",
-    "typescript": "^7.0.2"
+    "typescript": "^7.0.2",
+    "@deepseek-ai/dsh-compaction": "0.2.2-rc.5",
+    "@deepseek-ai/cordis": "4.1.0",
+    "@deepseek-ai/dsh-agent": "0.2.2-rc.5",
+    "@deepseek-ai/dsh-llm": "0.2.2-rc.5",
+    "@deepseek-ai/dsh-session": "0.2.2-rc.5",
+    "@deepseek-ai/dsh-session-projection": "0.2.2-rc.5",
+    "@deepseek-ai/dsh-system-prompt": "0.2.2-rc.5",
+    "@deepseek-ai/dsh-tools": "0.2.2-rc.5"
   },
   "peerDependenciesMeta": {
     "@opentui/core": {
       "optional": true
     },
     "@opentui/solid": {
+      "optional": true
+    },
+    "@deepseek-ai/dsh-compaction": {
+      "optional": true
+    },
+    "@deepseek-ai/cordis": {
+      "optional": true
+    },
+    "@deepseek-ai/dsh-agent": {
+      "optional": true
+    },
+    "@deepseek-ai/dsh-llm": {
+      "optional": true
+    },
+    "@deepseek-ai/dsh-session": {
+      "optional": true
+    },
+    "@deepseek-ai/dsh-session-projection": {
+      "optional": true
+    },
+    "@deepseek-ai/dsh-system-prompt": {
+      "optional": true
+    },
+    "@deepseek-ai/dsh-tools": {
       "optional": true
     }
   },
@@ -103,16 +152,25 @@
     "format:check": "biome format",
     "lint": "biome lint && bun run format:check",
     "lint:comments": "bun scripts/comment-lint.ts",
-    "test:pi": "bun x tsc --noEmit -p integration/pi/tsconfig.json && bun test ./integration/pi/ --timeout=240000"
+    "test:pi": "bun x tsc --noEmit -p integration/pi/tsconfig.json && bun test ./integration/pi/ --timeout=240000",
+    "test:dsh": "cd integration/dsh && node scripts/check-node.mjs && tsc -p tsconfig.json && node --import tsx --test test/*.test.ts",
+    "test:dsh:profile": "cd integration/dsh && node scripts/check-node.mjs && node scripts/test-profile.mjs"
   },
   "dependencies": {
     "@babel/parser": "7.29.9",
     "@lezer/markdown": "1.8.1",
-    "zod": "4.6.7"
+    "zod": "4.6.7",
+    "tsx": "4.21.0",
+    "dsh-zod": "npm:zod@4.6.6"
   },
   "pi": {
     "extensions": [
       "./src/adapters/pi/extension.ts"
     ]
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./src/adapters/dsh/cordis.patch.yml"
+    }
   }
 }
