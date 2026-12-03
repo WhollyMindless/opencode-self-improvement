@@ -108,8 +108,8 @@ test("pull_request and workflow_dispatch triggers are present; the pull_request 
   const pr = stanza(on, "pull_request");
   expect(
     pr,
-    "the pull_request trigger must stay unrestricted — no branches filter on it",
-  ).not.toMatch(/^\s*branches:/m);
+    "the pull_request trigger must stay unrestricted — no branches or paths filter on it",
+  ).not.toMatch(/^\s*(branches|branches-ignore|paths|paths-ignore)\s*:/m);
   const dispatch = stanza(on, "workflow_dispatch");
   expect(
     dispatch,
