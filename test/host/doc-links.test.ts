@@ -72,6 +72,28 @@ function isShipped(path: string): boolean {
     (entry) => p === entry || p.startsWith(entry.replace(/\/$/, "") + "/"),
   );
 }
+const GUIDE_PAGES = ["docs/README.md", "docs/internals/secret-redaction.md"];
+
+// Inline-code spans that name a repo-relative path: a `/` separates the first
+// segment from the rest, and that first segment is a top-level entry of the
+// repository root. Everything else in the guide pages is not a repo-relative
+// path — identifiers, record IDs, token shapes, store-relative files such as
+// `evidence/`, and directories relative to the doc's own directory — and is
+// not checked here.
+function guidePagePaths(file: string): { raw: string; line: number }[] {
+  const lines = readFileSync(join(ROOT, file), "utf8").split("\n");
+  const out: { raw: string; line: number }[] = [];
+  for (let i = 0; i < lines.length; i++) {
+    for (const m of lines[i].matchAll(/`([^`\n]+)`/g)) {
+      const raw = m[1];
+      const slash = raw.indexOf("/");
+      if (slash <= 0) continue;
+      if (!existsSync(join(ROOT, raw.slice(0, slash)))) continue;
+      out.push({ raw, line: i + 1 });
+    }
+  }
+  return out;
+}
 
 describe("documentation links", () => {
   test("the suite is looking at the README and the docs", () => {
@@ -142,5 +164,25 @@ describe("documentation links", () => {
     for (const index of INDEXES) {
       expect(fromReadme.has(index)).toBe(true);
     }
+  });
+  test("inline-code repo-relative paths in the guide pages resolve", () => {
+    // Scoped to the two guide pages and to spans that name a repo-relative
+    // path. What this cannot catch: a path that exists but is not the one
+    // meant (a citation could name a different real file), a claim written
+    // with no path identifier in it at all, historical references named in
+    // prose, and non-path citations such as identifiers and record IDs.
+    const found: { file: string; line: number; raw: string }[] = [];
+    for (const file of GUIDE_PAGES) {
+      found.push(
+        ...guidePagePaths(file).map(({ raw, line }) => ({ file, line, raw })),
+      );
+    }
+    // A scan that finds nothing would make the check below pass vacuously.
+    expect(found.length).toBeGreaterThan(0);
+    expect(new Set(found.map((f) => f.file))).toEqual(new Set(GUIDE_PAGES));
+    const dead = found
+      .filter(({ raw }) => !existsSync(join(ROOT, raw)))
+      .map(({ file, line, raw }) => `${file}:${line} (\`${raw}\`)`);
+    expect(dead).toEqual([]);
   });
 });
