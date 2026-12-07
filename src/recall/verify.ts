@@ -3,11 +3,9 @@
 // constant the check reads out of the tree (findConstant), the row names a
 // script that asserts its own preconditions still hold. Three rules are
 // inherited from the contradiction surface and from DCM's cost gate:
-//   1. read-only is a CONVENTION the script author keeps, not a property the
-//      engine measures. The engine confines the script path to the memory root
-//      and gives the child a minimal environment, but nothing checks what the
-//      script does between those walls — an exit code cannot measure
-//      read-only;
+//   1. certificate execution requires operator opt-in. When enabled, the
+//      engine confines the script path to the memory root and supplies a
+//      minimal environment. The script runs with the host's permissions.
 //   2. cost-gated — a bounded timeout; an overrun or a missing script fails
 //      OPEN (the row renders plain), never fail-shut on injection. The
 //      per-script gate is not the render's budget: certificatesFor spends at
@@ -37,7 +35,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { isAbsolute, join, relative, sep } from "node:path";
-import { memoryRoot } from "../core/config/paths.ts";
+import { allowCertExec, memoryRoot } from "../core/config/paths.ts";
 import { CODE_CHECKED_TAG } from "../core/tags.ts";
 import { type Memory } from "../store/model/memory.ts";
 
@@ -195,6 +193,8 @@ function executeCertificateContent(
   repoDir: string,
   timeoutMs: number,
 ): { verdict: VerifyVerdict | null; spentMs: number } {
+  if (!allowCertExec()) return { verdict: null, spentMs: 0 };
+
   const dir = mkdtempSync(join(tmpdir(), "osi-cert-"));
   try {
     const tmp = join(dir, "cert.sh");
