@@ -310,11 +310,10 @@ export function isVerifiedRender(
  * Run each row's certificate against `repoDir` and return the rows to render in
  * place of the originals. A passing row carries the code-checked tag (so the
  * `[code-checked]` marker vouches for it) plus the certificate's on-disk path;
- * a failing row is swapped for a flagged STALE line. Rows without `verify`, a
- * missing repoDir, an infrastructure failure (missing script, overrun), or a
- * row whose turn came after the render's aggregate budget was spent are absent
- * from the map — the caller renders them plain (fail open, never fail-shut on
- * delivery). `baseOf` supplies the row to upgrade when an earlier surface (the
+ * a failing row is swapped for a flagged STALE line. Rows without `verify` are
+ * absent from the map. When the repository is unknown or a certificate returns
+ * no verdict, the row renders plain with any inherited verification tag
+ * stripped. `baseOf` supplies the row to upgrade when an earlier surface (the
  * contradiction check) already rewrote it; it defaults to the row itself.
  *
  * Cost shape: the per-script gate is not the render's budget —
@@ -324,8 +323,9 @@ export function isVerifiedRender(
  * lifetime cache would vouch a premise the tree has since drifted.
  *
  * Shared by EVERY model-facing render path — injection (selectRelevant), the
- * memory_recall tool, and the contextual pull — so a verified row is vouched
- * for no matter which channel delivers it. The first cut wired this into
+ * memory_recall tool, contextual pull, compaction anchor, and frontier —
+ * so a verified row is vouched for no matter which channel delivers it. The
+ * first cut wired this into
  * injection only; run7-verify then watched recall and pull render the same
  * rows as `[unverified]`, because the model consumed the verified tier through
  * those two channels and neither reached the certificate step.
@@ -337,15 +337,14 @@ export function certificatesFor(
   budgetMs: number = RENDER_BUDGET_MS,
 ): Map<Memory, Memory> {
   const out = new Map<Memory, Memory>();
-  if (!repoDir) return out;
+  const executionEnabled = allowCertExec();
   const memo = new Map<string, VerifyVerdict | null>();
   let spent = 0;
   for (const m of rows) {
     if (!m.verify) continue;
     let v: VerifyVerdict | null;
     const remaining = budgetMs - spent;
-    if (remaining <= 0) {
-      // Aggregate budget spent: the row renders plain, fail open.
+    if (!repoDir || !executionEnabled || remaining <= 0) {
       v = null;
     } else {
       const confined = confineCertificate(m.verify);
@@ -368,8 +367,16 @@ export function certificatesFor(
         }
       }
     }
-    if (!v) continue;
     const base = baseOf ? baseOf(m) : m;
+    if (!v) {
+      if (base.tags?.includes(CODE_CHECKED_TAG)) {
+        out.set(m, {
+          ...base,
+          tags: base.tags.filter((tag) => tag !== CODE_CHECKED_TAG),
+        });
+      }
+      continue;
+    }
     out.set(
       m,
       v.stale

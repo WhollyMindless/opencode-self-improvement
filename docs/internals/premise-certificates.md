@@ -3,9 +3,11 @@
 A memory row can carry a premise: a claim about the code that was true when
 the row was captured. The verified tier re-checks that premise at render time
 — the engine runs a script the row names, against the live tree, and the
-`[code-checked]` vouch is the script's verdict, not the capture's memory of
-it. A row that fails the check renders STALE with the script's own message;
-a row whose certificate cannot run renders plain.
+`[code-checked]` vouch reflects the script's result for the current render.
+Execution defaults off. An operator can enable it with
+`OPENCODE_MEMORY_ALLOW_CERT_EXEC=1`. A row that fails the check renders STALE
+with the script's own message. A certificate-bearing row without a verdict
+renders plain.
 
 ## What produces a certificate
 
@@ -35,11 +37,10 @@ carry the field: a model must not be able to point a row at a certificate.
 | --- | --- |
 | Clean exit | `[code-checked]` plus the certificate's on-disk path; the block carries the "rely on it, do not re-derive" instruction |
 | Non-zero exit | A STALE line quoting the script's own output; the row's code-checked tag is stripped, so a failed row never wears the vouch |
-| Missing script, unreadable file, overrun, or the render's aggregate budget spent | The row renders plain — fail open, never fail-shut on delivery |
+| Execution disabled, unknown repository, missing script, unreadable file, overrun, or the render's aggregate budget spent | The row renders plain with any inherited `[code-checked]` tag stripped |
 
-The same helper serves every model-facing channel — injection, the recall
-tool, the contextual pull — so a verified row is vouched for wherever it is
-delivered.
+The same helper serves injection, the recall tool, contextual pull, compaction
+anchors, and frontier rendering.
 
 ## What the engine measures, and what it does not
 
@@ -85,11 +86,9 @@ the pre-tier behaviour (the model re-verifies) rather than vouching a premise
 the tree no longer carries verbatim. A false STALE costs one re-verify; a
 false vouch costs the tier's meaning. The trade goes to the re-verify.
 
-The `[code-checked]` tag has two producers — the capture-time numeric-agrees
-verdict and a passing certificate — and a row rendered where no certificate
-ran can still wear the capture-time tag. That ambiguity predates the writer;
-the certificate shrinks it (the render now re-checks instead of trusting the
-capture) without closing it.
+The capture-time numeric check and a passing certificate both produce the
+`[code-checked]` tag. When a row names a certificate, the renderer requires a
+passing certificate for that render to show the tag.
 
 Code: `src/recall/verify.ts` (render-time engine), `src/store/files/append.ts`
 (the write choke point), `src/capture/checked.ts` (the producer), pinned in
