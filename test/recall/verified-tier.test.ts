@@ -20,6 +20,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  realpathSync,
   rmSync,
   symlinkSync,
   writeFileSync,
@@ -142,7 +143,11 @@ describe("runCertificate — outcomes", () => {
   test("a clean exit is VERIFIED with the script's own output", () => {
     seedCerts();
     const v = runCertificate(PASS, repo);
-    expect(v).toEqual({ stale: false, output: "premise holds" });
+    expect(v).toEqual({
+      stale: false,
+      output: "premise holds",
+      path: realpathSync(join(memoryRoot(), PASS)),
+    });
   });
 
   test("a non-zero exit is STALE, quoting what the script said", () => {
@@ -287,6 +292,18 @@ describe("injection channel (selectRelevant)", () => {
     expect(block).toContain("[unverified]");
     expect(block).not.toContain("STALE");
     expect(block).not.toContain("(no output)");
+  });
+
+  test("the verified suffix points at the certificate's absolute on-disk path", async () => {
+    seedCerts();
+    const block = await inject(row({ verify: PASS, tags: [AUTO_CAPTURE_TAG] }));
+    expect(block).toContain(realpathSync(join(memoryRoot(), PASS)));
+  });
+
+  test("the STALE line quotes the certificate's absolute on-disk path", async () => {
+    seedCerts();
+    const block = await inject(row({ verify: FAIL, tags: [AUTO_CAPTURE_TAG] }));
+    expect(block).toContain(realpathSync(join(memoryRoot(), FAIL)));
   });
 });
 
@@ -458,7 +475,7 @@ describe("operator opt-in gate (OPENCODE_MEMORY_ALLOW_CERT_EXEC)", () => {
     seedCerts();
     expect(runCertificate(PASS, repo)).toBeNull();
     process.env.OPENCODE_MEMORY_ALLOW_CERT_EXEC = "1";
-    expect(runCertificate(PASS, repo)).toEqual({
+    expect(runCertificate(PASS, repo)).toMatchObject({
       stale: false,
       output: "premise holds",
     });
@@ -470,7 +487,7 @@ describe("operator opt-in gate (OPENCODE_MEMORY_ALLOW_CERT_EXEC)", () => {
     seedCerts();
     for (const v of ["1", "true", "yes", "on", "TRUE", " Yes "]) {
       process.env.OPENCODE_MEMORY_ALLOW_CERT_EXEC = v;
-      expect(runCertificate(PASS, repo)).toEqual({
+      expect(runCertificate(PASS, repo)).toMatchObject({
         stale: false,
         output: "premise holds",
       });
@@ -579,7 +596,8 @@ describe("producer — catalog: numeric-claim (the writer's source)", () => {
       repo,
       claimVerdictFromContent(repo, CONTENT),
     );
-    if (!certificate) throw new Error("Expected an engine-generated certificate");
+    if (!certificate)
+      throw new Error("Expected an engine-generated certificate");
     await appendMemory({
       type: "decision",
       scope: "certs",
@@ -625,7 +643,10 @@ describe("producer — catalog: numeric-claim (the writer's source)", () => {
       { receipt: true },
     );
     expect(line).toContain("verify=");
-    expect(runCertificate(name!, repo)).toEqual({ stale: false, output: "" });
+    expect(runCertificate(name!, repo)).toMatchObject({
+      stale: false,
+      output: "",
+    });
     // drift: the literal changes
     seedRepoConst("9999");
     expect(runCertificate(name!, repo)?.stale).toBe(true);
@@ -679,13 +700,24 @@ describe("render cost — aggregate bound and per-render memo (R3)", () => {
     certificatesFor(rows, repo);
     expect(readFileSync(marker, "utf8").trim().split("\n")).toHaveLength(2);
   });
+
+  test("rows sharing a verdict render their own paths", () => {
+    const names = ["first.sh", "second.sh"];
+    for (const name of names) writeCert(name, 'echo "same result"');
+    const rows = names.map((verify) => row({ verify }));
+    const rendered = certificatesFor(rows, repo);
+    for (const memory of rows) {
+      const path = realpathSync(join(memoryRoot(), memory.verify!));
+      expect(rendered.get(memory)?.content).toContain(path);
+    }
+  });
 });
 
 describe("open-time integrity (R7)", () => {
   test("an in-store symlink to a regular file still runs", () => {
     seedCerts();
     symlinkSync(join(memoryRoot(), PASS), join(memoryRoot(), "alias.sh"));
-    expect(runCertificate("alias.sh", repo)).toEqual({
+    expect(runCertificate("alias.sh", repo)).toMatchObject({
       stale: false,
       output: "premise holds",
     });
@@ -739,7 +771,7 @@ describe("backgrounded children (file-backed stdio)", () => {
     const v = runCertificate("bg.sh", repo);
     const elapsed = Date.now() - t0;
     expect(elapsed).toBeLessThan(2000);
-    expect(v).toEqual({ stale: false, output: "premise holds" });
+    expect(v).toMatchObject({ stale: false, output: "premise holds" });
     // The vouch end to end: the rendered row carries the certificate tag.
     const m = row({ verify: "bg.sh" });
     const rendered = certificatesFor([m], repo);
@@ -779,7 +811,10 @@ describe("compaction anchor channel (compactionAnchor)", () => {
     seedRow(memory);
     const frontier: TransformOutput = { system: [] };
     await systemDigest({ sessionID: SID }, frontier);
-    for (const block of [await compactionAnchor(12, SID), frontier.system.join("\n")]) {
+    for (const block of [
+      await compactionAnchor(12, SID),
+      frontier.system.join("\n"),
+    ]) {
       expect(block).toContain(memory.content);
       expect(block).not.toContain("[code-checked]");
       expect(block).not.toContain("premise certificate:");

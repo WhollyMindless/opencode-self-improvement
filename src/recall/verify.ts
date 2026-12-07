@@ -39,11 +39,16 @@ import { allowCertExec, memoryRoot } from "../core/config/paths.ts";
 import { CODE_CHECKED_TAG } from "../core/tags.ts";
 import { type Memory } from "../store/model/memory.ts";
 
-export interface VerifyVerdict {
+interface CertificateOutcome {
   /** True when the certificate ran and reported failure (environment drift). */
   stale: boolean;
   /** The certificate's stdout/stderr, trimmed — what the STALE line quotes. */
   output: string;
+}
+
+export interface VerifyVerdict extends CertificateOutcome {
+  /** The certificate's canonical path in the memory store. */
+  path: string;
 }
 
 /** Per-script wall-clock ceiling. Overrun => fail open, like the cost gate. */
@@ -192,7 +197,7 @@ function executeCertificateContent(
   content: Buffer,
   repoDir: string,
   timeoutMs: number,
-): { verdict: VerifyVerdict | null; spentMs: number } {
+): { verdict: CertificateOutcome | null; spentMs: number } {
   if (!allowCertExec()) return { verdict: null, spentMs: 0 };
 
   const dir = mkdtempSync(join(tmpdir(), "osi-cert-"));
@@ -271,16 +276,18 @@ export function runCertificate(
   repoDir: string,
 ): VerifyVerdict | null {
   const confined = confineCertificate(verify);
-  const content = confined ? readCertificateContent(confined) : null;
+  if (!confined) return null;
+  const content = readCertificateContent(confined);
   if (!content) return null;
-  return executeCertificateContent(content, repoDir, COST_GATE_MS).verdict;
+  const { verdict } = executeCertificateContent(content, repoDir, COST_GATE_MS);
+  return verdict && { ...verdict, path: confined };
 }
 
 /** The flagged object a failed certificate renders in place of the prose. */
 export function staleLine(m: Memory, v: VerifyVerdict): string {
   return (
     `STALE (premise certificate failed). Memory: ${m.content} — ` +
-    `certificate \`${m.verify}\` reports: ${v.output || "(no output)"}. ` +
+    `certificate \`${v.path}\` reports: ${v.output || "(no output)"}. ` +
     `Action: the environment drifted since this was captured; re-verify against the current code before trusting it.`
   );
 }
@@ -338,33 +345,28 @@ export function certificatesFor(
 ): Map<Memory, Memory> {
   const out = new Map<Memory, Memory>();
   const executionEnabled = allowCertExec();
-  const memo = new Map<string, VerifyVerdict | null>();
+  const memo = new Map<string, CertificateOutcome | null>();
   let spent = 0;
   for (const m of rows) {
     if (!m.verify) continue;
-    let v: VerifyVerdict | null;
+    let v: VerifyVerdict | null = null;
     const remaining = budgetMs - spent;
-    if (!repoDir || !executionEnabled || remaining <= 0) {
-      v = null;
-    } else {
+    if (repoDir && executionEnabled && remaining > 0) {
       const confined = confineCertificate(m.verify);
       const content = confined ? readCertificateContent(confined) : null;
-      if (!content) {
-        v = null;
-      } else {
+      if (confined && content) {
         const key = createHash("sha256").update(content).digest("hex");
-        if (memo.has(key)) {
-          v = memo.get(key) ?? null;
-        } else {
+        if (!memo.has(key)) {
           const run = executeCertificateContent(
             content,
             repoDir,
             Math.min(COST_GATE_MS, remaining),
           );
-          v = run.verdict;
           spent += run.spentMs;
-          memo.set(key, v);
+          memo.set(key, run.verdict);
         }
+        const verdict = memo.get(key);
+        if (verdict) v = { ...verdict, path: confined };
       }
     }
     const base = baseOf ? baseOf(m) : m;
@@ -397,7 +399,7 @@ export function certificatesFor(
             // #4: surface the certificate's on-disk path so a model that
             // insists on checking runs the (seconds) script instead of
             // re-deriving the fact from scratch.
-            content: `${base.content} [premise certificate: ${m.verify} — if you must re-verify, run this script rather than re-deriving]`,
+            content: `${base.content} [premise certificate: ${v.path} — if you must re-verify, run this script rather than re-deriving]`,
           },
     );
   }
