@@ -493,65 +493,39 @@ test("a boolean reasoning key in options is ignored, never emitted", async () =>
   await registration.dispose();
 });
 
-test("a non-object generateOverrides warns once and registers no hook", async () => {
+// The adapter's job for a non-lock knob is silence and no hook: the
+// warn-once-at-setup lives in core's configureAutoCapture now (pinned in
+// test/host/capture.test.ts), and the route/hook both read the same core
+// parse, so a malformed knob cannot register a rewrite here.
+test("a non-object generateOverrides registers no rewrite hook", async () => {
   const f = fixture({ generateOverrides: "nope" });
-  const warn = spyOn(console, "warn").mockImplementation(() => {});
-  try {
-    const registration = await createOpenCodeLifecycle(f.ctx).register(
-      handlers(),
-    );
-    expect(f.hooks.has("http.request")).toBe(false);
-    expect(
-      warn.mock.calls.filter(([message]) =>
-        String(message).includes("generate sampling rewrite is off"),
-      ),
-    ).toHaveLength(1);
-    await registration.dispose();
-  } finally {
-    warn.mockRestore();
-  }
+  const registration = await createOpenCodeLifecycle(f.ctx).register(
+    handlers(),
+  );
+  expect(f.hooks.has("http.request")).toBe(false);
+  await registration.dispose();
 });
 
-test("generateOverrides without an options object warns once and registers no hook", async () => {
+test("generateOverrides without an options object registers no rewrite hook", async () => {
   // The lock lives under `options`; a knob object that does not carry it
   // cannot merge anything, so it must not register a hook that does nothing.
   const f = fixture({ generateOverrides: { temperature: 0 } });
-  const warn = spyOn(console, "warn").mockImplementation(() => {});
-  try {
-    const registration = await createOpenCodeLifecycle(f.ctx).register(
-      handlers(),
-    );
-    expect(f.hooks.has("http.request")).toBe(false);
-    expect(
-      warn.mock.calls.filter(([message]) =>
-        String(message).includes("generate sampling rewrite is off"),
-      ),
-    ).toHaveLength(1);
-    await registration.dispose();
-  } finally {
-    warn.mockRestore();
-  }
+  const registration = await createOpenCodeLifecycle(f.ctx).register(
+    handlers(),
+  );
+  expect(f.hooks.has("http.request")).toBe(false);
+  await registration.dispose();
 });
 
-test("an options object with no lock fields warns once and registers no hook", async () => {
-  // An empty options object merges nothing, so the degenerate knob gets
-  // the same warn-and-stay-off treatment as an unreadable one.
+test("an options object with no lock fields registers no rewrite hook", async () => {
+  // An empty options object merges nothing, so the degenerate knob takes
+  // the same no-hook path as an unreadable one.
   const f = fixture({ generateOverrides: { options: {} } });
-  const warn = spyOn(console, "warn").mockImplementation(() => {});
-  try {
-    const registration = await createOpenCodeLifecycle(f.ctx).register(
-      handlers(),
-    );
-    expect(f.hooks.has("http.request")).toBe(false);
-    expect(
-      warn.mock.calls.filter(([message]) =>
-        String(message).includes("generate sampling rewrite is off"),
-      ),
-    ).toHaveLength(1);
-    await registration.dispose();
-  } finally {
-    warn.mockRestore();
-  }
+  const registration = await createOpenCodeLifecycle(f.ctx).register(
+    handlers(),
+  );
+  expect(f.hooks.has("http.request")).toBe(false);
+  await registration.dispose();
 });
 
 test("a failing http.request registration warns and keeps plugin setup alive", async () => {

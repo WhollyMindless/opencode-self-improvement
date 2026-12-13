@@ -217,7 +217,7 @@ test("unset without a lock rides the bounded generate.text with the resolved mod
 
 test("a malformed knob takes the bounded arm, not session.generate", async () => {
   // A knob that cannot lock must not buy the session pipeline's context:
-  // lifecycle has already warned and left the rewrite off, and the route
+  // the runtime has already warned and left the rewrite off, and the route
   // stays on the bounded generate.text arm.
   const ctx: PluginCtx = {
     options: { generateOverrides: "nope" },

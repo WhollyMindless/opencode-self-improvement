@@ -7,7 +7,7 @@ import {
   writePullIntoResult,
 } from "./delivery.ts";
 import { sessionIdentityEvent, sessionUsageEvent } from "./observations.ts";
-import { parseGenerateSampling } from "./sampling.ts";
+import { parseGenerateSampling } from "opencode-self-improvement/host";
 import { decodeTranscript } from "./transcript.ts";
 
 const string = (value: unknown) =>
@@ -122,12 +122,12 @@ export function createOpenCodeLifecycle(ctx: PluginCtx): MemoryLifecycleHost {
       // rewrite, which is the knob's absence made visible. This sits after
       // the fatal block above on purpose: it joins the dispose ledger but
       // never triggers the dispose-and-rethrow.
+      // The policy parse is core's (the same one configureAutoCapture
+      // evaluates and warns about once at setup — no copy, no drift): a
+      // non-lock knob simply registers no rewrite hook here, and the
+      // capture route stays bounded.
       const parsed = parseGenerateSampling(ctx.options);
-      if (parsed.kind === "malformed") {
-        console.warn(
-          `[opencode-self-improvement] ${parsed.message}; the generate sampling rewrite is off.`,
-        );
-      } else if (parsed.kind === "lock") {
+      if (parsed.kind === "lock") {
         const sampling = parsed.sampling;
         try {
           keep(

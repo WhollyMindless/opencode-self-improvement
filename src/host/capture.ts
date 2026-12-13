@@ -1,6 +1,7 @@
 import type { SessionModelRef } from "../capture/session-model.ts";
 import type { CaptureLifetime } from "./capture-lifetime.ts";
 import type { SessionUsage } from "./observations.ts";
+import type { CaptureGenerateOptions } from "./sampling.ts";
 
 /** Public conversation text only; a blank slot preserves the transcript cursor. */
 export interface CaptureMessage {
@@ -93,6 +94,15 @@ export interface MemoryCaptureHost {
     model: SessionModelRef;
     prompt: string;
     signal: AbortSignal;
+    /**
+     * Semantic capture-generation intent (thinking/temp), derived in core
+     * from the generateOverrides knob and present only when a valid lock
+     * exists on the omitted-captureModel route. Hosts map it to their own
+     * generation vocabulary or ignore fields they cannot use; an adapter
+     * that achieves the lock by other means (opencode: a wire hook) may
+     * ignore it.
+     */
+    options?: CaptureGenerateOptions;
   }) => Promise<string>;
   /** Token-free lookup; some hosts resolve their configured default asynchronously. */
   defaultModel?: (

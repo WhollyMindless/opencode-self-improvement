@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { expect, spyOn, test } from "bun:test";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import {
@@ -38,6 +38,11 @@ function fixture({
       { type: "context", scope: "batch", content: FACT, status: "settled" },
     ]),
   ),
+  options = {},
+}: {
+  grounded?: boolean;
+  answer?: Promise<string>;
+  options?: Record<string, unknown>;
 } = {}) {
   resetCaptureCooldowns();
   resetCaptureCursors();
@@ -50,7 +55,11 @@ function fixture({
   const started = Promise.withResolvers<void>();
   const completed = Promise.withResolvers<void>();
   const requested = Promise.withResolvers<void>();
-  const calls: Array<{ model: unknown; prompt: string }> = [];
+  const calls: Array<{
+    model: unknown;
+    prompt: string;
+    options?: unknown;
+  }> = [];
   const host: MemoryCaptureHost = {
     subscribedEvents: ["turn-finished"],
     async *turnEndEvents() {
@@ -73,11 +82,11 @@ function fixture({
     defaultModel: () => ({ providerID: "fixture", id: "capture" }),
   };
   session("writer").sawEngagement = grounded;
-  const capture = configureAutoCapture(
-    host,
-    {},
-    { instanceDir: dir, gateContext: identity.gateContext, guarded },
-  );
+  const capture = configureAutoCapture(host, options, {
+    instanceDir: dir,
+    gateContext: identity.gateContext,
+    guarded,
+  });
   return { capture, calls, started, completed, requested, dir };
 }
 
@@ -111,6 +120,102 @@ test("a normalized host captures through shared gates into the same project stor
     expect(isVisibleTo(rows[0]!, readerFromSid("other-project"))).toBe(false);
   } finally {
     await f.capture.cleanup?.();
+  }
+});
+
+// The generateOverrides policy lives in core: the runtime parses the knob
+// once at setup and rides the semantic options block on every capture call
+// when a valid lock exists on the omitted route. These pins are the host
+// side of that contract — the opencode adapter's wire translation is pinned
+// in test/adapters/.
+test("a valid generateOverrides lock rides the capture call as semantic options", async () => {
+  const f = fixture({
+    options: {
+      generateOverrides: {
+        options: { temperature: 0, reasoning_effort: "none" },
+      },
+    },
+  });
+  try {
+    f.started.resolve();
+    await f.completed.promise;
+    expect(f.calls).toHaveLength(1);
+    // The semantic block, not the wire shape: temp + thinking "off", with
+    // no temperature/reasoning_effort field anywhere in it.
+    expect(f.calls[0]!.options).toEqual({ temp: 0, thinking: "off" });
+  } finally {
+    await f.capture.cleanup?.();
+  }
+});
+
+test("no knob leaves the semantic options block off the capture call", async () => {
+  const f = fixture();
+  try {
+    f.started.resolve();
+    await f.completed.promise;
+    expect(f.calls).toHaveLength(1);
+    expect(f.calls[0]!.options).toBeUndefined();
+  } finally {
+    await f.capture.cleanup?.();
+  }
+});
+
+test("an explicit captureModel skips the knob: no options block even with a lock", async () => {
+  const f = fixture({
+    options: {
+      captureModel: "fixture/capture",
+      generateOverrides: {
+        options: { temperature: 0, reasoning_effort: "none" },
+      },
+    },
+  });
+  try {
+    f.started.resolve();
+    await f.completed.promise;
+    expect(f.calls).toHaveLength(1);
+    expect(f.calls[0]!.options).toBeUndefined();
+  } finally {
+    await f.capture.cleanup?.();
+  }
+});
+
+test("a malformed knob warns once at setup and rides no options", async () => {
+  const warn = spyOn(console, "warn").mockImplementation(() => {});
+  let f: ReturnType<typeof fixture> | undefined;
+  try {
+    f = fixture({ options: { generateOverrides: "nope" } });
+    f.started.resolve();
+    await f.completed.promise;
+    expect(f.calls).toHaveLength(1);
+    expect(f.calls[0]!.options).toBeUndefined();
+    expect(
+      warn.mock.calls.filter(([message]) =>
+        String(message).includes("generate sampling rewrite is off"),
+      ),
+    ).toHaveLength(1);
+  } finally {
+    warn.mockRestore();
+    await f?.capture.cleanup?.();
+  }
+});
+
+test("a degenerate zero-field knob warns once at setup and rides no options", async () => {
+  const warn = spyOn(console, "warn").mockImplementation(() => {});
+  let f: ReturnType<typeof fixture> | undefined;
+  try {
+    f = fixture({ options: { generateOverrides: { options: {} } } });
+    f.started.resolve();
+    await f.completed.promise;
+    expect(f.calls).toHaveLength(1);
+    expect(f.calls[0]!.options).toBeUndefined();
+    expect(
+      warn.mock.calls.filter(([message]) =>
+        String(message).includes("generate sampling rewrite is off"),
+      ),
+    ).toHaveLength(1);
+  } finally {
+    warn.mockRestore();
+    await f?.capture.cleanup?.();
   }
 });
 

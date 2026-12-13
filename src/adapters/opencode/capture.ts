@@ -1,7 +1,7 @@
 import type { MemoryCaptureHost } from "opencode-self-improvement/host";
 import type { PluginCtx } from "./context.ts";
 import { captureSessionID } from "./observations.ts";
-import { parseGenerateSampling } from "./sampling.ts";
+import { parseGenerateSampling } from "opencode-self-improvement/host";
 import { decodeTranscript } from "./transcript.ts";
 
 // ---- capture trigger vocabulary -------------------------------------
@@ -47,8 +47,9 @@ export function createOpenCodeCapture(ctx: PluginCtx): MemoryCaptureHost {
   // the route onto the session's own session.generate so a session
   // http.request hook can see and rewrite the wire request; the session
   // context that ride carries is the opt-in cost of that visibility. A
-  // malformed knob cannot lock, so it takes the bounded arm (lifecycle has
-  // already warned and left the rewrite off). generateText is defined
+  // malformed knob cannot lock, so it takes the bounded arm (core's parse
+  // in configureAutoCapture has already warned and left the rewrite off).
+  // generateText is defined
   // exactly when the active arm's host function exists, so the heartbeat
   // names the arm that will run and a host missing it fails closed.
   const pinned = ctx.options?.captureModel !== undefined;
