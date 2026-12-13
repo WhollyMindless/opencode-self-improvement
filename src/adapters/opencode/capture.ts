@@ -1,6 +1,7 @@
 import type { MemoryCaptureHost } from "opencode-self-improvement/host";
 import type { PluginCtx } from "./context.ts";
 import { captureSessionID } from "./observations.ts";
+import { parseGenerateSampling } from "opencode-self-improvement/host";
 import { decodeTranscript } from "./transcript.ts";
 
 // ---- capture trigger vocabulary -------------------------------------
@@ -38,12 +39,28 @@ export function captureTriggerFor(event: unknown): boolean {
 
 export function createOpenCodeCapture(ctx: PluginCtx): MemoryCaptureHost {
   const eventApi = ctx.event;
-  const generateApi = ctx.generate;
+  // The route is chosen by the knob, not by feature detection, and it has
+  // three arms. An explicit captureModel rides the host's generate.text
+  // with that model. An omitted captureModel rides generate.text with the
+  // session's resolved model — the bounded extraction request, exactly the
+  // base route — UNLESS a valid generateOverrides lock is set, which pulls
+  // the route onto the session's own session.generate so a session
+  // http.request hook can see and rewrite the wire request; the session
+  // context that ride carries is the opt-in cost of that visibility. A
+  // malformed knob cannot lock, so it takes the bounded arm (core's parse
+  // in configureAutoCapture has already warned and left the rewrite off).
+  // generateText is defined
+  // exactly when the active arm's host function exists, so the heartbeat
+  // names the arm that will run and a host missing it fails closed.
+  const pinned = ctx.options?.captureModel !== undefined;
+  const locked = !pinned && parseGenerateSampling(ctx.options).kind === "lock";
+  const generateApi = locked ? undefined : ctx.generate;
+  const sessionApi = locked ? ctx.session : undefined;
   return {
     subscribedEvents: CAPTURE_EVENT_TYPES,
     capabilityLabels: {
       turnEndEvents: "event.subscribe",
-      generateText: "generate.text",
+      generateText: locked ? "session.generate" : "generate.text",
       readTranscript: "session.context",
     },
     turnEndEvents: eventApi?.subscribe
@@ -71,7 +88,19 @@ export function createOpenCodeCapture(ctx: PluginCtx): MemoryCaptureHost {
           );
           return typeof out === "string" ? out : (out?.text ?? "");
         }
-      : undefined,
+      : sessionApi?.generate
+        ? async (input) => {
+            // The lock arm carries no model: the call inherits the session
+            // model the runtime resolved for evidence, so input.model stays
+            // evidence-only and never rides the wire.
+            input.signal.throwIfAborted();
+            const out = await sessionApi.generate?.(
+              { sessionID: input.sessionID, prompt: input.prompt },
+              { signal: input.signal },
+            );
+            return typeof out === "string" ? out : (out?.text ?? "");
+          }
+        : undefined,
     defaultModel: async () => {
       const api = ctx.model?.default;
       const d =

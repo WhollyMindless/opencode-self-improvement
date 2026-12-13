@@ -23,12 +23,24 @@ export interface PluginCtx {
     ) => Promise<HookReg | void>;
   };
   session?: {
+    // "http.request" carries the wire request a session is about to send
+    // (`{ kind, request: Request }` — a Fetch Request whose .body is a
+    // one-shot stream); the lifecycle registers it only for the
+    // generateOverrides knob. The shape is pinned by the adapter tests,
+    // not by the SDK: the installed @opencode/plugin is type-only here.
     hook: (
-      name: "context" | "prompt" | "compaction",
+      name: "context" | "prompt" | "compaction" | "http.request",
       cb: (event: any) => Promise<void> | void,
     ) => Promise<HookReg | void>;
     context?: (input: { sessionID: string }) => Promise<unknown>;
     get?: (input: { sessionID: string }) => Promise<unknown>;
+    // The unset-captureModel route: generation that rides the session's own
+    // model, so the session's http.request hooks can see and rewrite it.
+    // Mirrors generate.text's `{ text } | string` normalization and signal.
+    generate?: (
+      input: { sessionID: string; prompt: string },
+      options?: { signal?: AbortSignal },
+    ) => Promise<{ text?: string } | string>;
   };
   event?: {
     subscribe: (o?: { signal?: AbortSignal }) => AsyncIterable<unknown>;

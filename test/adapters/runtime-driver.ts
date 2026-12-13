@@ -76,7 +76,7 @@ export async function openCodeRuntimeDriver(
   const tools = new Map<string, OpenCodeTool>();
   const transcripts = new Map<string, CaptureTranscript>();
   const generation = new ControlledCall<
-    { prompt: string; model: { providerID: string; id: string } },
+    { prompt: string; model?: { providerID: string; id: string } },
     string
   >(new Trace(), "opencode", "generation", () => "[]");
   const events = new Events();
@@ -111,6 +111,12 @@ export async function openCodeRuntimeDriver(
       },
       async context({ sessionID }) {
         return nativeTranscript(transcripts.get(sessionID));
+      },
+      // The lock arm only (generateOverrides set, captureModel unset): the
+      // default install rides generate.text below. Same ControlledCall, so
+      // contract assertions hold whichever arm a scenario arms.
+      async generate({ prompt }: { sessionID: string; prompt: string }) {
+        return generation.call({ prompt });
       },
     },
     event: { subscribe: (options) => events.subscribe(options?.signal) },

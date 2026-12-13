@@ -31,6 +31,14 @@ export type {
 } from "./lifecycle.ts";
 export type { SessionIdentity, SessionUsage } from "./observations.ts";
 export type {
+  CaptureGenerateOptions,
+  GenerateSampling,
+} from "./sampling.ts";
+export {
+  parseGenerateSampling,
+  toCaptureGenerateOptions,
+} from "./sampling.ts";
+export type {
   MemoryHost,
   MemoryRuntime,
   MemorySetupOptions,

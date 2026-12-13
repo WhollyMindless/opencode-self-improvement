@@ -7,6 +7,10 @@ import type {
   TurnCapture,
 } from "../host/capture.ts";
 import type { SessionUsage } from "../host/observations.ts";
+import {
+  parseGenerateSampling,
+  toCaptureGenerateOptions,
+} from "../host/sampling.ts";
 import { existsSync } from "node:fs";
 import {
   CaptureRequestError,
@@ -327,6 +331,24 @@ export function configureAutoCapture(
     // keeps the fail-closed setup behaviour: silently substituting another
     // model than the one the user typed is worse than the tax it replaces.
     const omitted = captureModelOpt === undefined;
+    // The sampling-lock policy is evaluated HERE, once at setup, from the
+    // shared core parse — the same one the opencode adapter's route and
+    // wire hook import, so policy cannot drift between them. A malformed
+    // knob warns once and stays off (the bounded arm pays nothing); only a
+    // valid lock on the omitted route rides the capture calls as the
+    // semantic options block. Adapters translate the block to their host's
+    // vocabulary or ignore it; an explicit captureModel skips the knob by
+    // design, so its lock is never computed.
+    const samplingParse = parseGenerateSampling(options);
+    if (samplingParse.kind === "malformed") {
+      console.warn(
+        `[opencode-self-improvement] ${samplingParse.message}; the generate sampling rewrite is off.`,
+      );
+    }
+    const captureGenerateOptions =
+      omitted && samplingParse.kind === "lock"
+        ? toCaptureGenerateOptions(samplingParse.sampling)
+        : undefined;
     const captureMax = Number(options.captureMax) || 3;
     // Deterministic guided-candidate pre-pass (POC): default OFF, the bench
     // picks the default-on arm (FINDINGS 2026-11-08 §4.4).
@@ -982,6 +1004,10 @@ export function configureAutoCapture(
             model,
             prompt: capturePrompt,
             signal,
+            // Undefined unless a valid generateOverrides lock rides the
+            // omitted route: hosts that cannot use it ignore it, hosts that
+            // can translate it to their generation vocabulary.
+            options: captureGenerateOptions,
           }),
         );
         pass.inProviderCall = false;
