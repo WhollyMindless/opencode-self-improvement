@@ -21,9 +21,10 @@ export interface GenerateSampling {
 
 /**
  * undefined = knob absent; malformed = present but the shape the mechanism
- * merges cannot be read; lock = the sampling to rewrite with. The knob is
- * `{ options: { temperature?, reasoning_effort? } }`; providerID is not part
- * of it (see the GenerateSampling comment above).
+ * merges cannot be read, or carries no lock field to merge; lock = the
+ * sampling to rewrite with. The knob is `{ options: { temperature?,
+ * reasoning_effort? } }`; providerID is not part of it (see the
+ * GenerateSampling comment above).
  */
 export function parseGenerateSampling(
   options: Record<string, unknown> | undefined,
@@ -53,5 +54,14 @@ export function parseGenerateSampling(
     sampling.temperature = opts.temperature;
   if (typeof opts.reasoning_effort === "string")
     sampling.reasoning_effort = opts.reasoning_effort;
+  // Zero fields means the rewrite would merge nothing: a degenerate knob
+  // gets the same warn-and-stay-off treatment as an unreadable one, and
+  // the route stays on the bounded arm instead of paying session-context
+  // for a lock that locks nothing.
+  if (Object.keys(sampling).length === 0)
+    return {
+      kind: "malformed",
+      message: "generateOverrides.options carries no lock fields",
+    };
   return { kind: "lock", sampling };
 }

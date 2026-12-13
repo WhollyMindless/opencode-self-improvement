@@ -472,8 +472,12 @@ test("a boolean reasoning key in options is ignored, never emitted", async () =>
   // The host's protocol lowering drops anything that is not a typed
   // generation setting, and the thinking knob that survives is the string
   // `reasoning_effort`. A boolean `reasoning` is not it: it must not ride
-  // the wire under a name the host would silently drop.
-  const f = fixture({ generateOverrides: { options: { reasoning: false } } });
+  // the wire under a name the host would silently drop. (A knob carrying
+  // ONLY that stray key has no lock field at all and takes the degenerate
+  // malformed path above; this pins the stray-key case next to a real one.)
+  const f = fixture({
+    generateOverrides: { options: { reasoning: false, temperature: 0 } },
+  });
   const registration = await createOpenCodeLifecycle(f.ctx).register(
     handlers(),
   );
@@ -484,7 +488,7 @@ test("a boolean reasoning key in options is ignored, never emitted", async () =>
   };
   await hook(event);
   expect(await (event.request as Request).json()).toEqual({
-    temperature: 0.7,
+    temperature: 0,
   });
   await registration.dispose();
 });
@@ -512,6 +516,27 @@ test("generateOverrides without an options object warns once and registers no ho
   // The lock lives under `options`; a knob object that does not carry it
   // cannot merge anything, so it must not register a hook that does nothing.
   const f = fixture({ generateOverrides: { temperature: 0 } });
+  const warn = spyOn(console, "warn").mockImplementation(() => {});
+  try {
+    const registration = await createOpenCodeLifecycle(f.ctx).register(
+      handlers(),
+    );
+    expect(f.hooks.has("http.request")).toBe(false);
+    expect(
+      warn.mock.calls.filter(([message]) =>
+        String(message).includes("generate sampling rewrite is off"),
+      ),
+    ).toHaveLength(1);
+    await registration.dispose();
+  } finally {
+    warn.mockRestore();
+  }
+});
+
+test("an options object with no lock fields warns once and registers no hook", async () => {
+  // An empty options object merges nothing, so the degenerate knob gets
+  // the same warn-and-stay-off treatment as an unreadable one.
+  const f = fixture({ generateOverrides: { options: {} } });
   const warn = spyOn(console, "warn").mockImplementation(() => {});
   try {
     const registration = await createOpenCodeLifecycle(f.ctx).register(

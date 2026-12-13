@@ -244,6 +244,35 @@ test("a malformed knob takes the bounded arm, not session.generate", async () =>
   expect(await host.generateText!(input)).toBe("[]");
 });
 
+test("an options object with no lock fields takes the bounded arm, not session.generate", async () => {
+  // A degenerate knob (zero fields to merge) costs nothing: it parses as
+  // malformed, so the route stays on the bounded generate.text arm instead
+  // of paying the session pipeline's context for a lock that locks nothing.
+  const ctx: PluginCtx = {
+    options: { generateOverrides: { options: {} } },
+    session: {
+      async hook() {},
+      async generate() {
+        throw new Error("the degenerate knob must not ride session.generate");
+      },
+    },
+    generate: {
+      async text() {
+        return "[]";
+      },
+    },
+  };
+  const host = createOpenCodeCapture(ctx);
+  expect(host.capabilityLabels?.generateText).toBe("generate.text");
+  const input = {
+    sessionID: "s",
+    model: { providerID: "p", id: "m" },
+    prompt: "mine",
+    signal: new AbortController().signal,
+  };
+  expect(await host.generateText!(input)).toBe("[]");
+});
+
 test("each arm's generation is defined exactly when its own host function exists", async () => {
   // Bounded arm (unset, no knob), no generate.text: fails closed even
   // though session.generate is present — the arm the knob chose is the one
