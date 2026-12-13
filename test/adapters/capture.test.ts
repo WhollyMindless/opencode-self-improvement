@@ -20,6 +20,8 @@ test("capture capabilities are explicit and host calls retain their receivers", 
   expect(missing.generateText).toBeUndefined();
   expect(await missing.defaultModel?.()).toBeNull();
   const ctx: PluginCtx = {
+    // The pinned route: an explicit captureModel rides generate.text.
+    options: { captureModel: "p/m" },
     session: {
       async hook() {},
       async context(input) {
@@ -104,6 +106,7 @@ test("generation offers cancellation to a supporting host and refuses an already
   const entered = Promise.withResolvers<void>();
   let calls = 0;
   const host = createOpenCodeCapture({
+    options: { captureModel: "p/m" },
     generate: {
       text(_input, options) {
         calls++;
@@ -132,6 +135,112 @@ test("generation offers cancellation to a supporting host and refuses an already
   expect(await pending).toBe(reason);
   await expect(host.generateText!(input)).rejects.toBe(reason);
   expect(calls).toBe(1);
+});
+
+// The omitted-captureModel route: generation rides the session's own
+// session.generate, which carries no model — the wire call inherits the
+// session model the runtime resolved for evidence. The route is chosen by
+// the knob, not by feature detection: each side is undefined when the
+// OTHER route's function is the only one present, so the heartbeat names
+// the route that will actually run and a host missing it fails closed.
+test("the unset route rides session.generate with the session's receiver and no model on the wire", async () => {
+  const ctx: PluginCtx = {
+    session: {
+      async hook() {},
+      // Present on purpose: the unset route ignores it entirely.
+      async generate(input, options) {
+        expect(this).toBe(ctx.session!);
+        expect(input).toEqual({ sessionID: "s", prompt: "mine" });
+        expect(options?.signal).toBeInstanceOf(AbortSignal);
+        return { text: "answer" };
+      },
+    },
+    generate: {
+      async text() {
+        throw new Error("the pinned route must not run");
+      },
+    },
+  };
+  const host = createOpenCodeCapture(ctx);
+  expect(host.capabilityLabels?.generateText).toBe("session.generate");
+  const input = {
+    sessionID: "s",
+    // Evidence-only on this route: it must never reach the wire call.
+    model: { providerID: "p", id: "m" },
+    prompt: "mine",
+    signal: new AbortController().signal,
+  };
+  expect(await host.generateText!(input)).toBe("answer");
+  ctx.session!.generate = async () => "plain";
+  expect(await host.generateText!(input)).toBe("plain");
+  ctx.session!.generate = async () => ({});
+  expect(await host.generateText!(input)).toBe("");
+});
+
+test("each route's generation is defined exactly when its own host function exists", async () => {
+  // Unset route, no session.generate: generate.text alone fails closed.
+  const unsetMissing = createOpenCodeCapture({
+    generate: {
+      async text() {
+        return "[]";
+      },
+    },
+  });
+  expect(unsetMissing.generateText).toBeUndefined();
+  expect(unsetMissing.capabilityLabels?.generateText).toBe("session.generate");
+  // Pinned route, no generate.text: session.generate alone fails closed.
+  const pinnedMissing = createOpenCodeCapture({
+    options: { captureModel: "p/m" },
+    session: {
+      async hook() {},
+      async generate() {
+        return "[]";
+      },
+    },
+  });
+  expect(pinnedMissing.generateText).toBeUndefined();
+  expect(pinnedMissing.capabilityLabels?.generateText).toBe("generate.text");
+  // Both present: the knob still chooses the route.
+  const both = createOpenCodeCapture({
+    session: {
+      async hook() {},
+      async generate() {
+        return "[]";
+      },
+    },
+    generate: {
+      async text() {
+        return "[]";
+      },
+    },
+  });
+  expect(both.capabilityLabels?.generateText).toBe("session.generate");
+});
+
+test("the unset route refuses an already aborted request without calling the host", async () => {
+  // The pinned SDK is proven to drop in-flight generate.text cancellation
+  // (sdk-cancellation.test.ts); the same is assumed here, so this pins the
+  // cooperative ENTRY check, not in-flight cancellation.
+  const controller = new AbortController();
+  let calls = 0;
+  const host = createOpenCodeCapture({
+    session: {
+      async hook() {},
+      async generate() {
+        calls++;
+        return "[]";
+      },
+    },
+  });
+  const input = {
+    sessionID: "s",
+    model: { providerID: "p", id: "m" },
+    prompt: "isolated",
+    signal: controller.signal,
+  };
+  controller.abort(new Error("request cancelled"));
+  await expect(host.generateText!(input)).rejects.toThrow();
+  expect(calls).toBe(0);
 });
 
 test("capture event decoding filters triggers, preserves missing identity, and stops queued events on abort", async () => {

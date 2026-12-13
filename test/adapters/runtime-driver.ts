@@ -76,7 +76,7 @@ export async function openCodeRuntimeDriver(
   const tools = new Map<string, OpenCodeTool>();
   const transcripts = new Map<string, CaptureTranscript>();
   const generation = new ControlledCall<
-    { prompt: string; model: { providerID: string; id: string } },
+    { prompt: string; model?: { providerID: string; id: string } },
     string
   >(new Trace(), "opencode", "generation", () => "[]");
   const events = new Events();
@@ -111,6 +111,13 @@ export async function openCodeRuntimeDriver(
       },
       async context({ sessionID }) {
         return nativeTranscript(transcripts.get(sessionID));
+      },
+      // The unset-captureModel route (the default install): generation rides
+      // the session's own model, so the wire call carries no model. Same
+      // ControlledCall as generate.text below, so contract assertions hold
+      // whichever arm a scenario arms.
+      async generate({ prompt }: { sessionID: string; prompt: string }) {
+        return generation.call({ prompt });
       },
     },
     event: { subscribe: (options) => events.subscribe(options?.signal) },

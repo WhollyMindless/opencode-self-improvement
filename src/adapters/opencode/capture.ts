@@ -38,12 +38,20 @@ export function captureTriggerFor(event: unknown): boolean {
 
 export function createOpenCodeCapture(ctx: PluginCtx): MemoryCaptureHost {
   const eventApi = ctx.event;
-  const generateApi = ctx.generate;
+  // The route is chosen by the knob, not by feature detection: an explicit
+  // captureModel rides the host's generate.text; an omitted one rides the
+  // session's own session.generate — the route whose wire request a
+  // session http.request hook can see and rewrite. generateText is defined
+  // exactly when the chosen route's host function exists, so the heartbeat
+  // names the route that will run and a host missing it fails closed.
+  const pinned = ctx.options?.captureModel !== undefined;
+  const generateApi = pinned ? ctx.generate : undefined;
+  const sessionApi = pinned ? undefined : ctx.session;
   return {
     subscribedEvents: CAPTURE_EVENT_TYPES,
     capabilityLabels: {
       turnEndEvents: "event.subscribe",
-      generateText: "generate.text",
+      generateText: pinned ? "generate.text" : "session.generate",
       readTranscript: "session.context",
     },
     turnEndEvents: eventApi?.subscribe
@@ -71,7 +79,19 @@ export function createOpenCodeCapture(ctx: PluginCtx): MemoryCaptureHost {
           );
           return typeof out === "string" ? out : (out?.text ?? "");
         }
-      : undefined,
+      : sessionApi?.generate
+        ? async (input) => {
+            // The unset route carries no model: the call inherits the
+            // session model the runtime resolved for evidence, so
+            // input.model stays evidence-only and never rides the wire.
+            input.signal.throwIfAborted();
+            const out = await sessionApi.generate?.(
+              { sessionID: input.sessionID, prompt: input.prompt },
+              { signal: input.signal },
+            );
+            return typeof out === "string" ? out : (out?.text ?? "");
+          }
+        : undefined,
     defaultModel: async () => {
       const api = ctx.model?.default;
       const d =

@@ -17,6 +17,10 @@ test("OpenCode discovers capture capabilities after hooks finish registering", a
             return "[]";
           },
         };
+        // No options: the omitted-captureModel route, the default install.
+        // The generation capability it needs is session.generate, attached
+        // here like every other late host API.
+        ctx.session!.generate = async () => "[]";
         ctx.session!.context = async () => [];
       },
     },
@@ -28,7 +32,7 @@ test("OpenCode discovers capture capabilities after hooks finish registering", a
     );
     expect(heartbeat?.capture).toBe("on");
     expect(heartbeat?.capabilities).toBe(
-      "[event.subscribe,generate.text,session.context]",
+      "[event.subscribe,session.generate,session.context]",
     );
   } finally {
     if (typeof cleanup === "function") await cleanup();

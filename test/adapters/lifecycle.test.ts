@@ -1,12 +1,13 @@
-import { expect, test } from "bun:test";
+import { expect, spyOn, test } from "bun:test";
 import { createOpenCodeLifecycle } from "../../src/adapters/opencode/lifecycle.ts";
 import type { LifecycleHandlers } from "../../src/host/lifecycle.ts";
 import type { PluginCtx } from "../../src/adapters/opencode/context.ts";
 
-function fixture() {
+function fixture(options?: Record<string, unknown>) {
   const hooks = new Map<string, (event: any) => Promise<void> | void>();
   const disposed: string[] = [];
   const ctx: PluginCtx = {
+    ...(options ? { options } : {}),
     tool: {
       async transform() {},
       async hook(name, cb) {
@@ -319,4 +320,256 @@ test("compaction snapshots normalized public transcript before asynchronous hand
   } finally {
     await registration.dispose();
   }
+});
+
+// ---- the generateOverrides sampling rewrite ---------------------------
+// The knob is optional by construction, so its registration is best-effort
+// and its merge is scoped to kind="generate" and nothing else. The event
+// shape is pinned here, not by the SDK: the installed @opencode/plugin is
+// type-only in this tree, so these fakes are what the mechanism is held to.
+// The real host presents a Fetch Request — .body a one-shot ReadableStream
+// read only through clone().json(), replaced by a rebuilt Request — so the
+// fake mirrors exactly that contract.
+
+const LOCK = {
+  generateOverrides: { options: { temperature: 0, reasoning_effort: "none" } },
+};
+
+const URL = "https://host.test/v1/chat/completions";
+
+function fakeRequest(
+  payload: unknown,
+  opts: { body?: unknown; jsonRejects?: boolean } = {},
+) {
+  return {
+    url: URL,
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    // A truthy stand-in for the one-shot stream: the mechanism must never
+    // read this property, only clone().json().
+    body: opts.body === undefined ? "one-shot-stream" : opts.body,
+    clone() {
+      return {
+        json: () =>
+          opts.jsonRejects
+            ? Promise.reject(new Error("Unexpected end of JSON input"))
+            : Promise.resolve(payload),
+      };
+    },
+  };
+}
+
+test("the http.request rewrite hook registers only with the knob, and disposes with the rest", async () => {
+  const off = fixture();
+  const offRegistration = await createOpenCodeLifecycle(off.ctx).register(
+    handlers(),
+  );
+  expect(off.hooks.has("http.request")).toBe(false);
+  await offRegistration.dispose();
+
+  const on = fixture(LOCK);
+  const onRegistration = await createOpenCodeLifecycle(on.ctx).register(
+    handlers(),
+  );
+  expect(on.hooks.has("http.request")).toBe(true);
+  await onRegistration.dispose();
+  expect(on.disposed).toContain("http.request");
+});
+
+test("the rewrite swaps generate requests for a rebuilt Request carrying the lock", async () => {
+  const f = fixture(LOCK);
+  const registration = await createOpenCodeLifecycle(f.ctx).register(
+    handlers(),
+  );
+  const hook = f.hooks.get("http.request")!;
+
+  // The merge lands on the REPLACED request: the event's .request becomes a
+  // rebuilt Request whose body carries the lock, and untouched fields ride
+  // along. The original event request is never read or mutated in place.
+  const original = fakeRequest({
+    temperature: 0.7,
+    reasoning_effort: "high",
+    model: "x",
+  });
+  const event: { kind: string; request: unknown } = {
+    kind: "generate",
+    request: original,
+  };
+  await hook(event);
+  expect(event.request).not.toBe(original);
+  expect(event.request).toBeInstanceOf(Request);
+  const rebuilt = event.request as Request;
+  expect(rebuilt.url).toBe(URL);
+  expect(rebuilt.method).toBe("POST");
+  expect(await rebuilt.json()).toEqual({
+    temperature: 0,
+    reasoning_effort: "none",
+    model: "x",
+  });
+
+  // Every other kind keeps its request object by identity: the discriminator
+  // the e2e wire log has to prove before merge.
+  for (const kind of ["message", "primary", "title", "compaction", undefined]) {
+    const request = fakeRequest({ temperature: 0.7, reasoning_effort: "high" });
+    const other: { kind: string | undefined; request: unknown } = {
+      kind,
+      request,
+    };
+    await hook(other);
+    expect(other.request).toBe(request);
+  }
+
+  // Bodies the mechanism cannot merge into leave the request untouched,
+  // never guessed at: clone().json() rejecting (not JSON), a non-object
+  // payload, no body, no request at all.
+  const rejects = fakeRequest(null, { jsonRejects: true });
+  const rejEvent: { kind: string; request: unknown } = {
+    kind: "generate",
+    request: rejects,
+  };
+  await hook(rejEvent);
+  expect(rejEvent.request).toBe(rejects);
+  for (const payload of [[1, 2], "plain", null]) {
+    const request = fakeRequest(payload);
+    const bad: { kind: string; request: unknown } = {
+      kind: "generate",
+      request,
+    };
+    await hook(bad);
+    expect(bad.request).toBe(request);
+  }
+  const bodyless = fakeRequest({ temperature: 0.7 }, { body: null });
+  const noBody: { kind: string; request: unknown } = {
+    kind: "generate",
+    request: bodyless,
+  };
+  await hook(noBody);
+  expect(noBody.request).toBe(bodyless);
+  await hook({ kind: "generate" });
+
+  await registration.dispose();
+});
+
+test("the rewrite merges only the fields the mechanism writes", async () => {
+  const f = fixture({ generateOverrides: { options: { temperature: 0.25 } } });
+  const registration = await createOpenCodeLifecycle(f.ctx).register(
+    handlers(),
+  );
+  const hook = f.hooks.get("http.request")!;
+  const event: { kind: string; request: unknown } = {
+    kind: "generate",
+    request: fakeRequest({ temperature: 0.7, reasoning_effort: "high" }),
+  };
+  await hook(event);
+  expect(await (event.request as Request).json()).toEqual({
+    temperature: 0.25,
+    reasoning_effort: "high",
+  });
+  await registration.dispose();
+});
+
+test("a boolean reasoning key in options is ignored, never emitted", async () => {
+  // The host's protocol lowering drops anything that is not a typed
+  // generation setting, and the thinking knob that survives is the string
+  // `reasoning_effort`. A boolean `reasoning` is not it: it must not ride
+  // the wire under a name the host would silently drop.
+  const f = fixture({ generateOverrides: { options: { reasoning: false } } });
+  const registration = await createOpenCodeLifecycle(f.ctx).register(
+    handlers(),
+  );
+  const hook = f.hooks.get("http.request")!;
+  const event: { kind: string; request: unknown } = {
+    kind: "generate",
+    request: fakeRequest({ temperature: 0.7 }),
+  };
+  await hook(event);
+  expect(await (event.request as Request).json()).toEqual({
+    temperature: 0.7,
+  });
+  await registration.dispose();
+});
+
+test("a non-object generateOverrides warns once and registers no hook", async () => {
+  const f = fixture({ generateOverrides: "nope" });
+  const warn = spyOn(console, "warn").mockImplementation(() => {});
+  try {
+    const registration = await createOpenCodeLifecycle(f.ctx).register(
+      handlers(),
+    );
+    expect(f.hooks.has("http.request")).toBe(false);
+    expect(
+      warn.mock.calls.filter(([message]) =>
+        String(message).includes("generate sampling rewrite is off"),
+      ),
+    ).toHaveLength(1);
+    await registration.dispose();
+  } finally {
+    warn.mockRestore();
+  }
+});
+
+test("generateOverrides without an options object warns once and registers no hook", async () => {
+  // The lock lives under `options`; a knob object that does not carry it
+  // cannot merge anything, so it must not register a hook that does nothing.
+  const f = fixture({ generateOverrides: { temperature: 0 } });
+  const warn = spyOn(console, "warn").mockImplementation(() => {});
+  try {
+    const registration = await createOpenCodeLifecycle(f.ctx).register(
+      handlers(),
+    );
+    expect(f.hooks.has("http.request")).toBe(false);
+    expect(
+      warn.mock.calls.filter(([message]) =>
+        String(message).includes("generate sampling rewrite is off"),
+      ),
+    ).toHaveLength(1);
+    await registration.dispose();
+  } finally {
+    warn.mockRestore();
+  }
+});
+
+test("a failing http.request registration warns and keeps plugin setup alive", async () => {
+  // The knob is optional by construction: a host that does not know the
+  // hook name must not take setup down for everyone who set it.
+  const f = fixture(LOCK);
+  const realHook = f.ctx.session!.hook.bind(f.ctx.session);
+  f.ctx.session!.hook = async (name, cb) => {
+    if (name === "http.request") throw new Error("unknown hook name");
+    return realHook(name, cb);
+  };
+  const warn = spyOn(console, "warn").mockImplementation(() => {});
+  try {
+    const registration = await createOpenCodeLifecycle(f.ctx).register(
+      handlers(),
+    );
+    expect(f.hooks.has("context")).toBe(true);
+    expect(f.hooks.has("http.request")).toBe(false);
+    expect(
+      warn.mock.calls.filter(([message]) =>
+        String(message).includes("generate sampling rewrite is off"),
+      ),
+    ).toHaveLength(1);
+    await registration.dispose();
+  } finally {
+    warn.mockRestore();
+  }
+});
+
+test("a disposed rewrite hook ignores late generate requests", async () => {
+  const f = fixture(LOCK);
+  const registration = await createOpenCodeLifecycle(f.ctx).register(
+    handlers(),
+  );
+  const hook = f.hooks.get("http.request")!;
+  await registration.dispose();
+  // The abort entry check: after disposal the hook is inert even for a
+  // generate request it could otherwise rewrite.
+  const request = fakeRequest({ temperature: 0.7 });
+  const event: { kind: string; request: unknown } = {
+    kind: "generate",
+    request,
+  };
+  await hook(event);
+  expect(event.request).toBe(request);
 });
