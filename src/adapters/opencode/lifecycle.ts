@@ -7,6 +7,7 @@ import {
   writePullIntoResult,
 } from "./delivery.ts";
 import { sessionIdentityEvent, sessionUsageEvent } from "./observations.ts";
+import { parseGenerateSampling } from "./sampling.ts";
 import { decodeTranscript } from "./transcript.ts";
 
 const string = (value: unknown) =>
@@ -25,58 +26,6 @@ function modelRef(model: any) {
   const providerID = string(model?.providerID)?.trim();
   const id = string(model?.id)?.trim();
   return providerID && id ? { providerID, id } : undefined;
-}
-
-// The sampling lock an explicit `generateOverrides` knob restores on the
-// wire for the unset-captureModel route: only the fields the mechanism
-// writes are accepted, so the knob can never carry a field that silently
-// does nothing. There is deliberately NO providerID scope: capture inherits
-// the session's model, and a provider filter would skip the lock for every
-// provider the session does not name.
-interface GenerateSampling {
-  temperature?: number;
-  // Wire names verbatim: the host's protocol lowering keeps only typed
-  // generation settings, and the thinking knob that survives is snake_case
-  // `reasoning_effort` (e.g. "none") — a camelCase or invented field name
-  // would never reach the wire.
-  reasoning_effort?: string;
-}
-
-/**
- * undefined = knob absent; malformed = present but the shape the mechanism
- * merges cannot be read; lock = the sampling to rewrite with. The knob is
- * `{ options: { temperature?, reasoning_effort? } }`; providerID is not part
- * of it (see the GenerateSampling comment above).
- */
-function parseGenerateSampling(
-  options: Record<string, unknown> | undefined,
-):
-  | { kind: "absent" }
-  | { kind: "malformed"; message: string }
-  | { kind: "lock"; sampling: GenerateSampling } {
-  const raw = options?.generateOverrides;
-  if (raw === undefined) return { kind: "absent" };
-  if (typeof raw !== "object" || raw === null || Array.isArray(raw))
-    return {
-      kind: "malformed",
-      message: "generateOverrides is not an object",
-    };
-  const fields = (raw as { options?: unknown }).options;
-  if (typeof fields !== "object" || fields === null || Array.isArray(fields))
-    return {
-      kind: "malformed",
-      message: "generateOverrides.options is not an object",
-    };
-  const sampling: GenerateSampling = {};
-  const opts = fields as {
-    temperature?: unknown;
-    reasoning_effort?: unknown;
-  };
-  if (typeof opts.temperature === "number" && Number.isFinite(opts.temperature))
-    sampling.temperature = opts.temperature;
-  if (typeof opts.reasoning_effort === "string")
-    sampling.reasoning_effort = opts.reasoning_effort;
-  return { kind: "lock", sampling };
 }
 
 /** OpenCode owns payload translation, mutable delivery surfaces and subscriptions. */

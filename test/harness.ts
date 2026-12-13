@@ -11,10 +11,11 @@
 //     listener by default plus auto-capture when enabled).
 //     The test calls push(event) to feed the plugin's `for await` loops; they
 //     park between events and wake on push, on abort, or on close().
-//   - `capture.generate`: canned generate reply + call log. Shared by both
-//     capture routes: `generate.text` (an explicit captureModel) and
-//     `session.generate` (the omitted-captureModel route, which carries no
-//     model — its calls log `model: undefined`).
+//   - `capture.generate`: canned generate reply + call log. Shared by the
+//     capture arms: `generate.text` serves the explicit-captureModel arm and
+//     the bounded unset arm (no generateOverrides lock); `session.generate`
+//     serves only the lock arm (which carries no model — its calls log
+//     `model: undefined`).
 //   - `capture.context`: canned session.context messages + call log.
 //   - `cleanup`: whatever setup() returned (no-op when it returned nothing).
 
@@ -164,9 +165,9 @@ export async function loadPlugin(
         capture.session.getCalls.push(String(input?.sessionID ?? ""));
         return capture.session.row;
       },
-      // The omitted-captureModel route. Same seams and call log as
-      // generate.text; the wire call carries no model (the session model is
-      // inherited), so logged calls have `model: undefined`.
+      // The lock arm (generateOverrides set, captureModel unset). Same seams
+      // and call log as generate.text; the wire call carries no model (the
+      // session model is inherited), so logged calls have `model: undefined`.
       generate: async (input: any) => {
         capture.generate.calls.push({
           prompt: String(input?.prompt ?? ""),

@@ -167,9 +167,9 @@ describe("capture model inheritance", () => {
       data: { sessionID: "ses-inherit" },
     });
     await waitFor(() => loaded.capture.generate.calls.length === 1);
-    // The unset route carries no model on the wire — the call inherits the
-    // session model — so the resolved ref is asserted where it now lives:
-    // the evidence model= lines. auto_capture_start is written synchronously
+    // The no-knob route rides the bounded generate.text arm, and the
+    // resolved ref is asserted where it now lives: the evidence model=
+    // lines. auto_capture_start is written synchronously
     // right before the model call, so it is on file by now; the start line
     // keys the session on `sid` (see capture-start-observable.test.ts).
     const start = evidence().find(
@@ -195,8 +195,8 @@ describe("capture model inheritance", () => {
       data: { sessionID: "ses-default" },
     });
     await waitFor(() => loaded.capture.generate.calls.length === 1);
-    // Same as the session-ref test above: the unset route carries no model
-    // on the wire, so the resolved ref is read off the evidence model=.
+    // Same as the session-ref test above: the resolved ref is read off the
+    // evidence model= lines (written on every arm).
     const start = evidence().find(
       (l) => l.ev === "auto_capture_start" && l.sid === "ses-default",
     );
@@ -373,12 +373,13 @@ describe("plugin_load heartbeat", () => {
   test("armed with NO captureModel: capture=on, the inherited-model arm", async () => {
     // Omitted is a valid arm now: the capture inherits per session. Only an
     // explicit malformed string is invalid_model (the test above). The
-    // capabilities name the route the arm rides: session.generate.
+    // capabilities name the arm the route rides: the default install is the
+    // bounded generate.text arm (no generateOverrides lock).
     const loaded = await loadCapturePlugin({ autoCapture: true });
     const line = heartbeat();
     expect(line?.capture).toBe("on");
     expect(String(line?.capabilities)).toBe(
-      "[event.subscribe,session.generate,session.context]",
+      "[event.subscribe,generate.text,session.context]",
     );
     await loaded.cleanup();
   });

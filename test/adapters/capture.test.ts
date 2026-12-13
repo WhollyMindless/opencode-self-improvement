@@ -137,17 +137,25 @@ test("generation offers cancellation to a supporting host and refuses an already
   expect(calls).toBe(1);
 });
 
-// The omitted-captureModel route: generation rides the session's own
-// session.generate, which carries no model — the wire call inherits the
-// session model the runtime resolved for evidence. The route is chosen by
-// the knob, not by feature detection: each side is undefined when the
-// OTHER route's function is the only one present, so the heartbeat names
-// the route that will actually run and a host missing it fails closed.
-test("the unset route rides session.generate with the session's receiver and no model on the wire", async () => {
+// The three arms of the capture route. The lock is the only thing that
+// pulls the route onto the session's own session.generate — the arm a
+// session http.request hook can see; an absent or malformed knob stays on
+// the bounded generate.text arm (the base route), because a knob that
+// cannot lock must not buy the session pipeline's context. The arm is
+// chosen by the knob, not by feature detection: each side is undefined when
+// the OTHER arm's function is the only one present, so the heartbeat names
+// the arm that will actually run and a host missing it fails closed.
+
+const LOCK_OPTIONS = {
+  generateOverrides: { options: { temperature: 0, reasoning_effort: "none" } },
+};
+
+test("the lock arm rides session.generate with the session's receiver and no model on the wire", async () => {
   const ctx: PluginCtx = {
+    options: LOCK_OPTIONS,
     session: {
       async hook() {},
-      // Present on purpose: the unset route ignores it entirely.
+      // Present on purpose: the bounded arm would ignore it entirely.
       async generate(input, options) {
         expect(this).toBe(ctx.session!);
         expect(input).toEqual({ sessionID: "s", prompt: "mine" });
@@ -157,7 +165,7 @@ test("the unset route rides session.generate with the session's receiver and no 
     },
     generate: {
       async text() {
-        throw new Error("the pinned route must not run");
+        throw new Error("the lock arm must not run");
       },
     },
   };
@@ -165,7 +173,7 @@ test("the unset route rides session.generate with the session's receiver and no 
   expect(host.capabilityLabels?.generateText).toBe("session.generate");
   const input = {
     sessionID: "s",
-    // Evidence-only on this route: it must never reach the wire call.
+    // Evidence-only on this arm: it must never reach the wire call.
     model: { providerID: "p", id: "m" },
     prompt: "mine",
     signal: new AbortController().signal,
@@ -177,18 +185,91 @@ test("the unset route rides session.generate with the session's receiver and no 
   expect(await host.generateText!(input)).toBe("");
 });
 
-test("each route's generation is defined exactly when its own host function exists", async () => {
-  // Unset route, no session.generate: generate.text alone fails closed.
-  const unsetMissing = createOpenCodeCapture({
+test("unset without a lock rides the bounded generate.text with the resolved model and never calls session.generate", async () => {
+  // The route regression pin: the default install sends the bounded
+  // extraction request — not the session's agent pipeline — with the
+  // model the runtime resolved, exactly the base route.
+  const ctx: PluginCtx = {
+    session: {
+      async hook() {},
+      async generate() {
+        throw new Error("the bounded arm must not ride session.generate");
+      },
+    },
+    generate: {
+      async text(input) {
+        expect(input.model).toEqual({ providerID: "p", id: "m" });
+        expect(input.prompt).toBe("mine");
+        return "[]";
+      },
+    },
+  };
+  const host = createOpenCodeCapture(ctx);
+  expect(host.capabilityLabels?.generateText).toBe("generate.text");
+  const input = {
+    sessionID: "s",
+    model: { providerID: "p", id: "m" },
+    prompt: "mine",
+    signal: new AbortController().signal,
+  };
+  expect(await host.generateText!(input)).toBe("[]");
+});
+
+test("a malformed knob takes the bounded arm, not session.generate", async () => {
+  // A knob that cannot lock must not buy the session pipeline's context:
+  // lifecycle has already warned and left the rewrite off, and the route
+  // stays on the bounded generate.text arm.
+  const ctx: PluginCtx = {
+    options: { generateOverrides: "nope" },
+    session: {
+      async hook() {},
+      async generate() {
+        throw new Error("the malformed arm must not ride session.generate");
+      },
+    },
+    generate: {
+      async text() {
+        return "[]";
+      },
+    },
+  };
+  const host = createOpenCodeCapture(ctx);
+  expect(host.capabilityLabels?.generateText).toBe("generate.text");
+  const input = {
+    sessionID: "s",
+    model: { providerID: "p", id: "m" },
+    prompt: "mine",
+    signal: new AbortController().signal,
+  };
+  expect(await host.generateText!(input)).toBe("[]");
+});
+
+test("each arm's generation is defined exactly when its own host function exists", async () => {
+  // Bounded arm (unset, no knob), no generate.text: fails closed even
+  // though session.generate is present — the arm the knob chose is the one
+  // that must exist.
+  const boundedMissing = createOpenCodeCapture({
+    session: {
+      async hook() {},
+      async generate() {
+        return "[]";
+      },
+    },
+  });
+  expect(boundedMissing.generateText).toBeUndefined();
+  expect(boundedMissing.capabilityLabels?.generateText).toBe("generate.text");
+  // Lock arm, no session.generate: generate.text alone fails closed.
+  const lockMissing = createOpenCodeCapture({
+    options: LOCK_OPTIONS,
     generate: {
       async text() {
         return "[]";
       },
     },
   });
-  expect(unsetMissing.generateText).toBeUndefined();
-  expect(unsetMissing.capabilityLabels?.generateText).toBe("session.generate");
-  // Pinned route, no generate.text: session.generate alone fails closed.
+  expect(lockMissing.generateText).toBeUndefined();
+  expect(lockMissing.capabilityLabels?.generateText).toBe("session.generate");
+  // Pinned arm, no generate.text: session.generate alone fails closed.
   const pinnedMissing = createOpenCodeCapture({
     options: { captureModel: "p/m" },
     session: {
@@ -200,8 +281,9 @@ test("each route's generation is defined exactly when its own host function exis
   });
   expect(pinnedMissing.generateText).toBeUndefined();
   expect(pinnedMissing.capabilityLabels?.generateText).toBe("generate.text");
-  // Both present: the knob still chooses the route.
-  const both = createOpenCodeCapture({
+  // All present: the knob still chooses the arm.
+  const lockedAll = createOpenCodeCapture({
+    options: LOCK_OPTIONS,
     session: {
       async hook() {},
       async generate() {
@@ -214,16 +296,32 @@ test("each route's generation is defined exactly when its own host function exis
       },
     },
   });
-  expect(both.capabilityLabels?.generateText).toBe("session.generate");
+  expect(lockedAll.capabilityLabels?.generateText).toBe("session.generate");
+  // Unset without a lock: bounded, even with session.generate present.
+  const boundedAll = createOpenCodeCapture({
+    session: {
+      async hook() {},
+      async generate() {
+        return "[]";
+      },
+    },
+    generate: {
+      async text() {
+        return "[]";
+      },
+    },
+  });
+  expect(boundedAll.capabilityLabels?.generateText).toBe("generate.text");
 });
 
-test("the unset route refuses an already aborted request without calling the host", async () => {
+test("the lock arm refuses an already aborted request without calling the host", async () => {
   // The pinned SDK is proven to drop in-flight generate.text cancellation
   // (sdk-cancellation.test.ts); the same is assumed here, so this pins the
   // cooperative ENTRY check, not in-flight cancellation.
   const controller = new AbortController();
   let calls = 0;
   const host = createOpenCodeCapture({
+    options: LOCK_OPTIONS,
     session: {
       async hook() {},
       async generate() {

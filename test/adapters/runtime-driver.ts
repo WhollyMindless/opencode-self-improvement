@@ -112,10 +112,9 @@ export async function openCodeRuntimeDriver(
       async context({ sessionID }) {
         return nativeTranscript(transcripts.get(sessionID));
       },
-      // The unset-captureModel route (the default install): generation rides
-      // the session's own model, so the wire call carries no model. Same
-      // ControlledCall as generate.text below, so contract assertions hold
-      // whichever arm a scenario arms.
+      // The lock arm only (generateOverrides set, captureModel unset): the
+      // default install rides generate.text below. Same ControlledCall, so
+      // contract assertions hold whichever arm a scenario arms.
       async generate({ prompt }: { sessionID: string; prompt: string }) {
         return generation.call({ prompt });
       },
