@@ -779,6 +779,68 @@ describe("epoch freeze (cache-safe injection)", () => {
     expect(after).not.toContain(approval);
   });
 
+  test("a chained sibling correction delivers the active successor", async () => {
+    const blue =
+      "The widget deployment uses the blue release lane for staging.";
+    const green =
+      "The widget deployment uses the green release lane for staging.";
+    const silver =
+      "The widget deployment uses the silver release lane for staging.";
+    const id = seed("pattern", "deploy", blue, {
+      ts: "2026-10-01T09:00:00.000Z",
+    });
+    const loaded = await loadPlugin(liveRoot);
+    const sid = "ses-chain-reader";
+    const before = await deliveredBlock(
+      loaded,
+      sid,
+      "widget deployment release lane staging",
+    );
+    expect(before).toContain(blue);
+    // A sibling makes TWO corrections between reads: blue -> green -> silver.
+    // The active fact ends two hops past the freeze boundary.
+    const sib = "ses-chain-sibling";
+    const greenTs = await updateDeployment(loaded, sib, id, green);
+    await updateDeployment(loaded, sib, greenTs, silver);
+    // The reader asks the same question again. The pure-addition check must
+    // follow the supersession chain, not look one step back, or the active
+    // successor is misread as a foreign addition and withheld (empty block).
+    const after = await deliveredBlock(
+      loaded,
+      sid,
+      "widget deployment release lane staging",
+    );
+    expect(after).toContain(silver);
+  });
+
+  test("blocking a held predecessor does not admit a withheld sibling write", async () => {
+    const old = "The widget deployment uses the blue release lane for staging.";
+    const corrected =
+      "The widget deployment uses the green release lane for staging.";
+    const approval = "Staging approval requires the release lane sign-off.";
+    const id = seed("pattern", "deploy", old, {
+      ts: "2026-10-01T09:00:00.000Z",
+    });
+    const loaded = await loadPlugin(liveRoot);
+    const sid = "ses-revoke-leak";
+    const before = await deliveredBlock(
+      loaded,
+      sid,
+      "widget deployment release lane staging",
+    );
+    expect(before).toContain(old);
+    // The reader's own correction: the pre-update bytes are held.
+    await updateDeployment(loaded, sid, id, corrected);
+    // A sibling's unrelated pure addition, withheld while the correction is held.
+    await rememberAs("ses-sibling", "pattern", "staging", approval);
+    expect(await deliveredContextBlock(loaded, sid)).not.toContain(approval);
+    // Block the held predecessor. This revokes the hold; revocation must NOT
+    // skip the foreign filter and let the withheld sibling write in.
+    await addBlock(id, "withdraw predecessor");
+    const after = await deliveredContextBlock(loaded, sid);
+    expect(after).not.toContain(approval);
+  });
+
   test("a foreign write does not turn a prompt change into a cache bust", async () => {
     seed("pattern", "build", "Run the build with make all from the repo root.");
     const loaded = await loadPlugin(liveRoot);

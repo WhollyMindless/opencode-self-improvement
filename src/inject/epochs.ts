@@ -545,25 +545,40 @@ export function createInjectionEpochs({
     // the freeze is always strictly past it, even in the same millisecond the
     // bytes froze — a wall-clock tie would let the row slip through and bust.
     const mine = authoredFor(sid);
-    const foreignAdds =
-      cached && !revoked
-        ? new Set(
-            mems
-              .filter((m) => !mine.has(m.ts) && m.ts > cached.frozenStoreAt)
-              .map((m) => m.ts),
-          )
-        : new Set<string>();
-    // Foreign PURE additions: foreign rows that supersede no row present at the
-    // freeze. A foreign row that supersedes a pre-existing row is a correction —
-    // corrections stay visible and bust on purpose — so it is not a pure
-    // addition. Only pure additions are held out when an unrelated change forces
-    // a rebuild (a block, a retirement), so blocking one row cannot smuggle a
-    // withheld foreign write into the delivered bytes.
+    // Foreign rows are isolated even when a held predecessor is revoked (the
+    // reader's own hold breaks, but that says nothing about foreign writes):
+    // a foreign pure addition is pulled, never pushed, revoked or not.
+    const foreignAdds = cached
+      ? new Set(
+          mems
+            .filter((m) => !mine.has(m.ts) && m.ts > cached.frozenStoreAt)
+            .map((m) => m.ts),
+        )
+      : new Set<string>();
+    // Foreign PURE additions: foreign rows that are not the active successor of
+    // any row present at the freeze. A foreign row that continues a pre-freeze
+    // supersession chain is a correction — corrections stay visible and bust on
+    // purpose — so it is not a pure addition, no matter how many hops the chain
+    // runs (blue -> green -> silver). Only pure additions are held out when an
+    // unrelated change forces a rebuild (a block, a retirement), so blocking one
+    // row cannot smuggle a withheld foreign write into the delivered bytes.
     const foreignPureAdds = new Set<string>();
     if (cached && foreignAdds.size) {
       const boundary = cached.frozenStoreAt;
+      const byTs = new Map(store.map((r) => [r.ts, r]));
+      const corrections = new Set<string>();
+      for (const a of store) {
+        if (a.ts > boundary) continue;
+        let cur: Memory | undefined = a;
+        const seen = new Set<string>();
+        while (cur?.superseded_by && !seen.has(cur.ts)) {
+          seen.add(cur.ts);
+          cur = byTs.get(cur.superseded_by);
+        }
+        if (cur) corrections.add(cur.ts);
+      }
       for (const ts of foreignAdds) {
-        if (!store.some((a) => a.ts <= boundary && a.superseded_by === ts)) {
+        if (!corrections.has(ts)) {
           foreignPureAdds.add(ts);
         }
       }
