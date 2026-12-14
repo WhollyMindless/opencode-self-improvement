@@ -1,36 +1,38 @@
 // Per-setup injection epochs. Host event parsing and identity binding stay in
 // index.ts; this module owns frozen bytes, refresh decisions, and their status.
-import { loadAll, malformedCount } from "../store/files/load.ts";
-import { type Memory } from "../store/model/memory.ts";
-import { isInjectable } from "../store/model/predicates.ts";
-import { isVisibleTo, readerFromSid } from "../store/model/visibility.ts";
+
+import { callsFor } from "../capture/triggers.ts";
 import { SESSION_CAP, SessionLru } from "../core/lru.ts";
-import { flattenMemoryText } from "../store/sanitize.ts";
-import {
-  captureEvidenceContext,
-  record,
-  type EvidenceContext,
-} from "../telemetry/record.ts";
-import { systemDigest } from "./digest.ts";
-import { storeVersion } from "./version.ts";
+import { authoredFor } from "../core/state.ts";
 import { isUserGuided, selectRelevant } from "../recall/relevant.ts";
-import {
-  attributeSession,
-  deriveMemoryRefs,
-  type MemoryRefs,
-} from "./attribution.ts";
-import { readLedger, useSignals } from "../telemetry/ledger.ts";
-import { summarizeStore } from "../status/store-summary.ts";
 import {
   emptyStats,
   type Measured,
   type SessionStats,
   type StatusPayload,
 } from "../status/payload.ts";
+import { summarizeStore } from "../status/store-summary.ts";
 import { writeStatus } from "../status/write.ts";
-import { callsFor } from "../capture/triggers.ts";
-import { authoredFor } from "../core/state.ts";
+import { blockedTs } from "../store/blocklist.ts";
+import { loadAll, malformedCount } from "../store/files/load.ts";
+import type { Memory } from "../store/model/memory.ts";
+import { isInjectable } from "../store/model/predicates.ts";
+import { isVisibleTo, readerFromSid } from "../store/model/visibility.ts";
+import { flattenMemoryText } from "../store/sanitize.ts";
 import { currentHarness } from "../telemetry/harness.ts";
+import { readLedger, useSignals } from "../telemetry/ledger.ts";
+import {
+  captureEvidenceContext,
+  type EvidenceContext,
+  record,
+} from "../telemetry/record.ts";
+import {
+  attributeSession,
+  deriveMemoryRefs,
+  type MemoryRefs,
+} from "./attribution.ts";
+import { systemDigest } from "./digest.ts";
+import { storeVersion } from "./version.ts";
 
 interface InjectionEpochOptions {
   budget: number;
@@ -194,6 +196,18 @@ export function createInjectionEpochs({
        */
       prompt: string;
       at: string;
+      /**
+       * The store's high-water timestamp when these bytes froze: the newest row
+       * present at the freeze. The store appends monotonically (a colliding ts
+       * is bumped past the last row), so every row written AFTER this freeze has
+       * a ts strictly greater than it, and every row that was already here has a
+       * ts at or below it. That makes it the exact pre/post-freeze line for the
+       * foreign-adds check below — wall-clock `at` cannot be, because a foreign
+       * write landing in the same millisecond as the freeze would tie it and slip
+       * past a `>` test, busting the prefix. Kept separate from `at`, which is
+       * wall-clock and feeds the status payload.
+       */
+      frozenStoreAt: string;
       reason: "first" | "store_changed" | "prompt_reveal";
       refs: MemoryRefs;
     }
@@ -494,7 +508,7 @@ export function createInjectionEpochs({
       cached.factsGen === factsGen
     )
       return;
-    const built = await buildMemorySection(sid, mems);
+    let built = await buildMemorySection(sid, mems);
     // When the core and relevance block both match, adopt the latest
     // fingerprint and prompt while keeping the delivered bytes.
     if (
@@ -522,8 +536,54 @@ export function createInjectionEpochs({
     // the frozen bytes keep riding. For a verified update, also restore the
     // predecessor the model already saw. Other changes remain visible to the
     // comparison and can still change the bytes.
+    // mine and foreignAdds are needed both inside the block below and at the
+    // fall-through freeze, so they live at function scope. Foreign rows are held
+    // out of the delivered bytes: a foreign write reaches this session by pull
+    // (memory_recall reads the live store), not by moving the prefix. The
+    // boundary is the store high-water at the freeze (`frozenStoreAt`), not
+    // wall-clock `at`: the store appends monotonically, so a foreign write after
+    // the freeze is always strictly past it, even in the same millisecond the
+    // bytes froze — a wall-clock tie would let the row slip through and bust.
+    const mine = authoredFor(sid);
+    // Foreign rows are isolated even when a held predecessor is revoked (the
+    // reader's own hold breaks, but that says nothing about foreign writes):
+    // a foreign pure addition is pulled, never pushed, revoked or not.
+    const foreignAdds = cached
+      ? new Set(
+          mems
+            .filter((m) => !mine.has(m.ts) && m.ts > cached.frozenStoreAt)
+            .map((m) => m.ts),
+        )
+      : new Set<string>();
+    // Foreign PURE additions: foreign rows that are not the active successor of
+    // any row present at the freeze. A foreign row that continues a pre-freeze
+    // supersession chain is a correction — corrections stay visible and bust on
+    // purpose — so it is not a pure addition, no matter how many hops the chain
+    // runs (blue -> green -> silver). Only pure additions are held out when an
+    // unrelated change forces a rebuild (a block, a retirement), so blocking one
+    // row cannot smuggle a withheld foreign write into the delivered bytes.
+    const foreignPureAdds = new Set<string>();
+    if (cached && foreignAdds.size) {
+      const boundary = cached.frozenStoreAt;
+      const byTs = new Map(store.map((r) => [r.ts, r]));
+      const corrections = new Set<string>();
+      for (const a of store) {
+        if (a.ts > boundary) continue;
+        let cur: Memory | undefined = a;
+        const seen = new Set<string>();
+        while (cur?.superseded_by && !seen.has(cur.ts)) {
+          seen.add(cur.ts);
+          cur = byTs.get(cur.superseded_by);
+        }
+        if (cur) corrections.add(cur.ts);
+      }
+      for (const ts of foreignAdds) {
+        if (!corrections.has(ts)) {
+          foreignPureAdds.add(ts);
+        }
+      }
+    }
     if (cached && !revoked) {
-      const mine = authoredFor(sid);
       const extra = new Set(
         mems
           .filter((m) => mine.has(m.ts) && !cached.ownRows.has(m.ts))
@@ -598,6 +658,7 @@ export function createInjectionEpochs({
             mems.filter(
               (m) =>
                 !restored.tips.has(m.ts) &&
+                !foreignAdds.has(m.ts) &&
                 (!extra.has(m.ts) || m.tags?.includes("import")),
             ),
           );
@@ -640,20 +701,20 @@ export function createInjectionEpochs({
             return;
           }
         }
-      } else if (extra.size) {
+      } else if (extra.size || foreignAdds.size) {
         // Counterfactual = the injectable set as it stood at the freeze: drop
-        // the session's post-freeze additions, restore the rows it superseded
-        // (its own curation is information it already has), keep everything
-        // else. A pure-addition diff reproduces the frozen bytes exactly; so
-        // does an own-supersession diff. Another session's write stays in, so
-        // if it moved the bytes the comparison fails and the epoch moves —
-        // store changes from elsewhere are still real, and only the session's
-        // own writes are absorbed. Superseded rows are absent from `mems`
-        // (isInjectable excludes them), so this rebuilds from `store`, not by
-        // filtering `mems`.
+        // the post-freeze additions (the session's own in `extra`, foreign ones
+        // in `foreignAdds`), restore the rows it superseded (its own curation is
+        // information it already has), keep everything else. A pure-addition
+        // diff reproduces the frozen bytes exactly — whether the additions were
+        // the session's own or a foreign session's — so the prefix does not move
+        // for either. Pre-freeze rows that changed (redaction, blocklist,
+        // retirement) keep their ts and stay in, so those still move the prefix.
+        // Superseded rows are absent from `mems` (isInjectable excludes them),
+        // so this rebuilds from `store`, not by filtering `mems`.
         const counterfactual: Memory[] = [];
         for (const row of store) {
-          if (extra.has(row.ts)) continue;
+          if (extra.has(row.ts) || foreignAdds.has(row.ts)) continue;
           if (sessionSuperseded.has(row.ts))
             counterfactual.push({ ...row, superseded_by: undefined });
           else if (isInjectable(row) && isVisibleTo(row, reader))
@@ -681,12 +742,38 @@ export function createInjectionEpochs({
         }
       }
     }
+    // A real change forced this rebuild. If foreign PURE additions are in the
+    // store they still do not ride: freeze the isolated bytes, so withholding
+    // them survives the rebuild. Corrections (not pure additions) stay in.
+    if (foreignPureAdds.size) {
+      built = await buildMemorySection(
+        sid,
+        mems.filter((m) => !foreignPureAdds.has(m.ts)),
+      );
+    }
     // Use ledger: the rows that actually rode the block, credited with
     // the terms the prompt and those rows shared (never the prompt itself).
     // Only once the build is ADOPTED — a discarded rebuild must not credit
     // rows that were already offered under the frozen epoch.
     await noteHits(sid, built.rode, prompt);
     const at = new Date().toISOString();
+    // The freeze line for the foreign-adds check: the newest row that existed at
+    // this freeze, never moving backwards. A later append is bumped past it, so
+    // `> frozenStoreAt` marks exactly the rows written after this freeze. Two
+    // adjustments keep it honest. Blocked rows leave `store` (loadAll filters
+    // them), so the line also takes the newest blocked ts — otherwise a row
+    // blocked at the freeze would sit above the line and its un-blocking would
+    // read as a new foreign write and freeze the restored row out. And the max
+    // with the previous line stops the boundary regressing when the store shrinks.
+    const blocked = await blockedTs();
+    let storeHighWater = "";
+    for (const row of store)
+      if (row.ts > storeHighWater) storeHighWater = row.ts;
+    for (const b of blocked) if (b > storeHighWater) storeHighWater = b;
+    const frozenStoreAt =
+      cached && cached.frozenStoreAt > storeHighWater
+        ? cached.frozenStoreAt
+        : storeHighWater;
     // Which input moved decides the reason: the store outranks the prompt, so
     // a turn that did both is accounted as the (cache-critical) store change.
     const storeMoved = !!cached && cached.version !== version;
@@ -710,6 +797,7 @@ export function createInjectionEpochs({
       holdsCorrection: false,
       prompt,
       at,
+      frozenStoreAt,
       reason,
       refs: built.refs,
     });
