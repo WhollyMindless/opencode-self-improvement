@@ -1,36 +1,37 @@
 // Per-setup injection epochs. Host event parsing and identity binding stay in
 // index.ts; this module owns frozen bytes, refresh decisions, and their status.
-import { loadAll, malformedCount } from "../store/files/load.ts";
-import { type Memory } from "../store/model/memory.ts";
-import { isInjectable } from "../store/model/predicates.ts";
-import { isVisibleTo, readerFromSid } from "../store/model/visibility.ts";
+
+import { callsFor } from "../capture/triggers.ts";
 import { SESSION_CAP, SessionLru } from "../core/lru.ts";
-import { flattenMemoryText } from "../store/sanitize.ts";
-import {
-  captureEvidenceContext,
-  record,
-  type EvidenceContext,
-} from "../telemetry/record.ts";
-import { systemDigest } from "./digest.ts";
-import { storeVersion } from "./version.ts";
+import { authoredFor } from "../core/state.ts";
 import { isUserGuided, selectRelevant } from "../recall/relevant.ts";
-import {
-  attributeSession,
-  deriveMemoryRefs,
-  type MemoryRefs,
-} from "./attribution.ts";
-import { readLedger, useSignals } from "../telemetry/ledger.ts";
-import { summarizeStore } from "../status/store-summary.ts";
 import {
   emptyStats,
   type Measured,
   type SessionStats,
   type StatusPayload,
 } from "../status/payload.ts";
+import { summarizeStore } from "../status/store-summary.ts";
 import { writeStatus } from "../status/write.ts";
-import { callsFor } from "../capture/triggers.ts";
-import { authoredFor } from "../core/state.ts";
+import { loadAll, malformedCount } from "../store/files/load.ts";
+import type { Memory } from "../store/model/memory.ts";
+import { isInjectable } from "../store/model/predicates.ts";
+import { isVisibleTo, readerFromSid } from "../store/model/visibility.ts";
+import { flattenMemoryText } from "../store/sanitize.ts";
 import { currentHarness } from "../telemetry/harness.ts";
+import { readLedger, useSignals } from "../telemetry/ledger.ts";
+import {
+  captureEvidenceContext,
+  type EvidenceContext,
+  record,
+} from "../telemetry/record.ts";
+import {
+  attributeSession,
+  deriveMemoryRefs,
+  type MemoryRefs,
+} from "./attribution.ts";
+import { systemDigest } from "./digest.ts";
+import { storeVersion } from "./version.ts";
 
 interface InjectionEpochOptions {
   budget: number;
@@ -194,6 +195,18 @@ export function createInjectionEpochs({
        */
       prompt: string;
       at: string;
+      /**
+       * The store's high-water timestamp when these bytes froze: the newest row
+       * present at the freeze. The store appends monotonically (a colliding ts
+       * is bumped past the last row), so every row written AFTER this freeze has
+       * a ts strictly greater than it, and every row that was already here has a
+       * ts at or below it. That makes it the exact pre/post-freeze line for the
+       * foreign-adds check below — wall-clock `at` cannot be, because a foreign
+       * write landing in the same millisecond as the freeze would tie it and slip
+       * past a `>` test, busting the prefix. Kept separate from `at`, which is
+       * wall-clock and feeds the status payload.
+       */
+      frozenStoreAt: string;
       reason: "first" | "store_changed" | "prompt_reveal";
       refs: MemoryRefs;
     }
@@ -537,9 +550,13 @@ export function createInjectionEpochs({
       // `extra`; this set is the foreign ones. A pre-freeze row that was edited,
       // redacted, blocklisted or retired keeps its original ts and is in neither
       // set, so safety operations on existing rows still move the prefix.
+      // The boundary is the store high-water at the freeze (`frozenStoreAt`),
+      // not wall-clock `at`: the store appends monotonically, so a foreign write
+      // after the freeze is always strictly past it, even in the same millisecond
+      // the bytes froze — a wall-clock tie would let the row slip through and bust.
       const foreignAdds = new Set(
         mems
-          .filter((m) => !mine.has(m.ts) && m.ts > cached.at)
+          .filter((m) => !mine.has(m.ts) && m.ts > cached.frozenStoreAt)
           .map((m) => m.ts),
       );
       // Rows THIS session retired after the freeze that were ACTIVE in the
@@ -700,6 +717,22 @@ export function createInjectionEpochs({
     // rows that were already offered under the frozen epoch.
     await noteHits(sid, built.rode, prompt);
     const at = new Date().toISOString();
+    // The freeze line for the foreign-adds check: the newest row in the store,
+    // never moving backwards. A later append is bumped past it, so
+    // `> frozenStoreAt` marks exactly the rows written after this freeze. The
+    // max with the previous line matters because the store SHRINKS when a row
+    // is blocklisted (it leaves `store`), and a fresh max would then sit below
+    // the blocked row's ts — making its un-blocking look like a new foreign
+    // write and freezing the restored row out. Carrying the old line forward
+    // keeps a blocked-then-unblocked row on the pre-freeze side of the line.
+    const storeHighWater = store.reduce(
+      (max, row) => (row.ts > max ? row.ts : max),
+      "",
+    );
+    const frozenStoreAt =
+      cached && cached.frozenStoreAt > storeHighWater
+        ? cached.frozenStoreAt
+        : storeHighWater;
     // Which input moved decides the reason: the store outranks the prompt, so
     // a turn that did both is accounted as the (cache-critical) store change.
     const storeMoved = !!cached && cached.version !== version;
@@ -723,6 +756,7 @@ export function createInjectionEpochs({
       holdsCorrection: false,
       prompt,
       at,
+      frozenStoreAt,
       reason,
       refs: built.refs,
     });
