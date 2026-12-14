@@ -708,6 +708,104 @@ describe("epoch freeze (cache-safe injection)", () => {
     expect(epochRecomputes(sid).map((e) => e.reason)).toEqual(["first"]);
   });
 
+  test("a held correction does not admit a sibling's unrelated write", async () => {
+    const old = "The widget deployment uses the blue release lane for staging.";
+    const corrected =
+      "The widget deployment uses the green release lane for staging.";
+    const sibling = "Staging approval requires the release lane sign-off.";
+    const id = seed("pattern", "deploy", old, {
+      ts: "2026-10-01T09:00:00.000Z",
+    });
+    const loaded = await loadPlugin(liveRoot);
+    const sid = "ses-held-sibling";
+    const before = await deliveredBlock(
+      loaded,
+      sid,
+      "widget deployment release lane staging",
+    );
+    expect(before).toContain(old);
+    // The reader's own correction: the pre-update bytes are held.
+    await updateDeployment(loaded, sid, id, corrected);
+    expect(await deliveredContextBlock(loaded, sid)).toBe(before);
+    // A sibling session adds an unrelated row while the correction is held.
+    await rememberAs("ses-sibling", "pattern", "staging", sibling);
+    // No prompt change. The sibling row is foreign and a pure addition, so it is
+    // pulled, not pushed: it must not enter the held bytes and must not bust.
+    expect(await deliveredContextBlock(loaded, sid)).toBe(before);
+    expect(epochRecomputes(sid).map((e) => e.reason)).toEqual(["first"]);
+  });
+
+  test("unblocking a row that was blocked at the freeze reveals it", async () => {
+    const content =
+      "The widget deployment uses the blue release lane for staging.";
+    const ts = seed("pattern", "deploy", content);
+    const loaded = await loadPlugin(liveRoot);
+    const sid = "ses-blocked-at-freeze";
+    // Blocked BEFORE the first prompt, so the freeze never sees the row.
+    await addBlock(ts, "withheld pending review");
+    const blocked = await deliveredBlock(
+      loaded,
+      sid,
+      "widget deployment release lane staging",
+    );
+    expect(blocked).not.toContain(content);
+    // Unblock. The row existed (blocked) at the freeze, so revealing it is a
+    // safety change, not a foreign write: it must come back, not be frozen out.
+    await removeBlock(ts);
+    expect(await deliveredContextBlock(loaded, sid)).toContain(content);
+  });
+
+  test("blocking a visible row does not admit a withheld sibling write", async () => {
+    const deployment =
+      "The widget deployment uses the blue release lane for staging.";
+    const approval = "Staging approval requires the release lane sign-off.";
+    const ts = seed("pattern", "deploy", deployment);
+    const loaded = await loadPlugin(liveRoot);
+    const sid = "ses-block-leak";
+    const before = await deliveredBlock(
+      loaded,
+      sid,
+      "widget deployment release lane staging",
+    );
+    expect(before).toContain(deployment);
+    // A sibling's unrelated row is withheld (a foreign pure addition).
+    await rememberAs("ses-sibling", "pattern", "staging", approval);
+    expect(await deliveredContextBlock(loaded, sid)).not.toContain(approval);
+    // Block the reader's visible row. This forces a rebuild, but the withheld
+    // sibling write must stay out of the delivered bytes.
+    await addBlock(ts, "withdraw deployment");
+    const after = await deliveredContextBlock(loaded, sid);
+    expect(after).not.toContain(deployment);
+    expect(after).not.toContain(approval);
+  });
+
+  test("a foreign write does not turn a prompt change into a cache bust", async () => {
+    seed("pattern", "build", "Run the build with make all from the repo root.");
+    const loaded = await loadPlugin(liveRoot);
+    const sid = "ses-no-bust-pivot";
+    await deliveredBlock(
+      loaded,
+      sid,
+      "how do I run the build from the repo root",
+    );
+    await rememberAs(
+      "ses-sibling",
+      "pattern",
+      "build",
+      "An unrelated foreign row about widget calibration.",
+    );
+    await loaded.sessionHooks["prompt"]!({
+      sessionID: sid,
+      prompt: { text: "a completely different topic" },
+    });
+    await deliveredContextBlock(loaded, sid);
+    // The epoch does not re-score for a prompt, and the foreign write is pulled,
+    // so together they cost no bust. This is the deliberate isolation tradeoff:
+    // a topic pivot is picked up by the next store change or by memory_recall,
+    // never by re-billing the prefix on a prompt alone.
+    expect(epochRecomputes(sid).map((e) => e.reason)).toEqual(["first"]);
+  });
+
   test("a held correction survives a rephrasing and ends when another row enters the block", async () => {
     const old = "The widget deployment uses the blue release lane for staging.";
     const corrected =

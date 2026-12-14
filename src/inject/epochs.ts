@@ -13,6 +13,7 @@ import {
 } from "../status/payload.ts";
 import { summarizeStore } from "../status/store-summary.ts";
 import { writeStatus } from "../status/write.ts";
+import { blockedTs } from "../store/blocklist.ts";
 import { loadAll, malformedCount } from "../store/files/load.ts";
 import type { Memory } from "../store/model/memory.ts";
 import { isInjectable } from "../store/model/predicates.ts";
@@ -507,7 +508,7 @@ export function createInjectionEpochs({
       cached.factsGen === factsGen
     )
       return;
-    const built = await buildMemorySection(sid, mems);
+    let built = await buildMemorySection(sid, mems);
     // When the core and relevance block both match, adopt the latest
     // fingerprint and prompt while keeping the delivered bytes.
     if (
@@ -535,28 +536,42 @@ export function createInjectionEpochs({
     // the frozen bytes keep riding. For a verified update, also restore the
     // predecessor the model already saw. Other changes remain visible to the
     // comparison and can still change the bytes.
+    // mine and foreignAdds are needed both inside the block below and at the
+    // fall-through freeze, so they live at function scope. Foreign rows are held
+    // out of the delivered bytes: a foreign write reaches this session by pull
+    // (memory_recall reads the live store), not by moving the prefix. The
+    // boundary is the store high-water at the freeze (`frozenStoreAt`), not
+    // wall-clock `at`: the store appends monotonically, so a foreign write after
+    // the freeze is always strictly past it, even in the same millisecond the
+    // bytes froze — a wall-clock tie would let the row slip through and bust.
+    const mine = authoredFor(sid);
+    const foreignAdds =
+      cached && !revoked
+        ? new Set(
+            mems
+              .filter((m) => !mine.has(m.ts) && m.ts > cached.frozenStoreAt)
+              .map((m) => m.ts),
+          )
+        : new Set<string>();
+    // Foreign PURE additions: foreign rows that supersede no row present at the
+    // freeze. A foreign row that supersedes a pre-existing row is a correction —
+    // corrections stay visible and bust on purpose — so it is not a pure
+    // addition. Only pure additions are held out when an unrelated change forces
+    // a rebuild (a block, a retirement), so blocking one row cannot smuggle a
+    // withheld foreign write into the delivered bytes.
+    const foreignPureAdds = new Set<string>();
+    if (cached && foreignAdds.size) {
+      const boundary = cached.frozenStoreAt;
+      for (const ts of foreignAdds) {
+        if (!store.some((a) => a.ts <= boundary && a.superseded_by === ts)) {
+          foreignPureAdds.add(ts);
+        }
+      }
+    }
     if (cached && !revoked) {
-      const mine = authoredFor(sid);
       const extra = new Set(
         mems
           .filter((m) => mine.has(m.ts) && !cached.ownRows.has(m.ts))
-          .map((m) => m.ts),
-      );
-      // Post-freeze rows this session did NOT author are foreign additions.
-      // The injected block is this session's own view: a foreign row reaches it
-      // by pull (memory_recall reads the live store), not by moving the prefix,
-      // because moving the prefix re-bills the cache to show a fact the session
-      // neither produced nor was isolated to see. Own additions are already in
-      // `extra`; this set is the foreign ones. A pre-freeze row that was edited,
-      // redacted, blocklisted or retired keeps its original ts and is in neither
-      // set, so safety operations on existing rows still move the prefix.
-      // The boundary is the store high-water at the freeze (`frozenStoreAt`),
-      // not wall-clock `at`: the store appends monotonically, so a foreign write
-      // after the freeze is always strictly past it, even in the same millisecond
-      // the bytes froze — a wall-clock tie would let the row slip through and bust.
-      const foreignAdds = new Set(
-        mems
-          .filter((m) => !mine.has(m.ts) && m.ts > cached.frozenStoreAt)
           .map((m) => m.ts),
       );
       // Rows THIS session retired after the freeze that were ACTIVE in the
@@ -628,6 +643,7 @@ export function createInjectionEpochs({
             mems.filter(
               (m) =>
                 !restored.tips.has(m.ts) &&
+                !foreignAdds.has(m.ts) &&
                 (!extra.has(m.ts) || m.tags?.includes("import")),
             ),
           );
@@ -711,24 +727,34 @@ export function createInjectionEpochs({
         }
       }
     }
+    // A real change forced this rebuild. If foreign PURE additions are in the
+    // store they still do not ride: freeze the isolated bytes, so withholding
+    // them survives the rebuild. Corrections (not pure additions) stay in.
+    if (foreignPureAdds.size) {
+      built = await buildMemorySection(
+        sid,
+        mems.filter((m) => !foreignPureAdds.has(m.ts)),
+      );
+    }
     // Use ledger: the rows that actually rode the block, credited with
     // the terms the prompt and those rows shared (never the prompt itself).
     // Only once the build is ADOPTED — a discarded rebuild must not credit
     // rows that were already offered under the frozen epoch.
     await noteHits(sid, built.rode, prompt);
     const at = new Date().toISOString();
-    // The freeze line for the foreign-adds check: the newest row in the store,
-    // never moving backwards. A later append is bumped past it, so
-    // `> frozenStoreAt` marks exactly the rows written after this freeze. The
-    // max with the previous line matters because the store SHRINKS when a row
-    // is blocklisted (it leaves `store`), and a fresh max would then sit below
-    // the blocked row's ts — making its un-blocking look like a new foreign
-    // write and freezing the restored row out. Carrying the old line forward
-    // keeps a blocked-then-unblocked row on the pre-freeze side of the line.
-    const storeHighWater = store.reduce(
-      (max, row) => (row.ts > max ? row.ts : max),
-      "",
-    );
+    // The freeze line for the foreign-adds check: the newest row that existed at
+    // this freeze, never moving backwards. A later append is bumped past it, so
+    // `> frozenStoreAt` marks exactly the rows written after this freeze. Two
+    // adjustments keep it honest. Blocked rows leave `store` (loadAll filters
+    // them), so the line also takes the newest blocked ts — otherwise a row
+    // blocked at the freeze would sit above the line and its un-blocking would
+    // read as a new foreign write and freeze the restored row out. And the max
+    // with the previous line stops the boundary regressing when the store shrinks.
+    const blocked = await blockedTs();
+    let storeHighWater = "";
+    for (const row of store)
+      if (row.ts > storeHighWater) storeHighWater = row.ts;
+    for (const b of blocked) if (b > storeHighWater) storeHighWater = b;
     const frozenStoreAt =
       cached && cached.frozenStoreAt > storeHighWater
         ? cached.frozenStoreAt
