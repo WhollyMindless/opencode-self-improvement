@@ -1095,7 +1095,7 @@ describe("auto-capture end-to-end (turn end -> gate)", () => {
   // bytes, and the epoch only moved on a request that happened to notice.
   // Promotion now recomputes tracked epochs: the lane-entry evidence exists
   // WITHOUT a further request from the observer.
-  test("a guided promotion moves a frozen epoch of another session", async () => {
+  test("a guided promotion does not move a frozen epoch of another session", async () => {
     const loaded = await loadCapturePlugin({
       autoCapture: true,
       captureModel: "fake/model",
@@ -1133,24 +1133,18 @@ describe("auto-capture end-to-end (turn end -> gate)", () => {
     await waitFor(() =>
       evidence().some((l) => l.ev === "auto_capture_promoted"),
     );
-    // The observer's epoch moved WITHOUT any further observer request.
-    await waitFor(() =>
-      evidence().some(
-        (l) =>
-          l.ev === "epoch_recompute" &&
-          l.session === "ses-obs" &&
-          String(l.guidedSeen) === "1",
-      ),
-    );
+    // Guided promotion calls refreshAll, which recomputes every tracked epoch.
+    // Under isolation the promoted row is foreign to the observer, so its frozen
+    // bytes ride and NO epoch_recompute lands for it: the row is pulled, not
+    // pushed. Give a wrong recompute a beat to land, then assert none did.
+    await sleep(250);
     const moved = evidence().find(
       (l) =>
         l.ev === "epoch_recompute" &&
         l.session === "ses-obs" &&
         String(l.guidedSeen) === "1",
     );
-    expect(String(moved?.reason)).toBe("store_changed");
-    expect(String(moved?.guided)).toBeTruthy();
-    expect(String(moved?.guidedRode)).toBeTruthy();
+    expect(moved).toBeUndefined();
     await loaded.cleanup();
   });
 
