@@ -529,6 +529,19 @@ export function createInjectionEpochs({
           .filter((m) => mine.has(m.ts) && !cached.ownRows.has(m.ts))
           .map((m) => m.ts),
       );
+      // Post-freeze rows this session did NOT author are foreign additions.
+      // The injected block is this session's own view: a foreign row reaches it
+      // by pull (memory_recall reads the live store), not by moving the prefix,
+      // because moving the prefix re-bills the cache to show a fact the session
+      // neither produced nor was isolated to see. Own additions are already in
+      // `extra`; this set is the foreign ones. A pre-freeze row that was edited,
+      // redacted, blocklisted or retired keeps its original ts and is in neither
+      // set, so safety operations on existing rows still move the prefix.
+      const foreignAdds = new Set(
+        mems
+          .filter((m) => !mine.has(m.ts) && m.ts > cached.at)
+          .map((m) => m.ts),
+      );
       // Rows THIS session retired after the freeze that were ACTIVE in the
       // frozen bytes: the row existed when these bytes froze (row.ts <=
       // cached.at) and the supersession chain from it is the session's own —
@@ -640,20 +653,20 @@ export function createInjectionEpochs({
             return;
           }
         }
-      } else if (extra.size) {
+      } else if (extra.size || foreignAdds.size) {
         // Counterfactual = the injectable set as it stood at the freeze: drop
-        // the session's post-freeze additions, restore the rows it superseded
-        // (its own curation is information it already has), keep everything
-        // else. A pure-addition diff reproduces the frozen bytes exactly; so
-        // does an own-supersession diff. Another session's write stays in, so
-        // if it moved the bytes the comparison fails and the epoch moves —
-        // store changes from elsewhere are still real, and only the session's
-        // own writes are absorbed. Superseded rows are absent from `mems`
-        // (isInjectable excludes them), so this rebuilds from `store`, not by
-        // filtering `mems`.
+        // the post-freeze additions (the session's own in `extra`, foreign ones
+        // in `foreignAdds`), restore the rows it superseded (its own curation is
+        // information it already has), keep everything else. A pure-addition
+        // diff reproduces the frozen bytes exactly — whether the additions were
+        // the session's own or a foreign session's — so the prefix does not move
+        // for either. Pre-freeze rows that changed (redaction, blocklist,
+        // retirement) keep their ts and stay in, so those still move the prefix.
+        // Superseded rows are absent from `mems` (isInjectable excludes them),
+        // so this rebuilds from `store`, not by filtering `mems`.
         const counterfactual: Memory[] = [];
         for (const row of store) {
-          if (extra.has(row.ts)) continue;
+          if (extra.has(row.ts) || foreignAdds.has(row.ts)) continue;
           if (sessionSuperseded.has(row.ts))
             counterfactual.push({ ...row, superseded_by: undefined });
           else if (isInjectable(row) && isVisibleTo(row, reader))

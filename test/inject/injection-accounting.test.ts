@@ -152,7 +152,7 @@ test.each([220, 1200])(
   },
 );
 
-test("a discarded self-authored rebuild adds no credit; an adopted rebuild does", async () => {
+test("a self-authored rebuild and a foreign write both add no credit", async () => {
   const original = await seed("azuki calibration keeps widgets aligned");
   const p = await plugin();
   const sid = "ses-accounting-rebuild";
@@ -177,21 +177,22 @@ test("a discarded self-authored rebuild adds no credit; an adopted rebuild does"
   expect((await readLedger()).byRow.has(own)).toBe(false);
   expect((await readStatus(sid))?.recomputes).toBe(1);
 
-  // A foreign write must actually adopt the rebuilt block and resume credit.
-  // This also proves the discarded row was relevant and fit in the budget.
+  // A foreign write is pulled, not pushed: under isolation it does not adopt the
+  // block, so it adds no credit and the frozen bytes ride. The self-authored row
+  // stays out of the block too — it is already in the transcript.
   const foreignText = "azuki calibration records temperature changes";
   const foreign = await seed(foreignText);
   resetHitThrottle();
-  const adopted = await context(p, sid);
-  expect(adopted.join("\n")).toContain(ownText);
-  expect(adopted.join("\n")).toContain(foreignText);
+  const after = await context(p, sid);
+  expect(after).toEqual(frozen);
+  expect(after.join("\n")).not.toContain(ownText);
+  expect(after.join("\n")).not.toContain(foreignText);
   const ledger = await readLedger();
-  expect(ledger.lines).toBe(2);
-  expect(ledger.byRow.get(original)?.count).toBe(2);
-  expect(ledger.byRow.get(own)?.count).toBe(1);
-  expect(ledger.byRow.get(foreign)?.count).toBe(1);
-  expect((await readStatus(sid))?.reason).toBe("store_changed");
-  expect((await readStatus(sid))?.recomputes).toBe(2);
+  expect(ledger.lines).toBe(1);
+  expect(ledger.byRow.get(original)?.count).toBe(1);
+  expect(ledger.byRow.has(own)).toBe(false);
+  expect(ledger.byRow.has(foreign)).toBe(false);
+  expect((await readStatus(sid))?.recomputes).toBe(1);
 });
 
 test("context without an epoch does not count as abstention, before a prompt or after compaction", async () => {

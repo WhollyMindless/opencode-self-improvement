@@ -153,24 +153,25 @@ describe("the bytes handed to the host each turn", () => {
     expect(status?.stats?.storeMoves).toBe(0);
   });
 
-  test("a write that reaches the block moves both counts", async () => {
+  test("a foreign write moves neither delivered bytes nor the counts", async () => {
     seedAt("2026-10-01T09:00:00.000Z", "pattern", "build", ROW_A);
     seedAt("2026-10-05T09:00:00.000Z", "pattern", "deploy", ROW_B);
     const loaded = await loadPlugin(liveRoot);
     const sid = "ses-delivered-write";
 
     const before = await deliveredParts(loaded, sid, PROMPT_AB);
+    // A foreign write after the freeze: under isolation it is pulled, not
+    // pushed, so it moves neither the delivered bytes nor either count. The
+    // prompt is held constant so the store write is the only variable.
     seedAt(new Date().toISOString(), "pattern", "release", ROW_OMEGA);
     const after = await deliveredParts(loaded, sid, PROMPT_AB);
 
-    // A store write is still delivered: the split is an account, not a freeze.
-    expect(after.join("\u0000")).not.toBe(before.join("\u0000"));
-    expect(blockOf(after)).toContain(ROW_OMEGA);
-    expect(bytesOf(after)).toBeGreaterThan(bytesOf(before));
-    expect(recomputeReasons(sid)).toEqual(["first", "store_changed"]);
+    expect(after.join("\u0000")).toBe(before.join("\u0000"));
+    expect(blockOf(after)).not.toContain(ROW_OMEGA);
+    expect(bytesOf(after)).toBe(bytesOf(before));
+    expect(recomputeReasons(sid)).toEqual(["first"]);
     const status = await readStatus(sid);
-    expect(status?.stats?.storeMoves).toBe(1);
-    expect(status?.stats?.invalidations ?? 0).toBe(1);
-    expect(status?.stats?.lastInvalidation?.reason).toBe("store_changed");
+    expect(status?.stats?.storeMoves ?? 0).toBe(0);
+    expect(status?.stats?.invalidations ?? 0).toBe(0);
   });
 });

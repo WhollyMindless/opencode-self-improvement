@@ -307,7 +307,7 @@ describe("epoch freeze (cache-safe injection)", () => {
     expect(String(recomputes[0].reason)).toBe("first");
   });
 
-  test("case 2: a new memory in the store invalidates the epoch and the block changes", async () => {
+  test("case 2: a new foreign memory does not move the epoch; it is pulled", async () => {
     seed("pattern", "build", "alpha builds run make all");
     const loaded = await loadPlugin(liveRoot);
 
@@ -329,12 +329,13 @@ describe("epoch freeze (cache-safe injection)", () => {
       "ses-store",
       "how do alpha builds run",
     );
-    expect(after).not.toBe(before);
-    expect(after).toContain("make release");
+    // A foreign write is pulled, not pushed: the frozen bytes ride unchanged.
+    expect(after).toBe(before);
+    expect(after).not.toContain("make release");
 
     const recomputes = epochRecomputes("ses-store");
-    expect(recomputes.length).toBe(2);
-    expect(String(recomputes[1].reason)).toBe("store_changed");
+    expect(recomputes.length).toBe(1);
+    expect(String(recomputes[0].reason)).toBe("first");
   });
 
   test("a hand-redacted row is refreshed on the next model request without a new prompt", async () => {
@@ -516,34 +517,44 @@ describe("epoch freeze (cache-safe injection)", () => {
     ]);
   });
 
-  test("a write that IS injected busts exactly once, then the new bytes freeze", async () => {
+  test("a foreign write does not move the prefix; the frozen bytes ride", async () => {
     seed("pattern", "build", "Run the build with make all from the repo root.");
     const loaded = await loadPlugin(liveRoot);
-    await deliveredBlock(
+    const before = await deliveredBlock(
       loaded,
       "ses-real",
       "how do I run the build from the repo root",
     );
 
+    // A write from outside this session carries no author, so it is foreign:
+    // under isolation it is pulled (memory_recall reads the live store), not
+    // pushed into the prefix. The frozen bytes ride unchanged.
     seed(
       "pattern",
       "build",
       "The build now runs make release from the repo root after the toolchain switch.",
     );
-    const changed = await deliveredSystem(loaded, "ses-real");
-    expect(changed).toContain("make release");
-    expect(epochRecomputes("ses-real").map((e) => e.reason)).toEqual([
-      "first",
-      "store_changed",
-    ]);
+    const after = await deliveredBlock(
+      loaded,
+      "ses-real",
+      "how do I run the build from the repo root",
+    );
+    expect(after).toBe(before);
+    expect(after).not.toContain("make release");
+    expect(epochRecomputes("ses-real").map((e) => e.reason)).toEqual(["first"]);
 
-    // The fresh bytes then ride every later request unchanged.
-    expect(await deliveredSystem(loaded, "ses-real")).toBe(changed);
-    expect(await deliveredSystem(loaded, "ses-real")).toBe(changed);
-    expect(epochRecomputes("ses-real").length).toBe(2);
+    // The frozen bytes keep riding every later request unchanged.
+    expect(
+      await deliveredBlock(
+        loaded,
+        "ses-real",
+        "how do I run the build from the repo root",
+      ),
+    ).toBe(before);
+    expect(epochRecomputes("ses-real").length).toBe(1);
   });
 
-  test("two writes before the next request produce ONE bust, not two", async () => {
+  test("two foreign writes before the next request bust nothing", async () => {
     seed("pattern", "build", "Run the build with make all from the repo root.");
     const loaded = await loadPlugin(liveRoot);
     await deliveredBlock(
@@ -564,11 +575,10 @@ describe("epoch freeze (cache-safe injection)", () => {
     );
     await deliveredSystem(loaded, "ses-batch");
 
-    // The prefix is compared once per request, so a burst of writes costs the
-    // session a single re-prefill.
+    // Foreign writes are pulled, not pushed: a burst of them costs the session
+    // no re-prefill at all, because none of them move the prefix.
     expect(epochRecomputes("ses-batch").map((e) => e.reason)).toEqual([
       "first",
-      "store_changed",
     ]);
   });
 
@@ -668,11 +678,11 @@ describe("epoch freeze (cache-safe injection)", () => {
     expect(epochRecomputes(sid).map((e) => e.reason)).toEqual(["first"]);
   });
 
-  test("a memory ANOTHER session wrote still lands on the next request", async () => {
+  test("a memory ANOTHER session wrote does not land in the block; it is pulled", async () => {
     seed("pattern", "build", "Run the build with make all from the repo root.");
     const loaded = await loadPlugin(liveRoot);
     const sid = "ses-observer";
-    await deliveredBlock(
+    const before = await deliveredBlock(
       loaded,
       sid,
       "how do I run the build from the repo root",
@@ -685,13 +695,17 @@ describe("epoch freeze (cache-safe injection)", () => {
       "The build now runs make release from the repo root after the toolchain switch.",
     );
 
-    // Not this session's thought: it has never seen it, so it must ride.
-    const after = await deliveredSystem(loaded, sid);
-    expect(after).toContain("make release");
-    expect(epochRecomputes(sid).map((e) => e.reason)).toEqual([
-      "first",
-      "store_changed",
-    ]);
+    // Another session's thought is foreign to this one. Under isolation it is
+    // pulled (memory_recall reads the live store), not pushed into the prefix,
+    // so the frozen bytes ride and the new row is not delivered here.
+    const after = await deliveredBlock(
+      loaded,
+      sid,
+      "how do I run the build from the repo root",
+    );
+    expect(after).toBe(before);
+    expect(after).not.toContain("make release");
+    expect(epochRecomputes(sid).map((e) => e.reason)).toEqual(["first"]);
   });
 
   test("a held correction survives a rephrasing and ends when another row enters the block", async () => {
@@ -938,49 +952,35 @@ describe("epoch freeze (cache-safe injection)", () => {
     expect(fresh).not.toContain(refined);
   });
 
-  test("retiring a riding row without a verified replacement still busts", async () => {
-    seed("pattern", "build", "Run the build with make all from the repo root.");
-    const loaded = await loadPlugin(liveRoot);
-    const sid = "ses-correct";
-    await deliveredBlock(
-      loaded,
-      sid,
-      "how do I deploy the build from the repo root",
-    );
-    const own = await rememberAs(
-      sid,
-      "pattern",
-      "deploy",
-      "Deploy the build with make ship from the repo root.",
-    );
-
-    // A foreign write adopts the epoch, which finally brings this session's own
-    // row into the bytes it rides.
-    await rememberAs(
-      "ses-other",
+  test("retiring a riding row still busts so the store stops vouching for it", async () => {
+    const riding = seed(
       "pattern",
       "build",
-      "The build now runs make release from the repo root.",
+      "Run the build with make all from the repo root.",
     );
-    const riding = await deliveredSystem(loaded, sid);
-    expect(riding).toContain("make ship");
-    expect(epochRecomputes(sid).map((e) => e.reason)).toEqual([
-      "first",
-      "store_changed",
-    ]);
+    const loaded = await loadPlugin(liveRoot);
+    const sid = "ses-correct";
+    // The row rides the frozen block from the first request.
+    const before = await deliveredBlock(
+      loaded,
+      sid,
+      "how do I run the build from the repo root",
+    );
+    expect(before).toContain("make all");
 
-    // Now the session retires that riding row. The model knows the OLD fact, so
-    // freezing here would leave the store silently vouching for something it has
-    // already superseded — a correction is not "already in the transcript".
-    await markSuperseded(own, {
+    // The session retires the row it is riding. The model already holds the old
+    // fact, so freezing here would leave the store silently vouching for
+    // something superseded — a correction is not "already in the transcript".
+    // A retirement edits a pre-freeze row in place, so it is not a foreign
+    // addition and still moves the prefix.
+    await markSuperseded(riding, {
       superseded_by: "2026-01-01T00:00:00.000Z",
       reason: "test correction",
     });
     const fixed = await deliveredSystem(loaded, sid);
-    expect(fixed).not.toContain("make ship");
+    expect(fixed).not.toContain("make all");
     expect(epochRecomputes(sid).map((e) => e.reason)).toEqual([
       "first",
-      "store_changed",
       "store_changed",
     ]);
   });

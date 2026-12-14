@@ -173,11 +173,18 @@ describe("stability is not staleness", () => {
     expect(reasons).toEqual(["first", "prompt_reveal"]);
   });
 
-  test("a store change still busts, with store_changed taking precedence", async () => {
+  test("a foreign store change does not move the prefix", async () => {
     seedAt(OLDER, "pattern", "build", ROW_OLD);
     const loaded = await loadPlugin(liveRoot);
-    await deliveredBlock(loaded, "ses-store", "widget alpha build make");
+    const before = await deliveredBlock(
+      loaded,
+      "ses-store",
+      "widget alpha build make",
+    );
 
+    // A row seeded outside this session carries no noteAuthored, so it is
+    // foreign: the block is this session's own view, the row is pulled (not
+    // pushed), and the frozen bytes ride unchanged.
     seedAt(
       new Date().toISOString(),
       "pattern",
@@ -189,9 +196,10 @@ describe("stability is not staleness", () => {
       "ses-store",
       "widget alpha build make",
     );
-    expect(after).toContain("make gamma");
+    expect(after).toBe(before);
+    expect(after).not.toContain("make gamma");
     const reasons = epochRecomputes("ses-store").map((r) => String(r.reason));
-    expect(reasons[reasons.length - 1]).toBe("store_changed");
+    expect(reasons).toEqual(["first"]);
   });
 });
 
@@ -285,7 +293,7 @@ describe("budget pressure keeps relevance, not recency", () => {
 // moves — criterion 3 forbids that, and turn 6 below is the half that keeps
 // this test from being satisfiable by freezing the block at session start.
 describe("six-turn scripted chat", () => {
-  test("five re-phrasings bust nothing; a store write busts once", async () => {
+  test("five re-phrasings bust nothing; a foreign store write busts nothing", async () => {
     seedAt(OLDER, "pattern", "build", ROW_OLD);
     seedAt(NEWER, "pattern", "deploy", ROW_NEW);
     const loaded = await loadPlugin(liveRoot);
@@ -312,7 +320,9 @@ describe("six-turn scripted chat", () => {
       epochRecomputes(sid).filter((r) => String(r.reason) === "prompt_reveal"),
     ).toHaveLength(0);
 
-    // The store write must still bust, or the fix would be a freeze.
+    // A foreign store write (no noteAuthored) must NOT bust: the block is this
+    // session's own view, and the row is pulled, not pushed. If this busts, the
+    // fix is not holding foreign writes out of the prefix.
     seedAt(
       new Date().toISOString(),
       "pattern",
@@ -320,10 +330,10 @@ describe("six-turn scripted chat", () => {
       "The widget omega cut runs make omega.",
     );
     const after = await deliveredBlock(loaded, sid, "widget alpha build make");
-    expect(after).toContain("make omega");
-    expect(after).not.toBe(bytes[0]);
+    expect(after).toBe(bytes[0]);
+    expect(after).not.toContain("make omega");
     const reasons = epochRecomputes(sid).map((r) => String(r.reason));
-    expect(reasons).toEqual(["first", "store_changed"]);
+    expect(reasons).toEqual(["first"]);
   });
 });
 
