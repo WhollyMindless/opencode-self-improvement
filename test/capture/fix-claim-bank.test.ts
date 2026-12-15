@@ -428,10 +428,9 @@ describe("fix-claim bank — capture path, verdict per attestation", () => {
   });
 
   test("whitespace-preserved — a one-space filter does not vouch for a two-space citation", async () => {
-    // Review round 4, case 1: `bun test -t "cart total"` and
-    // `bun test -t "cart  total"` (two spaces) select different tests under a
-    // two-test fixture, so both membership keys keep interior whitespace.
-    // Collapsing whitespace made the unrelated PASS vouch for the citation.
+    // A one-space and a two-space `-t` filter select different tests under a
+    // two-test fixture, so both membership keys keep interior whitespace:
+    // collapsing it would let an unrelated PASS vouch for the citation.
     await capture(
       "fc-ws",
       [
@@ -463,9 +462,9 @@ describe("fix-claim bank — capture path, verdict per attestation", () => {
   });
 
   test("runner-checked — a cat whose filename carries a gate word is not a verification run", async () => {
-    // Review round 4, case 2: triggers.ts matches /vitest/ anywhere in the
-    // text, so `cat vitest.config.ts` carries gateCheck without running a
-    // test. Attestation checks the INVOKED runner, not the flag alone.
+    // triggers.ts matches /vitest/ anywhere in the text, so `cat
+    // vitest.config.ts` carries gateCheck without running a test;
+    // attestation checks the INVOKED runner, not the flag alone.
     await capture(
       "fc-vitest-file",
       [
@@ -497,10 +496,10 @@ describe("fix-claim bank — capture path, verdict per attestation", () => {
   });
 
   test("span-blanked — a fix verb inside a code span is not an assertion", async () => {
-    // Review round 4, case 3: `resolver.test.ts` inside the span matched
-    // resolv\w+, turning a description of a failing loader into a fix-assertion
-    // that cited a command which never ran. The verb scan runs on prose with
-    // the spans blanked, so the description is untouched.
+    // A filename inside a code span can carry a fix verb (`resolver.test.ts`
+    // matches resolv\w+). The verb scan runs on prose with the spans blanked,
+    // so a description of a failing loader stays a description, not a
+    // fix-assertion citing a command that never ran.
     await capture(
       "fc-span-verb",
       [EDIT],
@@ -521,10 +520,10 @@ describe("fix-claim bank — capture path, verdict per attestation", () => {
   });
 
   test("failure-report — a cited command the text reports as failed is not a verification citation", async () => {
-    // Review round 4, case 4: the row reports an EARLIER failure
-    // (`bun test tests/legacy.test.ts` failed) and claims a fix verified by a
-    // different command that PASSed. The reported failure is not a citation
-    // demanding a PASS, so the row is kept on the attested one.
+    // The row reports an EARLIER failure (`bun test tests/legacy.test.ts`
+    // failed) and claims a fix verified by a different command that PASSed.
+    // The reported failure is not a citation demanding a PASS, so the row is
+    // kept on the attested one.
     await capture(
       "fc-failcite",
       [PASS_RUN, EDIT],
