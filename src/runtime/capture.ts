@@ -66,6 +66,11 @@ import {
   normWs,
   validateGuidedQuotes,
 } from "../capture/guided-rules.ts";
+import {
+  buildAttestedCommands,
+  fixClaimEnabled,
+  unverifiedFixClaim,
+} from "./fix-claim.ts";
 import { lagSince } from "../capture/lag.ts";
 import {
   advanceCaptureCursor,
@@ -949,6 +954,15 @@ export function configureAutoCapture(
           }),
         );
         const findingSet = new Set(findings.map((f) => f.observation));
+        // Fix-claim verification: whole-field membership keys of every
+        // PASS run's recorded arg in this session's ledger. Built once per pass
+        // so a fix-claim row can be checked against the repo's own verdict, not
+        // the model's retelling. Gated on the escape hatch so a disabled rule
+        // pays nothing.
+        const fixClaimOn = fixClaimEnabled();
+        const fixAttested = fixClaimOn
+          ? buildAttestedCommands(session(sid).calls)
+          : new Set<string>();
         // Hoisted so its length can be billed below.
         // Redact the COMPLETE transcript, THEN apply the character budget
         //. Cropping first can start the window INSIDE a credential:
@@ -1261,6 +1275,44 @@ export function configureAutoCapture(
             captureGate.evidenceContext,
           );
         for (const c of candidates) {
+          // Fix-claim enforcement: a decision/learning row that asserts a
+          // fix must cite a verification that actually passed in this session's
+          // ledger. Checked FIRST so a compound row (fix-asserting and
+          // order-shaped) records unverified_fix_claim here — the gate's order
+          // rule never sees a row this path refuses. Monotone: a row with no
+          // fix-asserting shape, or one that cites no command, is untouched.
+          // The refusal is a capture receipt, not a write_blocked line: the gate
+          // never sees these rows, so this line IS the refusal record, the same
+          // channel lessons/findings restatements use.
+          if (fixClaimOn && (c.type === "decision" || c.type === "learning")) {
+            const unverified = unverifiedFixClaim(c.content, fixAttested);
+            if (unverified) {
+              await recordBestEffort(
+                "auto_capture_fix_claim",
+                {
+                  session: sid,
+                  trigger,
+                  type: c.type,
+                  scope: redactSecrets(c.scope),
+                  reason: "unverified_fix_claim",
+                  // The unattested command, flattened so model prose cannot put
+                  // a control character into the day log (same discipline as the
+                  // restatement receipt's `matched`).
+                  missing: flattenMemoryText(unverified.missing),
+                  // The whole candidate, redacted then flattened: this line IS
+                  // the refusal record, so the audit line alone must be able to
+                  // replay the refused row (same discipline as the restatement
+                  // receipt's `content`).
+                  content: flattenMemoryText(redactSecrets(c.content)),
+                  ...(modelTag ? { model: modelTag } : {}),
+                },
+                false,
+                sid,
+                captureGate.evidenceContext,
+              );
+              continue;
+            }
+          }
           // A candidate the working tree already states, or whose only content
           // is a command the project already declares, is REFUSED here — before
           // the gate, before the store. The next session can read it from the
