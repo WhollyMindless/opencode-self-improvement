@@ -10,8 +10,8 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import {
   mkdirSync,
   mkdtempSync,
-  readFileSync,
   readdirSync,
+  readFileSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -25,10 +25,10 @@ import {
 } from "../../src/identity/repokey.ts";
 import { contextualPull } from "../../src/inject/pull.ts";
 import { selectRelevant } from "../../src/recall/relevant.ts";
-import { register as registerRecall } from "../../src/tools/recall.ts";
 import { appendMemory } from "../../src/store/files/append.ts";
 import { loadAll } from "../../src/store/files/load.ts";
 import type { ToolDeps, ToolEditorLike } from "../../src/tools/deps.ts";
+import { register as registerRecall } from "../../src/tools/recall.ts";
 import { removeStore } from "../helpers/remove-store.ts";
 
 const SID = "ses-shared-selection";
@@ -278,6 +278,82 @@ describe("one shared model-facing selection path", () => {
       .join("\n");
     expect(bytes).toContain(QUARANTINE);
     expect(bytes).toContain(GUIDED_PLAIN);
+  });
+  test("an unranked store-wide conflict does not evict a relevant row", async () => {
+    // Regression (review round 2, finding B): the shared conflict map covers
+    // EVERY kept row, so `rendered.size` counted a contradiction that is not a
+    // candidate in the selection. Reserving the wide CONFLICT header for it
+    // shrank the budget and evicted a relevant row base showed. The header is
+    // reserved only when a row in the SELECTION can ride.
+    const filler = "vat pricing margin tax rate fallback guidance ".repeat(7);
+    for (let i = 0; i < 3; i++) {
+      await appendMemory({
+        type: "context",
+        scope: "pricing",
+        sessionID: SID,
+        content: `Decision ${i}: ${filler}`.trim(),
+      });
+    }
+    // Unranked: shares no vocabulary with the prompt, so it never scores into
+    // the selection — but it is visible and injectable, and its ref/claim is
+    // contradicted by the repo (500 vs 800), so the shared surface flags it.
+    await appendMemory({
+      type: "context",
+      scope: "deploy",
+      sessionID: SID,
+      content: "The nightly deployment pipeline restarts the staging cluster.",
+      ref: "fallbackVatBps",
+      claim: "800",
+      klass: "behavior",
+    });
+    const sel = await selectRelevant(
+      "vat pricing margin tax rate",
+      5,
+      undefined,
+      undefined,
+      SID,
+      {
+        budget: 1200,
+        conflictCheck: true,
+        repoDir: repo,
+      },
+    );
+    // All three matching decisions ride, as on base; the unranked conflict
+    // does not (it is not a candidate).
+    expect(
+      sel.shown,
+      "relevant rows evicted by a store-wide conflict header",
+    ).toHaveLength(3);
+    for (let i = 0; i < 3; i++) expect(sel.block).toContain(`Decision ${i}`);
+    expect(sel.block).not.toContain("nightly deployment pipeline");
+  });
+  test("a riding untagged conflict earns the CONFLICT header caveat", async () => {
+    // Regression (review round 2, finding B): the conflict surface now covers
+    // rows outside the guided lane, so a contradicted UNGUIDED row can ride
+    // with no guided row present. The header caveat is chosen from the rows
+    // that actually ride — a CONFLICT row riding must be announced even when
+    // no user-guided row is (the old `guidedRides`-gated line omitted it).
+    await appendMemory({
+      type: "context",
+      scope: "pricing",
+      sessionID: SID,
+      content: UNGUIDED_PLAIN,
+      ref: "fallbackVatBps",
+      claim: "800",
+      klass: "behavior",
+    });
+    const block = (
+      await selectRelevant(
+        "fallbackVatBps vat pricing",
+        5,
+        undefined,
+        undefined,
+        SID,
+        { conflictCheck: true, repoDir: repo },
+      )
+    ).block;
+    expect(block).toContain("CONFLICT (fallbackVatBps)");
+    expect(block).toContain("CONFLICT rows were code-checked");
   });
   test("the three channels select through the shared path, not by hand", () => {
     // The guard: a selection path that bypasses the shared filter fails

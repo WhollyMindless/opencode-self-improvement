@@ -1,18 +1,19 @@
 // Injection ranking: scoring inputs, the use ledger, and the hint channel.
-import { loadAll } from "../store/files/load.ts";
-import { type Memory } from "../store/model/memory.ts";
-import { readerFromSid } from "../store/model/visibility.ts";
-import { FRAME, fittingLineIndices } from "../inject/budget.ts";
-import { formatMemory } from "../inject/format.ts";
-import { modelFacingRows } from "./select.ts";
+
+import { cmpTs } from "../core/cmp-ts.ts";
 import {
   CODE_CHECKED_TAG,
   RESTATABLE_TAG,
   USER_GUIDED_TAG,
 } from "../core/tags.ts";
-import { VERIFIED_CAVEAT_BODY } from "./verify.ts";
-import { cmpTs } from "../core/cmp-ts.ts";
+import { FRAME, fittingLineIndices } from "../inject/budget.ts";
+import { formatMemory } from "../inject/format.ts";
+import { loadAll } from "../store/files/load.ts";
+import type { Memory } from "../store/model/memory.ts";
+import { type Reader, readerFromSid } from "../store/model/visibility.ts";
 import { scoreMemories } from "./score.ts";
+import { modelFacingRows } from "./select.ts";
+import { VERIFIED_CAVEAT_BODY } from "./verify.ts";
 
 /**
  * The searchable text of a tool call's arguments: the first of `pattern`,
@@ -91,6 +92,14 @@ export interface SelectOptions {
    */
   repoDir?: string;
   /**
+   * The caller's OWN resolved reader — the identity the visibility filter uses.
+   * A caller that already filtered `rows` for its reader (the injection builder
+   * does) MUST pass it: the ambient reader (readerFromSid(undefined)) belongs to
+   * whatever session is current NOW, and a concurrent session in another repo
+   * would filter out the caller's rows. Absent falls back to readerFromSid(sid).
+   */
+  reader?: Reader;
+  /**
    * Character budget for the block. Applied to the PRIORITY order —
    * guided lane first, then score — so pressure drops the least RELEVANT row.
    * Capping the rendered string instead would let recency decide who rides,
@@ -167,11 +176,17 @@ export async function selectRelevant(
   // (their session when one was threaded). The filter, the contradiction
   // surface and the verified tier are the shared selection path — one body
   // the recall tool and the contextual pull run too, so no tier rides this
-  // channel and not theirs.
-  const sel = modelFacingRows(rows ?? (await loadAll()), readerFromSid(sid), {
-    repoDir: opts?.repoDir,
-    conflictCheck: opts?.conflictCheck,
-  });
+  // channel and not theirs. The visibility filter uses the caller's OWN reader
+  // when one is threaded (opts.reader), never the ambient current: a concurrent
+  // session in another repo must not filter out the caller's rows.
+  const sel = modelFacingRows(
+    rows ?? (await loadAll()),
+    opts?.reader ?? readerFromSid(sid),
+    {
+      repoDir: opts?.repoDir,
+      conflictCheck: opts?.conflictCheck,
+    },
+  );
   const mems = sel.rows;
   const rendered = sel.conflict;
   const cap = opts?.guidedCap ?? 0;
@@ -202,8 +217,14 @@ export async function selectRelevant(
   // from the survivors. Re-fitting on the narrower header instead oscillates:
   // dropping the CONFLICT row shortens the header, which lets it fit again.
   const baseHeader = `## Relevant durable memory${FRAME}`;
+  // The conflict header is reserved only when a row in the SELECTION (merged)
+  // can ride with it. The shared conflict map covers EVERY kept row, so a
+  // contradiction that is not a candidate (unranked) must not widen the header
+  // and shrink the budget for rows that do ride — that evicted a relevant row
+  // on a tight budget (review round 2, finding B).
+  const conflictCandidate = merged.some((m) => rendered.has(m));
   const widestCaveat =
-    (rendered.size ? CONFLICT_CAVEAT : guided.length ? GUIDED_CAVEAT : "") +
+    (conflictCandidate ? CONFLICT_CAVEAT : guided.length ? GUIDED_CAVEAT : "") +
     (verifyRendered.size ? VERIFIED_CAVEAT : "");
   const fitHeader = baseHeader + widestCaveat;
   const caveatFor = (survivors: number[]): string => {
@@ -222,7 +243,12 @@ export async function selectRelevant(
         verifiedRides = true;
     }
     let caveat = "";
-    if (guidedRides) caveat = conflictRides ? CONFLICT_CAVEAT : GUIDED_CAVEAT;
+    // A conflict row that rides announces itself even outside the guided lane:
+    // the shared surface now covers untagged rows, so gating the caveat on
+    // guidedRides dropped it when only a contradicted untagged row rode
+    // (review round 2, finding B).
+    if (conflictRides) caveat = CONFLICT_CAVEAT;
+    else if (guidedRides) caveat = GUIDED_CAVEAT;
     if (verifiedRides)
       caveat = caveat ? caveat + VERIFIED_CAVEAT : VERIFIED_CAVEAT;
     return caveat;
