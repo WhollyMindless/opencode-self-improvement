@@ -40,13 +40,22 @@
 //
 // Attestation is a gate run, verbatim: only bash/shell calls carrying the
 // ledger's gateCheck flag (the gate families in src/capture/triggers.ts — a
-// test run, a typecheck, a lint, a build) vouch, and the key preserves case,
-// because test-name filters are case-sensitive: a PASS on `bun test -t cart`
-// does not attest `bun test -t Cart`, and a successful `cat` proves nothing
-// about a fix. The claim side narrows the same way: a fix verb under a failure
-// marker ("the loader reports Cannot resolve module") is a diagnostic, not an
-// assertion, and a backticked span holding an operator-only token (`index + 1`)
-// is the fix's expression, not a cited command.
+// test run, a typecheck, a lint, a build) vouch, and the flag alone is not
+// enough: the INVOKED runner is checked too, because triggers.ts matches
+// /vitest/ and /playwright/ anywhere in the text, so `cat vitest.config.ts`
+// carries the flag without running a test. The key preserves case AND
+// interior whitespace (ends trimmed only): test-name filters are
+// case-sensitive, and `bun test -t "cart total"` and `bun test -t "cart  total"`
+// select different tests, so a PASS on one does not attest the other. The
+// claim side narrows the same way: a fix verb under a failure marker ("the
+// loader reports Cannot resolve module") is a diagnostic, not an assertion;
+// a fix verb inside a code span (`resolver.test.ts` matching resolv\w+) is
+// the command's own text, so the verb scan runs on prose with the spans
+// blanked; a backticked span holding an operator-only token (`index + 1`) is
+// the fix's expression, not a cited command; and a span the text reports as
+// failing ("Previously `bun test …` failed on old totals") is a failure
+// report, not a verification citation — only a command claimed to pass must
+// be attested.
 //
 // The predicate is monotone and fail-open on the two cases that would otherwise
 // cost a fact: a row with no fix-asserting shape is untouched, and a
@@ -56,7 +65,6 @@
 // runs over model prose, so the escape hatch (OPENCODE_MEMORY_FIX_CLAIM) and
 // the append-only bank in test/capture/ are the ratchet.
 
-import { normWs } from "../capture/guided-rules.ts";
 import type { ToolResult } from "../core/state.ts";
 import { BASH_TOOLS } from "../inject/attribution.ts";
 
@@ -93,6 +101,7 @@ const FAILED_CONTEXT =
 const VERIFY_CUE =
   /\b(?:pass\w*|green|verif\w*|works?|worked|success\w*)\b|\ball\s+(?:tests?|checks?|suites?)\b/i;
 const BACKTICK = /`[^`\n]+`/;
+const BACKTICK_ALL = /`[^`\n]+`/g;
 
 /**
  * Which fix-asserting shape the content carries; null when none. Matched over
@@ -101,38 +110,71 @@ const BACKTICK = /`[^`\n]+`/;
  * in half and separate the fix verb from its verification cue. The refusal still
  * needs an unattested citation, so a loose shape only widens the set of rows
  * that get CHECKED, never the set that gets refused on its own. A fix verb that
- * only ever appears under a failure marker is a diagnostic, not a claim.
+ * only ever appears under a failure marker is a diagnostic, not a claim. The
+ * verb and cue scans run on prose with code spans blanked: a verb inside a span
+ * (`resolver.test.ts` matching resolv\w+) is the command's own text, not an
+ * assertion about the work. BACKTICK tests the ORIGINAL, so blanking cannot
+ * drop the citation half of the shape.
  */
 export function fixClaimShape(content: string): string | null {
   if (typeof content !== "string") return null;
+  const prose = content.replace(BACKTICK_ALL, " ");
   let asserted = false;
-  for (const m of content.matchAll(FIX_VERB_ALL)) {
-    if (!FAILED_CONTEXT.test(content.slice(0, m.index))) {
+  for (const m of prose.matchAll(FIX_VERB_ALL)) {
+    if (!FAILED_CONTEXT.test(prose.slice(0, m.index))) {
       asserted = true;
       break;
     }
   }
   if (!asserted) return null;
-  if (VERIFY_CUE.test(content) || BACKTICK.test(content))
-    return "fix-assertion";
+  if (VERIFY_CUE.test(prose) || BACKTICK.test(content)) return "fix-assertion";
   return null;
 }
 
 /**
  * The commands the row cites as its verification: backtick spans that look like
- * a command (contain a space), normalised the same way a ledger arg is. A bare
- * inline-code span (`parseInt`) is not a verification, so it is not cited; a
- * span with an operator-only token (`index + 1`) is the fix's expression, not a
- * command line, and is not cited either.
+ * a command (contain a space), keyed with the ends trimmed only so interior
+ * whitespace survives. A bare inline-code span (`parseInt`) is not a
+ * verification, so it is not cited; a span with an operator-only token
+ * (`index + 1`) is the fix's expression, not a command line, and is not cited
+ * either; and a span the text reports as failing (`…` failed on old totals`)
+ * is a failure report, not a verification citation — only a command claimed to
+ * pass must be attested.
  */
 const INLINE_OP = /^[+\-*/=<>&|^~!?%]+$/;
+// A failure report leads the clause right after the span: "failed on old
+// totals", "fails, the loader prints". One filler word is allowed ("it
+// failed"); further away the span stays cited, because the fail-open side of
+// this rule is a wrong refusal, and a distant marker may describe something
+// else.
+const REPORTED_FAIL = /^\s*(?:\S+\s+)?(?:fail\w*|errored|errors?|crash\w*)\b/i;
+
+/**
+ * Membership key for both sides of the check — the cited span and the ledger
+ * arg. Trims the ends only: interior whitespace is part of the command, so
+ * `bun test -t "cart total"` and `bun test -t "cart  total"` keep distinct
+ * keys (a two-space filter selects a different test under a multi-test
+ * fixture), while case stays preserved throughout.
+ */
+function keyOf(s: string): string {
+  return s.trim();
+}
 
 export function citedFixCommands(content: string): string[] {
+  const spans = [...content.matchAll(/`([^`\n]+)`/g)];
   const out: string[] = [];
-  for (const m of content.matchAll(/`([^`\n]+)`/g)) {
-    const cite = normWs(m[1]);
+  for (let i = 0; i < spans.length; i += 1) {
+    const m = spans[i];
+    if (!m) continue;
+    const cite = keyOf(m[1]);
     if (!cite.includes(" ") || out.includes(cite)) continue;
     if (cite.split(" ").some((t) => INLINE_OP.test(t))) continue;
+    const next = i + 1 < spans.length ? spans[i + 1] : undefined;
+    const gap = content.slice(
+      m.index + m[0].length,
+      next ? next.index : content.length,
+    );
+    if (REPORTED_FAIL.test(gap)) continue;
     out.push(cite);
   }
   return out;
@@ -145,17 +187,40 @@ export function citedFixCommands(content: string): string[] {
  * vouch: bash/shell calls carrying the ledger's gateCheck flag (the gate
  * families in src/capture/triggers.ts), because a fix-claim cites a
  * verification and only a gate run is the repo's verdict on the work — a
- * successful `cat` proves nothing. Case is preserved: test-name filters are
- * case-sensitive, so a PASS on `bun test -t cart` must not attest `bun test -t
- * Cart`. BASH_TOOLS is the same named pair src/inject/attribution.ts uses.
+ * successful `cat` proves nothing. The flag alone is not trusted: the INVOKED
+ * runner is checked too (see invokesRunner), because triggers.ts matches
+ * /vitest/ and /playwright/ anywhere in the text, so `cat vitest.config.ts`
+ * carries the flag without running a test. Case and interior whitespace are
+ * preserved (keyOf): test-name filters are case-sensitive, and a one-space and
+ * a two-space filter select different tests. BASH_TOOLS is the same named pair
+ * src/inject/attribution.ts uses.
  */
+// The runners a gate invocation starts with. The check is the FIRST real token
+// of a shell segment, after env assignments: the word appearing anywhere else
+// (a filename, a grep pattern) is not the invoked runner.
+const RUNNER =
+  /^(?:bunx?|npx|npm|pnpm|yarn|deno|pytest|py\.test|go|make|vitest|playwright|tsc)\b/;
+
+function invokesRunner(arg: string): boolean {
+  for (const seg of arg.split(/[;&|\n]/)) {
+    for (const tok of seg.trim().split(/\s+/)) {
+      if (!tok) continue;
+      if (/^[A-Za-z_]\w*=/.test(tok)) continue; // env assignment, not a runner
+      if (RUNNER.test(tok)) return true;
+      break; // this segment's first real token is not a runner
+    }
+  }
+  return false;
+}
+
 export function buildAttestedCommands(calls: ToolResult[]): Set<string> {
   const set = new Set<string>();
   for (const c of calls) {
     if (c.status !== "PASS" || !c.arg) continue;
     if (!c.gateCheck) continue;
     if (!BASH_TOOLS.has(c.tool)) continue;
-    set.add(normWs(c.arg));
+    if (!invokesRunner(c.arg)) continue;
+    set.add(keyOf(c.arg));
   }
   return set;
 }
@@ -163,7 +228,8 @@ export function buildAttestedCommands(calls: ToolResult[]): Set<string> {
 /**
  * The first cited command no PASS run attests, or null when the row is not a
  * fix-claim, cites no command, or every citation is attested. `missing` names
- * the unattested command for the receipt. Membership is exact: case preserved.
+ * the unattested command for the receipt. Membership is exact: case and
+ * interior whitespace preserved.
  */
 export function unverifiedFixClaim(
   content: string,
