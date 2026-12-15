@@ -220,8 +220,8 @@ export async function selectRelevant(
   // The conflict header is reserved only when a row in the SELECTION (merged)
   // can ride with it. The shared conflict map covers EVERY kept row, so a
   // contradiction that is not a candidate (unranked) must not widen the header
-  // and shrink the budget for rows that do ride — that evicted a relevant row
-  // on a tight budget (review round 2, finding B).
+  // and shrink the budget for rows that do ride: on a tight budget the wider
+  // header evicts a relevant row.
   const conflictCandidate = merged.some((m) => rendered.has(m));
   const widestCaveat =
     (conflictCandidate ? CONFLICT_CAVEAT : guided.length ? GUIDED_CAVEAT : "") +
@@ -244,9 +244,8 @@ export async function selectRelevant(
     }
     let caveat = "";
     // A conflict row that rides announces itself even outside the guided lane:
-    // the shared surface now covers untagged rows, so gating the caveat on
-    // guidedRides dropped it when only a contradicted untagged row rode
-    // (review round 2, finding B).
+    // the shared surface covers untagged rows too, so gating the caveat on
+    // guidedRides would drop it when only a contradicted untagged row rode.
     if (conflictRides) caveat = CONFLICT_CAVEAT;
     else if (guidedRides) caveat = GUIDED_CAVEAT;
     if (verifiedRides)

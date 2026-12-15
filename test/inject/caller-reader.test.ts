@@ -1,14 +1,12 @@
-// Regression (review round 2, finding A): the injection builder threads the
-// caller's session rows into selectRelevant but passed an undefined sid, so the
-// shared visibility filter resolved the AMBIENT reader (readerFromSid(undefined)
-// -> readerForAmbient). The session.context hook even documents the ambient
-// setCurrent as "legacy bookkeeping only, never the identity this flow filters
-// with" — yet the shared selection re-read it. With another session current (a
-// different repo) the caller's own rows were filtered out and the whole
-// relevance block dropped. Base filtered caller-supplied rows with isInjectable
-// only, so the block rode with either session current. This drives the real
-// epochs object (prompt + deliver) with a second session ambient — the exact
-// shape the reviewer reproduced.
+// The injection builder threads the caller's session rows into selectRelevant
+// with the caller's sid, so the shared visibility filter resolves the CALLER's
+// reader and never the AMBIENT one (readerFromSid(undefined) ->
+// readerForAmbient). The session.context hook documents the ambient setCurrent
+// as "legacy bookkeeping only, never the identity this flow filters with" — a
+// session filter must not re-read it. With another session current (a different
+// repo) the caller's own rows would be filtered out and the whole relevance
+// block dropped. This drives the real epochs object (prompt + deliver) with a
+// second session ambient.
 // Hermetic: temp OPENCODE_MEMORY_DIR, two temp repos.
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync } from "node:fs";

@@ -280,11 +280,10 @@ describe("one shared model-facing selection path", () => {
     expect(bytes).toContain(GUIDED_PLAIN);
   });
   test("an unranked store-wide conflict does not evict a relevant row", async () => {
-    // Regression (review round 2, finding B): the shared conflict map covers
-    // EVERY kept row, so `rendered.size` counted a contradiction that is not a
-    // candidate in the selection. Reserving the wide CONFLICT header for it
-    // shrank the budget and evicted a relevant row base showed. The header is
-    // reserved only when a row in the SELECTION can ride.
+    // The shared conflict map covers EVERY kept row, so `rendered.size` counts
+    // a contradiction that is not a candidate in the selection. Reserving the
+    // wide CONFLICT header for it shrinks the budget and evicts a relevant
+    // row. The header is reserved only when a row in the SELECTION can ride.
     const filler = "vat pricing margin tax rate fallback guidance ".repeat(7);
     for (let i = 0; i < 3; i++) {
       await appendMemory({
@@ -328,11 +327,10 @@ describe("one shared model-facing selection path", () => {
     expect(sel.block).not.toContain("nightly deployment pipeline");
   });
   test("a riding untagged conflict earns the CONFLICT header caveat", async () => {
-    // Regression (review round 2, finding B): the conflict surface now covers
-    // rows outside the guided lane, so a contradicted UNGUIDED row can ride
-    // with no guided row present. The header caveat is chosen from the rows
-    // that actually ride — a CONFLICT row riding must be announced even when
-    // no user-guided row is (the old `guidedRides`-gated line omitted it).
+    // The conflict surface covers rows outside the guided lane, so a
+    // contradicted UNGUIDED row can ride with no guided row present. The
+    // header caveat is chosen from the rows that actually ride — a CONFLICT
+    // row riding must be announced even when no user-guided row is.
     await appendMemory({
       type: "context",
       scope: "pricing",
