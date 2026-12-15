@@ -13,8 +13,9 @@
 // one uncited gap. This module is the predicate; src/runtime/capture.ts owns
 // the ledger and the receipt.
 //
-// Why the capture path and not the gate: the only in-path caller of
-// runWriteGate is src/runtime/capture.ts, and capture.ts already hosts the
+// Why the capture path and not the gate: the only auto-capture-path caller of
+// runWriteGate is src/runtime/capture.ts (remember/update/init also call the
+// gate — all outside this rule's documented exclusion), and capture.ts hosts the
 // pre-gate provenance filters (lessons, findings, restatement, contradiction)
 // where a citation is checked against the session ledger and the refusal is
 // receipt-recorded. A fix-claim is citation-scoped like lessons/findings, not
@@ -37,6 +38,16 @@
 //      construction and the check degrades to command-text membership against
 //      PASS runs in THIS session.
 //
+// Attestation is a gate run, verbatim: only bash/shell calls carrying the
+// ledger's gateCheck flag (the gate families in src/capture/triggers.ts — a
+// test run, a typecheck, a lint, a build) vouch, and the key preserves case,
+// because test-name filters are case-sensitive: a PASS on `bun test -t cart`
+// does not attest `bun test -t Cart`, and a successful `cat` proves nothing
+// about a fix. The claim side narrows the same way: a fix verb under a failure
+// marker ("the loader reports Cannot resolve module") is a diagnostic, not an
+// assertion, and a backticked span holding an operator-only token (`index + 1`)
+// is the fix's expression, not a cited command.
+//
 // The predicate is monotone and fail-open on the two cases that would otherwise
 // cost a fact: a row with no fix-asserting shape is untouched, and a
 // fix-asserting row that cites no command has nothing to check against, so it
@@ -47,6 +58,7 @@
 
 import { normWs } from "../capture/guided-rules.ts";
 import type { ToolResult } from "../core/state.ts";
+import { BASH_TOOLS } from "../inject/attribution.ts";
 
 /** Escape hatch, global like OPENCODE_MEMORY_ORDER (src/gate/gate.ts). */
 export const FIX_CLAIM_ENV = "OPENCODE_MEMORY_FIX_CLAIM";
@@ -73,6 +85,11 @@ export function fixClaimEnabled(
 // observation that merely mentions "fix" with nothing to verify is not a claim.
 const FIX_VERB =
   /\b(?:fix(?:es|ed)?|patch(?:es|ed)?|resolv\w+|remediat\w+|repair\w*)\b/i;
+const FIX_VERB_ALL = new RegExp(FIX_VERB.source, "gi");
+// A fix verb under a negation or failure marker describes a failure ("the
+// loader reports Cannot resolve module cart-utils"), not a fix that happened.
+const FAILED_CONTEXT =
+  /\b(?:cannot|can\s?not|can't|couldn'?t|could\s+not|won'?t|will\s+not|wouldn'?t|would\s+not|doesn'?t|does\s+not|didn'?t|did\s+not|isn'?t|is\s+not|aren'?t|are\s+not|wasn'?t|was\s+not|weren'?t|were\s+not|shouldn'?t|should\s+not|mustn'?t|must\s+not|fail(?:s|ed|ing)?|failure|errors?|unable)\s+(?:to\s+)?$/i;
 const VERIFY_CUE =
   /\b(?:pass\w*|green|verif\w*|works?|worked|success\w*)\b|\ball\s+(?:tests?|checks?|suites?)\b/i;
 const BACKTICK = /`[^`\n]+`/;
@@ -83,11 +100,19 @@ const BACKTICK = /`[^`\n]+`/;
  * (`cart.test.ts`), so splitting on sentence punctuation would cut the command
  * in half and separate the fix verb from its verification cue. The refusal still
  * needs an unattested citation, so a loose shape only widens the set of rows
- * that get CHECKED, never the set that gets refused on its own.
+ * that get CHECKED, never the set that gets refused on its own. A fix verb that
+ * only ever appears under a failure marker is a diagnostic, not a claim.
  */
 export function fixClaimShape(content: string): string | null {
   if (typeof content !== "string") return null;
-  if (!FIX_VERB.test(content)) return null;
+  let asserted = false;
+  for (const m of content.matchAll(FIX_VERB_ALL)) {
+    if (!FAILED_CONTEXT.test(content.slice(0, m.index))) {
+      asserted = true;
+      break;
+    }
+  }
+  if (!asserted) return null;
   if (VERIFY_CUE.test(content) || BACKTICK.test(content))
     return "fix-assertion";
   return null;
@@ -96,13 +121,18 @@ export function fixClaimShape(content: string): string | null {
 /**
  * The commands the row cites as its verification: backtick spans that look like
  * a command (contain a space), normalised the same way a ledger arg is. A bare
- * inline-code span (`parseInt`) is not a verification, so it is not cited.
+ * inline-code span (`parseInt`) is not a verification, so it is not cited; a
+ * span with an operator-only token (`index + 1`) is the fix's expression, not a
+ * command line, and is not cited either.
  */
+const INLINE_OP = /^[+\-*/=<>&|^~!?%]+$/;
+
 export function citedFixCommands(content: string): string[] {
   const out: string[] = [];
   for (const m of content.matchAll(/`([^`\n]+)`/g)) {
     const cite = normWs(m[1]);
     if (!cite.includes(" ") || out.includes(cite)) continue;
+    if (cite.split(" ").some((t) => INLINE_OP.test(t))) continue;
     out.push(cite);
   }
   return out;
@@ -111,18 +141,21 @@ export function citedFixCommands(content: string): string[] {
 /**
  * Whole-field membership keys of every PASS run's recorded arg in this
  * session's ledger — the same whole-field discipline the lesson check uses, so
- * a citation must copy a COMPLETE command, never a fragment. Only bash/shell
- * calls vouch: a fix-claim cites a command, and only a shell tool executes
- * commands. A grep/read/edit PASS carries a pattern or path as its arg, and
- * letting those vouch would let the model's own tool calls attest its
- * fix-claims. Same bash/shell pair as src/inject/attribution.ts (BASH_TOOLS).
+ * a citation must copy a COMPLETE command, never a fragment. Only gate runs
+ * vouch: bash/shell calls carrying the ledger's gateCheck flag (the gate
+ * families in src/capture/triggers.ts), because a fix-claim cites a
+ * verification and only a gate run is the repo's verdict on the work — a
+ * successful `cat` proves nothing. Case is preserved: test-name filters are
+ * case-sensitive, so a PASS on `bun test -t cart` must not attest `bun test -t
+ * Cart`. BASH_TOOLS is the same named pair src/inject/attribution.ts uses.
  */
 export function buildAttestedCommands(calls: ToolResult[]): Set<string> {
   const set = new Set<string>();
   for (const c of calls) {
     if (c.status !== "PASS" || !c.arg) continue;
-    if (c.tool !== "bash" && c.tool !== "shell") continue;
-    set.add(normWs(c.arg).toLowerCase());
+    if (!c.gateCheck) continue;
+    if (!BASH_TOOLS.has(c.tool)) continue;
+    set.add(normWs(c.arg));
   }
   return set;
 }
@@ -130,7 +163,7 @@ export function buildAttestedCommands(calls: ToolResult[]): Set<string> {
 /**
  * The first cited command no PASS run attests, or null when the row is not a
  * fix-claim, cites no command, or every citation is attested. `missing` names
- * the unattested command for the receipt.
+ * the unattested command for the receipt. Membership is exact: case preserved.
  */
 export function unverifiedFixClaim(
   content: string,
@@ -140,7 +173,7 @@ export function unverifiedFixClaim(
   const citations = citedFixCommands(content);
   if (citations.length === 0) return null;
   for (const cite of citations) {
-    if (!attested.has(cite.toLowerCase())) return { missing: cite };
+    if (!attested.has(cite)) return { missing: cite };
   }
   return null;
 }

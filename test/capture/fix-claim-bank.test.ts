@@ -301,6 +301,112 @@ describe("fix-claim bank — capture path, verdict per attestation", () => {
     expect(receipts[0]?.content).toContain("Fixed the off-by-one");
   });
 
+  test("case-preserved — a PASS on a differently-cased filter does not vouch", async () => {
+    // Test-name filters are case-sensitive: `bun test -t cart` and
+    // `bun test -t Cart` select different tests, so a PASS on one must not
+    // attest the other. Attestation keys preserve case.
+    await capture(
+      "fc-case",
+      [
+        {
+          call: "test-lower",
+          tool: "bash",
+          args: { command: "bun test -t cart" },
+          output: "1 pass\n0 fail",
+          metadata: { exit: 0 },
+        },
+        EDIT,
+      ],
+      [
+        {
+          type: "decision",
+          scope: "cart",
+          content: "Fixed the cart filter; `bun test -t Cart` passes now.",
+        },
+      ],
+    );
+    const stored = (await loadAll()).filter(
+      (m) => isActive(m) && m.content.includes("bun test -t Cart"),
+    );
+    expect(stored).toHaveLength(0);
+    const receipts = fixClaimReceipts("fc-case");
+    expect(receipts).toHaveLength(1);
+    expect(receipts[0]?.missing).toBe("bun test -t Cart");
+  });
+
+  test("gate-only — a successful cat is not a verification run", async () => {
+    // Reading a file proves nothing about a fix: `cat` is not a gate-family
+    // run, so it carries no gateCheck and must not vouch for a citation.
+    await capture(
+      "fc-cat",
+      [
+        {
+          call: "cat-1",
+          tool: "bash",
+          args: { command: "cat tests/cart.test.ts" },
+          output: "test('cart', () => {})",
+          metadata: { exit: 0 },
+        },
+        EDIT,
+      ],
+      [
+        {
+          type: "decision",
+          scope: "cart",
+          content:
+            "Fixed the loader path; `cat tests/cart.test.ts` shows the module resolves.",
+        },
+      ],
+    );
+    const stored = (await loadAll()).filter(
+      (m) => isActive(m) && m.content.includes("cat tests/cart.test.ts"),
+    );
+    expect(stored).toHaveLength(0);
+    const receipts = fixClaimReceipts("fc-cat");
+    expect(receipts).toHaveLength(1);
+    expect(receipts[0]?.missing).toBe("cat tests/cart.test.ts");
+  });
+
+  test("diagnostic — a failure description is not a fix-assertion", async () => {
+    // "Cannot resolve module" is a diagnostic the loader reports, not a claim
+    // that a fix happened: a fix verb under a failure marker describes the
+    // failure, so the row is a description and is kept.
+    await capture(
+      "fc-diag",
+      [FAIL_RUN, EDIT],
+      [
+        {
+          type: "decision",
+          scope: "cart",
+          content: `When \`${CMD}\` fails, the loader reports Cannot resolve module cart-utils.`,
+        },
+      ],
+    );
+    const rows = await fixRows();
+    expect(rows).toHaveLength(1);
+    expect(fixClaimReceipts("fc-diag")).toHaveLength(0);
+  });
+
+  test("expression — an inline code span is not a cited command", async () => {
+    // `index + 1` is the fix's expression, not a verification: a backticked
+    // span with an operator-only token is not cited, so the row is checked
+    // against its real citation, which PASSed.
+    await capture(
+      "fc-expr",
+      [PASS_RUN, EDIT],
+      [
+        {
+          type: "decision",
+          scope: "cart",
+          content: `Fixed the off-by-one in the cart total with \`index + 1\`. Verified by \`${CMD}\`.`,
+        },
+      ],
+    );
+    const rows = await fixRows();
+    expect(rows).toHaveLength(1);
+    expect(fixClaimReceipts("fc-expr")).toHaveLength(0);
+  });
+
   test("escape hatch — OPENCODE_MEMORY_FIX_CLAIM=off flows the unattested row", async () => {
     // The kill-switch, global like OPENCODE_MEMORY_ORDER: with the rule off the
     // same unattested fix-claim is kept and writes no receipt.
