@@ -381,6 +381,10 @@ export function createInjectionEpochs({
       undefined,
       {
         guidedCap: 3,
+        // The caller's OWN reader, threaded so the shared visibility filter
+        // never resolves the ambient current (a concurrent session in another
+        // repo would otherwise filter out these already-scoped rows).
+        reader,
         // budget the RIDING set by priority here, before the block is
         // rendered in canonical order. Capping the rendered string (the old
         // path) made recency decide who got dropped, because the newest row is

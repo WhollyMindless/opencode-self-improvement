@@ -371,6 +371,7 @@ describe("recall tool channel (memory_recall)", () => {
       gateContext: () => ({}),
       sessions: {},
       noteHits: async () => {},
+      contradictionSurface: true,
     } as unknown as ToolDeps;
     registerRecallTool(editor, deps);
     const tool = tools.find((t) => t.name === "memory_recall");
