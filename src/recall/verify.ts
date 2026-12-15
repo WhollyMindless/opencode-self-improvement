@@ -642,7 +642,13 @@ export function certificatesFor(
             // beside a "rely on it" caveat. The tag may only ever mean "this
             // render's certificate passed", so the stale branch strips it.
             tags: (base.tags ?? []).filter((t) => t !== CODE_CHECKED_TAG),
-            content: staleLine(m, rv),
+            // The STALE line flags the base's prose, never the stored
+            // original: when an earlier surface (the contradiction check)
+            // already rewrote the row, the stored claim is exactly the prose
+            // that surface refused to render plain, so the conflict evidence
+            // and action must survive the swap. Without baseOf, base === m
+            // and the render is unchanged.
+            content: staleLine(base, rv),
           }
         : {
             ...base,

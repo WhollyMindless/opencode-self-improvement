@@ -56,6 +56,7 @@ afterEach(() => {
   setRepoScope(null);
   resetSessionScopes();
   delete process.env.OPENCODE_MEMORY_DIR;
+  delete process.env.OPENCODE_MEMORY_ALLOW_CERT_EXEC;
   removeStore(root);
 });
 async function seed(): Promise<void> {
@@ -352,6 +353,53 @@ describe("one shared model-facing selection path", () => {
     ).block;
     expect(block).toContain("CONFLICT (fallbackVatBps)");
     expect(block).toContain("CONFLICT rows were code-checked");
+  });
+  test("a failing premise certificate keeps the conflict evidence in the STALE render", async () => {
+    // Combined case from the round-3 external review: a row that is BOTH
+    // contradicted and carries a failing certificate. The verified tier
+    // composes over the conflict copy, so the STALE swap must flag the same
+    // object the conflict surface flagged: the observed value and the class's
+    // action stay in the render, and the stored claim never rides as the
+    // "Memory:" of the STALE line. Fail-open stays fail-open: no certificate,
+    // no STALE, the CONFLICT line renders as it does without one.
+    process.env.OPENCODE_MEMORY_ALLOW_CERT_EXEC = "1";
+    mkdirSync(memoryRoot(), { recursive: true });
+    writeFileSync(
+      join(memoryRoot(), "fail.sh"),
+      '#!/bin/sh\necho "tree drifted"\nexit 1\n',
+    );
+    const STALE_CLAIM =
+      "Untagged stale-cert rule: the fallback VAT is 800 bps (not guided).";
+    await appendMemory({
+      type: "context",
+      scope: "pricing",
+      sessionID: SID,
+      content: STALE_CLAIM,
+      ref: "fallbackVatBps",
+      claim: "800",
+      klass: "behavior",
+      verify: "fail.sh",
+    });
+    const channels: Array<[string, string]> = [
+      ["injection", await injectionBlock()],
+      ["recall", await recallOutput()],
+      ["pull", await pullOutput()],
+    ];
+    for (const [name, text] of channels) {
+      // The certificate ran: the row renders STALE, flagged by the failure.
+      expect(text, `${name}: failing certificate not flagged`).toContain(
+        "STALE",
+      );
+      // The conflict evidence survives the STALE swap: the observed value
+      // and the behavior class's action, never the stored claim as prose.
+      expect(text, `${name}: STALE lost the observed value`).toContain("500");
+      expect(text, `${name}: STALE lost the class action`).toContain(
+        "trust the code",
+      );
+      expect(text, `${name}: STALE rode the stored claim plain`).not.toContain(
+        STALE_CLAIM,
+      );
+    }
   });
   test("the three channels select through the shared path, not by hand", () => {
     // The guard: a selection path that bypasses the shared filter fails
