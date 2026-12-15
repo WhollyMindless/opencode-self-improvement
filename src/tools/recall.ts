@@ -35,7 +35,7 @@ function scoreMemory(m: Memory, q: string): number {
 }
 
 export const register: ToolRegister = (editor, deps) => {
-  const { toolIds, noteHits } = deps;
+  const { toolIds, noteHits, contradictionSurface } = deps;
   editor.add(
     validated(RecallArgs, {
       name: "memory_recall",
@@ -52,7 +52,7 @@ export const register: ToolRegister = (editor, deps) => {
         const repoDir = reader.kind === "repo" ? reader.scope.path : undefined;
         const sel = modelFacingRows(await loadAll(), reader, {
           repoDir,
-          conflictCheck: true,
+          conflictCheck: contradictionSurface,
         });
         let results = sel.rows;
         if (!results.length) return { content: "No memories found" };

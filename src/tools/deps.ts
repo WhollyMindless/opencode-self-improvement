@@ -23,6 +23,14 @@ export interface ToolDeps {
     rows: Memory[],
     query: string,
   ) => Promise<void>;
+  /**
+   * Contradiction surface on/off, carried from the plugin's `contradictionSurface`
+   * option (setup wires `options.contradictionSurface !== false`). A tool that
+   * code-checks must honor the operator's opt-out: false = no workspace reads,
+   * no CONFLICT verdicts, contradicted rows render plain — the documented
+   * "skip code checks and retain plain guidance".
+   */
+  contradictionSurface: boolean;
 }
 
 export type ToolEditorLike = MemoryToolEditor;

@@ -41,6 +41,7 @@ export function toolHostContract(
         ...identity,
         sessions,
         noteHits: async () => {},
+        contradictionSurface: true,
       }),
     );
     let calls = 0;

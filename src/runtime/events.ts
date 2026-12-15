@@ -69,6 +69,13 @@ interface HookDependencies {
   flushStatus: (sid: string) => Promise<void>;
   /** Which tool results may carry a pull and what they search. */
   pullScope: PullScope;
+  /**
+   * Contradiction surface on/off, carried from the plugin's
+   * `contradictionSurface` option. Absent means on (the shipped default);
+   * setup passes `options.contradictionSurface !== false` so the pull honors
+   * the operator's opt-out like every other channel.
+   */
+  contradictionSurface?: boolean;
   getCompactCapture: () => CompactCapture | undefined;
   /** Per-model-request tick for the turn-cadence capture trigger. */
   getTurnCapture: () => TurnCapture | undefined;
@@ -107,6 +114,7 @@ export async function registerHooks(
     measuredTurns,
     flushStatus,
     pullScope = PULL_SHIPPED,
+    contradictionSurface,
     getCompactCapture,
     getTurnCapture,
   }: HookDependencies,
@@ -158,6 +166,7 @@ export async function registerHooks(
           await useSignals(),
           pullScope,
           header,
+          contradictionSurface,
         );
         const shown =
           pulled.length > 0 && typeof out.output === "string"

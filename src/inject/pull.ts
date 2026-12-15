@@ -203,6 +203,7 @@ export async function contextualPull(
   use?: UseSignals,
   scope: PullScope = PULL_SHIPPED,
   header = PULL_HEADER,
+  contradictionSurface = true,
 ): Promise<Memory[]> {
   const tool = typeof input.tool === "string" ? input.tool : "";
   const own = typeof output.output === "string" ? output.output : "";
@@ -219,7 +220,7 @@ export async function contextualPull(
   const repoDir = reader.kind === "repo" ? reader.scope.path : undefined;
   const sel = modelFacingRows(await loadAll(), reader, {
     repoDir,
-    conflictCheck: true,
+    conflictCheck: contradictionSurface,
   });
   const mems = sel.rows;
   const top = scoreMemories(term, mems, 3, use);

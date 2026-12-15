@@ -167,6 +167,7 @@ async function setupAttributedMemory(
       gateContext,
       sessions,
       noteHits,
+      contradictionSurface: options.contradictionSurface !== false,
     }),
   );
   // ---- hooks (all fail-closed) -------------------------------------------
@@ -199,6 +200,9 @@ async function setupAttributedMemory(
     pullScope: pullScopeFrom(options, (message) =>
       console.warn(`[opencode-self-improvement] ${message}`),
     ),
+    // The pull code-checks constant claims by default; explicit false opts
+    // out — the same plugin-entry-wide flag the injection epochs read above.
+    contradictionSurface: options.contradictionSurface !== false,
     getCompactCapture: () => onCompactCapture,
     getTurnCapture: () => onTurnCapture,
   });

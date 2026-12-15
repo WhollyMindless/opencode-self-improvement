@@ -105,7 +105,10 @@ async function injectionBlock(): Promise<string> {
   );
   return sel.block;
 }
-async function recallOutput(): Promise<string> {
+async function recallOutputWith(
+  query: string,
+  contradictionSurface = true,
+): Promise<string> {
   let tool:
     | {
         execute: (args: unknown, ctx?: unknown) => Promise<{ content: string }>;
@@ -127,17 +130,26 @@ async function recallOutput(): Promise<string> {
     gateContext: () => ({}),
     sessions: {},
     noteHits: async () => {},
+    contradictionSurface,
   } as unknown as ToolDeps);
   if (!tool) throw new Error("memory_recall was not registered");
-  return (await tool.execute({ query: "fallbackVatBps vat pricing" })).content;
+  return (await tool.execute({ query })).content;
 }
-async function pullOutput(): Promise<string> {
+async function recallOutput(contradictionSurface = true): Promise<string> {
+  return recallOutputWith("fallbackVatBps vat pricing", contradictionSurface);
+}
+async function pullOutput(contradictionSurface = true): Promise<string> {
   const out = {
     output: "src/config.ts:1:export const fallbackVatBps = 500;",
   };
   await contextualPull(
     { tool: "grep", args: { pattern: "fallbackVatBps" }, sessionID: SID },
     out,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    contradictionSurface,
   );
   return out.output;
 }
@@ -168,6 +180,76 @@ describe("one shared model-facing selection path", () => {
         "CONFLICT (fallbackVatBps)",
       );
     }
+  });
+  test("contradictionSurface: false opts every channel out of the code check", async () => {
+    // The option is plugin-entry-wide (docs/reference/options.md): an operator
+    // who set it false must get no code check and no CONFLICT verdict on ANY
+    // channel — the docs promise "skip code checks and retain plain guidance".
+    await seed();
+    const inj = (
+      await selectRelevant(
+        "fallbackVatBps vat pricing",
+        5,
+        undefined,
+        undefined,
+        SID,
+        {
+          guidedCap: 3,
+          conflictCheck: false,
+          repoDir: repo,
+        },
+      )
+    ).block;
+    expect(inj, "injection: opt-out still flags").not.toContain(
+      "CONFLICT (fallbackVatBps)",
+    );
+    expect(inj, "injection: opt-out dropped plain guidance").toContain(
+      GUIDED_PLAIN,
+    );
+    const rec = await recallOutput(false);
+    expect(rec, "recall: opt-out still flags").not.toContain(
+      "CONFLICT (fallbackVatBps)",
+    );
+    expect(rec, "recall: opt-out dropped plain guidance").toContain(
+      GUIDED_PLAIN,
+    );
+    const pul = await pullOutput(false);
+    expect(pul, "pull: opt-out still flags").not.toContain(
+      "CONFLICT (fallbackVatBps)",
+    );
+  });
+  test("a contradicted row inside an AMBIGUOUS family still renders flagged", async () => {
+    // Nit-2 coverage: the family line prints each member's unique tokens, so
+    // the container's wrong value can ride the line as a fragment. This pin
+    // holds what must hold — the row's own line renders CONFLICT, never plain,
+    // and the family pass does not suppress it. The fragment riding the family
+    // line is disclosed in the PR body, not pinned as absent.
+    const A = "Pricing rule: the fallback VAT for margin and tax — 800 bps.";
+    const B = "Pricing rule: the fallback VAT for margin and tax.";
+    await appendMemory({
+      type: "context",
+      scope: "pricing",
+      sessionID: SID,
+      content: A,
+      ref: "fallbackVatBps",
+      claim: "800",
+      klass: "behavior",
+    });
+    await appendMemory({
+      type: "context",
+      scope: "pricing",
+      sessionID: SID,
+      content: B,
+    });
+    const rec = await recallOutputWith("fallback vat pricing margin tax");
+    // The family formed (additive clash, grouping on): the marker line exists.
+    expect(rec, "family line missing").toContain("AMBIGUOUS (pricing)");
+    // The contradicted row's own line is the CONFLICT rendering, never plain:
+    // the family pass runs after selection and cannot unflag it.
+    expect(rec, "contradicted row not flagged in family").toContain(
+      "CONFLICT (fallbackVatBps)",
+    );
+    expect(rec, "contradicted row plain in family").not.toContain(A);
   });
   test("withheld rows stay in the store, untouched and recoverable", async () => {
     await seed();
