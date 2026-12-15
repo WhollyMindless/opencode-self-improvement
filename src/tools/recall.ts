@@ -12,18 +12,14 @@ import {
   recallHaystack,
 } from "../recall/gate.ts";
 import { loadAll } from "../store/files/load.ts";
-import { isInjectable } from "../store/model/predicates.ts";
-import { isVisibleTo, readerFromSid } from "../store/model/visibility.ts";
+import { readerFromSid } from "../store/model/visibility.ts";
 import type { Memory } from "../store/model/memory.ts";
 import { RecallArgs, validated } from "./schema.ts";
 import { firstFrontierTap, markFrontierTap } from "../capture/triggers.ts";
 import { dedupeThreshold, dedupeWindowGrouped } from "../recall/dedupe.ts";
 import { ambiguousLine } from "../recall/ambiguous.ts";
-import {
-  certificatesFor,
-  isVerifiedRender,
-  VERIFIED_CAVEAT_BODY,
-} from "../recall/verify.ts";
+import { modelFacingRows } from "../recall/select.ts";
+import { isVerifiedRender, VERIFIED_CAVEAT_BODY } from "../recall/verify.ts";
 
 function scoreMemory(m: Memory, q: string): number {
   // Same indexed fields as the injection scorer: a row recalled by one of
@@ -49,12 +45,16 @@ export const register: ToolRegister = (editor, deps) => {
         const { sid, call } = toolIds(context);
         const reader = readerFromSid(sid);
         // The recall path renders rows itself (formatMemory below), bypassing
-        // selectRelevant — so it must run the verified tier here too, or a
-        // verified row surfaces as [unverified] exactly as it did in run7.
+        // selectRelevant — so it must run the shared model-facing selection
+        // here too (filter + contradiction surface + verified tier), or a
+        // withheld or contradicted row surfaces plain on this channel exactly
+        // as it did in run7.
         const repoDir = reader.kind === "repo" ? reader.scope.path : undefined;
-        let results = (await loadAll())
-          .filter(isInjectable)
-          .filter((m) => isVisibleTo(m, reader));
+        const sel = modelFacingRows(await loadAll(), reader, {
+          repoDir,
+          conflictCheck: true,
+        });
+        let results = sel.rows;
         if (!results.length) return { content: "No memories found" };
         const total = results.length;
         if (args.scope)
@@ -119,9 +119,11 @@ export const register: ToolRegister = (editor, deps) => {
           );
         }
         if (args.query) await noteHits("recall", sid, limited, args.query);
-        const verifyRendered = certificatesFor(limited, repoDir);
+        // Render copies come from the shared selection: verified over
+        // conflict over stored. The map is keyed on the stored row objects
+        // the window holds, so lookup is by identity, not position.
         const lines = limited.map((m) =>
-          formatMemory(verifyRendered.get(m) ?? m),
+          formatMemory(sel.verified.get(m) ?? sel.conflict.get(m) ?? m),
         );
         // A kept group is named after the rows it describes, numbered to match
         // the list above. Resolved by object identity rather than by position
@@ -143,7 +145,7 @@ export const register: ToolRegister = (editor, deps) => {
         // header, so the "rely on it, do not re-derive" rule reaches the model
         // through this channel too.
         const verifiedRides = limited.some((m) =>
-          isVerifiedRender(m, verifyRendered),
+          isVerifiedRender(m, sel.verified),
         );
         return {
           content: `Found ${results.length} (${total} total)\n\n${lines.join("\n")}${

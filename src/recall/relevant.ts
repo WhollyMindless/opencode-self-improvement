@@ -1,17 +1,16 @@
 // Injection ranking: scoring inputs, the use ledger, and the hint channel.
 import { loadAll } from "../store/files/load.ts";
 import { type Memory } from "../store/model/memory.ts";
-import { isInjectable } from "../store/model/predicates.ts";
-import { readerFromSid, visibleTo } from "../store/model/visibility.ts";
+import { readerFromSid } from "../store/model/visibility.ts";
 import { FRAME, fittingLineIndices } from "../inject/budget.ts";
 import { formatMemory } from "../inject/format.ts";
-import { conflictLine, findConstant, valuesAgree } from "./conflicts.ts";
+import { modelFacingRows } from "./select.ts";
 import {
   CODE_CHECKED_TAG,
   RESTATABLE_TAG,
   USER_GUIDED_TAG,
 } from "../core/tags.ts";
-import { certificatesFor, VERIFIED_CAVEAT_BODY } from "./verify.ts";
+import { VERIFIED_CAVEAT_BODY } from "./verify.ts";
 import { cmpTs } from "../core/cmp-ts.ts";
 import { scoreMemories } from "./score.ts";
 
@@ -78,10 +77,12 @@ export interface SelectOptions {
    */
   guidedCap?: number;
   /**
-   * Contradiction surface (POC): when true, a user-guided row that declares
-   * ref/claim/klass is code-checked at render time. A collision replaces the
-   * row's rendered text with one flagged CONFLICT line whose Action is fixed
-   * by the class. Detection is a bounded file scan — deterministic, no model.
+   * Contradiction surface: when true, EVERY selected row that declares
+   * ref/claim/klass is code-checked at render time — the check covers the
+   * whole selection, not one lane of it; a contradicted row outside a checked
+   * lane would render plain. A collision replaces the row's rendered text
+   * with one flagged CONFLICT line whose Action is fixed by the class.
+   * Detection is a bounded file scan — deterministic, no model.
    */
   conflictCheck?: boolean;
   /**
@@ -163,10 +164,16 @@ export async function selectRelevant(
   rendered: ReadonlyMap<Memory, Memory>;
 }> {
   // Repo-scoped: model-facing reads see the caller's repo + global rows
-  // (their session when one was threaded).
-  const mems = (rows ?? visibleTo(await loadAll(), readerFromSid(sid))).filter(
-    isInjectable,
-  );
+  // (their session when one was threaded). The filter, the contradiction
+  // surface and the verified tier are the shared selection path — one body
+  // the recall tool and the contextual pull run too, so no tier rides this
+  // channel and not theirs.
+  const sel = modelFacingRows(rows ?? (await loadAll()), readerFromSid(sid), {
+    repoDir: opts?.repoDir,
+    conflictCheck: opts?.conflictCheck,
+  });
+  const mems = sel.rows;
+  const rendered = sel.conflict;
   const cap = opts?.guidedCap ?? 0;
   const guided = cap
     ? mems
@@ -174,37 +181,10 @@ export async function selectRelevant(
         .sort((a, b) => cmpTs(b.ts, a.ts))
         .slice(0, cap)
     : [];
-  // Contradiction surface: code-check the guided rows that declared a ref.
-  // Only the RENDERED row changes (a shallow copy carries the CONFLICT text);
-  // `selected` keeps the originals, so the use ledger and attribution still
-  // key on stored rows. No collision (or no code found, or a computed value
-  // the parser cannot decide) leaves the row plain — fail-open to the row,
-  // never fail-shut on injection.
-  const rendered = new Map<Memory, Memory>();
-  if (opts?.conflictCheck && opts.repoDir && guided.length) {
-    for (const m of guided) {
-      if (!m.ref || !m.claim || !m.klass) continue;
-      const fact = findConstant(opts.repoDir!, m.ref);
-      if (!fact || valuesAgree(m.claim, fact.value) !== false) continue;
-      rendered.set(m, { ...m, content: conflictLine(m, fact) });
-    }
-  }
-  // Verified-memory surface: run each row's certificate at render
-  // time under a cost gate (./verify.ts, via certificatesFor — the same helper
-  // the recall tool, the contextual pull, the compaction anchor, and the
-  // frontier call, so a verified row is vouched for on every channel). Passing
-  // tags the row code-checked so the [code-checked] marker + VERIFIED_CAVEAT
-  // vouch for it; failure swaps in a flagged STALE line. A missing script, a
-  // refusal, an overrun, or a non-file certificate fails open — the row renders
-  // plain (an inherited code-checked tag stripped), never fail-shut on
-  // injection. `baseOf` composes with the contradiction surface above, so a row
-  // that is both conflict-rendered and verified upgrades the conflict copy
-  // rather than the stored original.
-  const verifyRendered = certificatesFor(
-    mems,
-    opts?.repoDir,
-    (m) => rendered.get(m) ?? m,
-  );
+  // Verified copies are composed over the conflict copies inside the shared
+  // selection, so a row that is both renders the verified upgrade of its
+  // CONFLICT text, never the stored original.
+  const verifyRendered = sel.verified;
   const text = message.trim();
   const top = text ? scoreMemories(text, mems, limit, use) : [];
   const rest = top.filter((m) => !guided.includes(m));

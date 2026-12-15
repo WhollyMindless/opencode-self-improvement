@@ -535,7 +535,7 @@ export const VERIFIED_CAVEAT_BODY =
 /** True when a rendered row earned the [code-checked] vouch (not a STALE swap). */
 export function isVerifiedRender(
   m: Memory,
-  rendered: Map<Memory, Memory>,
+  rendered: ReadonlyMap<Memory, Memory>,
 ): boolean {
   return rendered.get(m)?.tags?.includes(CODE_CHECKED_TAG) === true;
 }
