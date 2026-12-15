@@ -1,8 +1,13 @@
-// fix-claim — the capture-path predicate for prescriptive fix-claims (#754).
+// fix-claim — the capture-path predicate for prescriptive fix-claims.
 //
 // The invariant: a row may prescribe a fix only when the verification it cites
 // is attested by a passing run the repo itself recorded; rows that do not
-// prescribe carry no obligation. The store already holds this for failure
+// prescribe carry no obligation. Scope is the prescriptive classes only —
+// decision and learning rows are checked; pattern/blocker/context rows pass
+// through untouched. That narrowing is intentional: fix-claims are scoped to
+// prescriptive knowledge, and widening the refusal surface onto classes that
+// carry no prescription would cost facts without buying coverage. The store
+// already holds this for failure
 // lessons and findings ("a lesson must rest on the repo's own verdict, not on
 // the model's impression", src/capture/policy.ts); the fix-claim class is the
 // one uncited gap. This module is the predicate; src/runtime/capture.ts owns
@@ -40,8 +45,8 @@
 // runs over model prose, so the escape hatch (OPENCODE_MEMORY_FIX_CLAIM) and
 // the append-only bank in test/capture/ are the ratchet.
 
-import type { ToolResult } from "../core/state.ts";
 import { normWs } from "../capture/guided-rules.ts";
+import type { ToolResult } from "../core/state.ts";
 
 /** Escape hatch, global like OPENCODE_MEMORY_ORDER (src/gate/gate.ts). */
 export const FIX_CLAIM_ENV = "OPENCODE_MEMORY_FIX_CLAIM";
@@ -106,12 +111,17 @@ export function citedFixCommands(content: string): string[] {
 /**
  * Whole-field membership keys of every PASS run's recorded arg in this
  * session's ledger — the same whole-field discipline the lesson check uses, so
- * a citation must copy a COMPLETE command, never a fragment.
+ * a citation must copy a COMPLETE command, never a fragment. Only bash/shell
+ * calls vouch: a fix-claim cites a command, and only a shell tool executes
+ * commands. A grep/read/edit PASS carries a pattern or path as its arg, and
+ * letting those vouch would let the model's own tool calls attest its
+ * fix-claims. Same bash/shell pair as src/inject/attribution.ts (BASH_TOOLS).
  */
 export function buildAttestedCommands(calls: ToolResult[]): Set<string> {
   const set = new Set<string>();
   for (const c of calls) {
     if (c.status !== "PASS" || !c.arg) continue;
+    if (c.tool !== "bash" && c.tool !== "shell") continue;
     set.add(normWs(c.arg).toLowerCase());
   }
   return set;

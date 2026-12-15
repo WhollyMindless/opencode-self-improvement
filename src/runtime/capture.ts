@@ -954,7 +954,7 @@ export function configureAutoCapture(
           }),
         );
         const findingSet = new Set(findings.map((f) => f.observation));
-        // Fix-claim verification (#754): whole-field membership keys of every
+        // Fix-claim verification: whole-field membership keys of every
         // PASS run's recorded arg in this session's ledger. Built once per pass
         // so a fix-claim row can be checked against the repo's own verdict, not
         // the model's retelling. Gated on the escape hatch so a disabled rule
@@ -1275,7 +1275,7 @@ export function configureAutoCapture(
             captureGate.evidenceContext,
           );
         for (const c of candidates) {
-          // Fix-claim enforcement (#754): a decision/learning row that asserts a
+          // Fix-claim enforcement: a decision/learning row that asserts a
           // fix must cite a verification that actually passed in this session's
           // ledger. Checked FIRST so a compound row (fix-asserting and
           // order-shaped) records unverified_fix_claim here — the gate's order
@@ -1299,6 +1299,11 @@ export function configureAutoCapture(
                   // a control character into the day log (same discipline as the
                   // restatement receipt's `matched`).
                   missing: flattenMemoryText(unverified.missing),
+                  // The whole candidate, redacted then flattened: this line IS
+                  // the refusal record, so the audit line alone must be able to
+                  // replay the refused row (same discipline as the restatement
+                  // receipt's `content`).
+                  content: flattenMemoryText(redactSecrets(c.content)),
                   ...(modelTag ? { model: modelTag } : {}),
                 },
                 false,

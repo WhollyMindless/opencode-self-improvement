@@ -1,4 +1,4 @@
-// Fix-claim verification bank (#754) — the capture path, deterministic layer.
+// Fix-claim verification bank — the capture path, deterministic layer.
 //
 // A row may prescribe a fix only when the verification it cites is attested by
 // a passing run the repo itself recorded; rows that do not prescribe carry no
@@ -30,7 +30,7 @@ import { resetCaptureCursors } from "../../src/capture/policy.ts";
 import { resetCaptureCooldowns, resetSessionModels } from "../../src/index.ts";
 import { loadAll } from "../../src/store/files/load.ts";
 import { isActive } from "../../src/store/model/predicates.ts";
-import { loadPlugin, withTempStore, type LoadedPlugin } from "../harness.ts";
+import { type LoadedPlugin, loadPlugin, withTempStore } from "../harness.ts";
 import { readEvidenceLog } from "../helpers/logfmt.ts";
 import { waitFor } from "../helpers/wait-for.ts";
 
@@ -267,6 +267,38 @@ describe("fix-claim bank — capture path, verdict per attestation", () => {
         (l) => l.ev === "write_blocked" && l.session === "fc-compound",
       ),
     ).toBe(false);
+  });
+
+  test("narrowed — a PASS on a non-shell tool does not vouch for the citation", async () => {
+    // Only bash/shell runs execute commands, so a grep PASS whose pattern arg
+    // equals the citation must not attest it — the model's own tool calls must
+    // not vouch for its fix-claims.
+    await capture(
+      "fc-grep",
+      [
+        {
+          call: "grep-1",
+          tool: "grep",
+          args: { pattern: CMD },
+          output: "3 matches",
+        },
+        EDIT,
+      ],
+      [
+        {
+          type: "decision",
+          scope: "cart",
+          content: `Fixed the off-by-one in the cart total; \`${CMD}\` passes now.`,
+        },
+      ],
+    );
+    expect(await fixRows()).toHaveLength(0);
+    const receipts = fixClaimReceipts("fc-grep");
+    expect(receipts).toHaveLength(1);
+    expect(receipts[0]?.missing).toBe(CMD);
+    // The refusal record carries the whole candidate so the refused row can
+    // be replayed from evidence alone.
+    expect(receipts[0]?.content).toContain("Fixed the off-by-one");
   });
 
   test("escape hatch — OPENCODE_MEMORY_FIX_CLAIM=off flows the unattested row", async () => {
