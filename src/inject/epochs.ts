@@ -377,11 +377,8 @@ export function createInjectionEpochs({
       prompt,
       5,
       mems,
-      // No use signals: the ledger is global mutable telemetry that every
-      // rebuild and recall credit moves, so a tie-break over it made
-      // rebuilds byte-unstable. Prefix bytes must be a pure function of
-      // the store and the prompt. Recall keeps the MRU tie-break; its
-      // output never rides the cached prefix.
+      // Selection does not read the use ledger: injected prefix bytes are a
+      // pure function of the store rows and the prompt.
       undefined,
       undefined,
       {

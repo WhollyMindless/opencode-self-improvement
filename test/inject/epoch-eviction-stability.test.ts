@@ -105,7 +105,7 @@ describe("epoch loss does not move the delivered bytes", () => {
     const led = await readLedger();
     expect(led.byRow.has(rows[0]!)).toBe(true);
 
-    // Eviction: SESSION_CAP distinct other sessions push SID_A out.
+    // Eviction: SESSION_CAP + 1 other sessions push SID_A out.
     for (let i = 0; i < SESSION_CAP + 1; i++)
       sessions.touch(`ses-evict-churn-${i}`);
     sessions.touch(SID_A);
