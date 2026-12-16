@@ -20,7 +20,7 @@ import { isInjectable } from "../store/model/predicates.ts";
 import { isVisibleTo, readerFromSid } from "../store/model/visibility.ts";
 import { flattenMemoryText } from "../store/sanitize.ts";
 import { currentHarness } from "../telemetry/harness.ts";
-import { readLedger, useSignals } from "../telemetry/ledger.ts";
+import { readLedger } from "../telemetry/ledger.ts";
 import {
   captureEvidenceContext,
   type EvidenceContext,
@@ -377,7 +377,12 @@ export function createInjectionEpochs({
       prompt,
       5,
       mems,
-      await useSignals(),
+      // No use signals: the ledger is global mutable telemetry that every
+      // rebuild and recall credit moves, so a tie-break over it made
+      // rebuilds byte-unstable. Prefix bytes must be a pure function of
+      // the store and the prompt. Recall keeps the MRU tie-break; its
+      // output never rides the cached prefix.
+      undefined,
       undefined,
       {
         guidedCap: 3,
