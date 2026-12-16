@@ -24,12 +24,13 @@
 //     kept, so the feature row and the broad row coexist in any order and a
 //     feature still comes out minor.
 //   - A matching rule that returns `false` is a verdict as far as the analyzer
-//     is concerned: the built-in table is skipped for that commit, and `false`
-//     compares below every real release type. A row of the form "docs does not
-//     bump" placed after any other matching rule therefore demotes that commit
-//     to no release, a `docs` commit carrying a breaking footer included. The
-//     exempt types are kept out of the broad row's pattern instead, so no rule
-//     returns false and no future reordering can quietly eat a release.
+//     is concerned: the built-in table is skipped for that commit, and a `false`
+//     row replaces any real type evaluated before it. A row of the form "docs
+//     does not bump" placed after any other matching rule therefore demotes
+//     that commit to no release, a `docs` commit carrying a breaking footer
+//     included. The exempt types are kept out of the broad row's pattern
+//     instead, so no rule returns false and no future reordering can quietly
+//     eat a release.
 //
 // Rule globs are case-sensitive, so the exempt and feature rows spell out the
 // case forms the built-in table carried. A header that does not parse as a

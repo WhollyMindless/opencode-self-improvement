@@ -116,10 +116,11 @@ test("the exemption list is the only thing that does not bump", async () => {
   const { config } = await loadedReleaseConfig();
   const rules = analyzerOptions(config).releaseRules ?? [];
   // A rule that matches and returns `false` is a verdict, so the built-in
-  // table never runs for that commit, and `false` compares BELOW every real
-  // type: one `false` row after a rule that also matches demotes the commit to
-  // no release, including a breaking commit. Exempt types stay out of the
-  // broad rule's pattern so every rule's value is a real release type.
+  // table never runs for that commit, and a `false` row replaces any real type
+  // evaluated before it: one `false` row after a rule that also matches
+  // demotes the commit to no release, including a breaking commit. Exempt
+  // types stay out of the broad rule's pattern so every rule's value is a
+  // real release type.
   expect(rules.filter((rule) => rule.release === false)).toEqual([]);
 });
 
