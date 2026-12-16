@@ -61,8 +61,8 @@ export default {
     ],
     "@semantic-release/release-notes-generator",
     "@semantic-release/npm",
-    // Order matters: npm publishes before the bump commit and the GitHub
-    // release exist, so a failed publish leaves no tag behind.
+    // During prepare, npm writes the version before git commits and pushes it.
+    // semantic-release then pushes the tag. npm publishes before GitHub.
     ["@semantic-release/git", { assets: ["package.json"] }],
     "@semantic-release/github",
   ],
