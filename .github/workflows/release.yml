@@ -91,3 +91,6 @@ jobs:
           # semantic-release uses the App token for Git pushes, the GitHub
           # release, and PR/issue comments. npm publishing stays OIDC.
           GITHUB_TOKEN: ${{ steps.app-token.outputs.token }}
+
+      - name: Verify npm publication after a no-op release
+        run: node scripts/verify-release.mjs
