@@ -125,8 +125,8 @@ test("the exemption list is the only thing that does not bump", async () => {
 });
 
 test("a refactor merge produces a patch release", async () => {
-  // The title shape that shipped unreleased: a squashed refactor merge,
-  // carrying its pull-request reference, that changed what the model is shown.
+  // The title shape squashed merges carry: type, scope, subject, and a
+  // trailing pull-request reference that must not hide the type.
   expect(
     await releaseFor(
       "refactor(recall): one shared model-facing selection path so no channel leaks a withheld row (#757)",
@@ -175,7 +175,7 @@ test("every other commit type produces at least a patch release", async () => {
     "style: reformat the resolver",
     "revert: drop the experimental reranker",
     // A type this repo has never used. The policy is an exemption list, so an
-    // unfamiliar type bumps rather than disappearing the way `refactor` did.
+    // unfamiliar type bumps rather than disappearing.
     "deps: bump the parser",
   ];
   for (const title of titles) expect(await releaseFor(title)).toBe("patch");

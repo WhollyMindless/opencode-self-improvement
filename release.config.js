@@ -1,4 +1,4 @@
-// Release policy for this repository. Owner decision, 2026-12-15.
+// Release policy for this repository.
 //
 // Every merge to main produces a release. The only exempt commit types are
 // `docs` and `ci`: neither changes what the published package does. Every
@@ -7,13 +7,10 @@
 //
 // The reason is mislabelling, not semantics. A commit type records how the
 // author described the change; it does not say what the diff does to behavior
-// a model can see. Functional work lands labelled `refactor` and `test` on a
-// normal week, and this file used to carry nothing but the analyzer's built-in
-// table, which has no row for either type. Those merges produced no version,
-// and the version is the only signal downstream: the bump commit, the tag, the
-// npm publish, the GitHub release and the fan-out to ocsi-dsh, ocsi-pi and
-// ocsi-oh-my-pi all key off it, so a real change never reached the engine
-// event bus because a label said it was not a change.
+// a model can see. The version is the only signal downstream — the bump
+// commit, the tag, the npm publish, the GitHub release and the fan-out to
+// ocsi-dsh, ocsi-pi and ocsi-oh-my-pi all key off it — so a label must not
+// be able to hide a change from any of them.
 //
 // So the exemption is written as an exclusion list, narrow on purpose, and
 // anything unrecognized fails toward releasing.
@@ -34,7 +31,7 @@
 //
 // Rule globs are case-sensitive, so the exempt and feature rows spell out the
 // case forms the built-in table carried. A header that does not parse as a
-// conventional commit at all — `Merge pull request #751 from …` — has no type
+// conventional commit at all — a plain `Merge pull request …` — has no type
 // for any rule to match; such a merge is released by the typed commits it
 // brings into the range.
 //
