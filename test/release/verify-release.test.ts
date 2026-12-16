@@ -73,6 +73,14 @@ async function checkRelease(
   }
 }
 
+test("a missing GITHUB_SHA fails before a release can be mistaken for a fresh bump", () => {
+  const env = { ...process.env };
+  delete env.GITHUB_SHA;
+  const result = Bun.spawnSync(["node", script], { env });
+  expect(result.exitCode).toBe(1);
+  expect(result.stderr.toString()).toContain("GITHUB_SHA is required");
+});
+
 test("a retry at the original SHA fails when the newer tag on main is missing from npm", async () => {
   const result = await checkRelease(
     (origin) => {
