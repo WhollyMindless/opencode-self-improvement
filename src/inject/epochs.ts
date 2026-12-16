@@ -20,7 +20,7 @@ import { isInjectable } from "../store/model/predicates.ts";
 import { isVisibleTo, readerFromSid } from "../store/model/visibility.ts";
 import { flattenMemoryText } from "../store/sanitize.ts";
 import { currentHarness } from "../telemetry/harness.ts";
-import { readLedger, useSignals } from "../telemetry/ledger.ts";
+import { readLedger } from "../telemetry/ledger.ts";
 import {
   captureEvidenceContext,
   type EvidenceContext,
@@ -377,7 +377,9 @@ export function createInjectionEpochs({
       prompt,
       5,
       mems,
-      await useSignals(),
+      // Selection does not read the use ledger: injected prefix bytes are a
+      // pure function of the store rows and the prompt.
+      undefined,
       undefined,
       {
         guidedCap: 3,
