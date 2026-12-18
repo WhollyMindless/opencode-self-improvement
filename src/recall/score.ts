@@ -185,7 +185,7 @@ export function scoreMemories(
 // What a row is matched against. Kept in one place so the bench's arms and
 // production can never disagree about the indexed fields.
 export function haystack(m: Memory): string {
-  return `${m.scope} ${m.type} ${m.content}${m.kw?.length ? ` ${m.kw.join(" ")}` : ""}`;
+  return `${m.scope} ${m.type} ${m.content}${m.kw?.length ? ` ${m.kw.join(" ")}` : ""}${m.files?.length ? ` ${m.files.join(" ")}` : ""}`;
 }
 
 function openRank(m: Memory): number {

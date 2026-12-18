@@ -43,6 +43,35 @@ export function normalizeKeywords(kw: unknown): string[] | undefined {
   return out.length ? out : undefined;
 }
 
+/**
+ * Normalise author-supplied file references: trim, split on the storage
+ * delimiter, de-duplicate, drop empties and over-long entries, cap the count.
+ * Paths keep their CASE (unlike keywords) — a path is an identifier, not a
+ * word, and the scorer lower-cases both sides at match time anyway. Like kw,
+ * this is a retrieval surface: it widens the scoring haystack only, never
+ * rendered into the injected line. TOTAL on purpose — junk yields a shorter
+ * list rather than a throw, because file refs only widen recall.
+ */
+export const MAX_FILES = 8;
+export const MAX_FILE_CHARS = 200;
+export function normalizeFiles(files: unknown): string[] | undefined {
+  if (!Array.isArray(files)) return undefined;
+  const out: string[] = [];
+  for (const item of files) {
+    if (typeof item !== "string") continue;
+    // Commas are the storage delimiter (files serialises as one comma-joined
+    // scalar), so an item carrying one would read back fragmented.
+    for (const part of item.split(",")) {
+      const f = part.trim();
+      if (!f || f.length > MAX_FILE_CHARS) continue;
+      if (!out.includes(f)) out.push(f);
+      if (out.length === MAX_FILES) break;
+    }
+    if (out.length === MAX_FILES) break;
+  }
+  return out.length ? out : undefined;
+}
+
 /** A conflict ref names a code identifier, not a path or expression. */
 const CONFLICT_REF_RE = /^[A-Za-z_][A-Za-z0-9_]{1,63}$/;
 
@@ -103,6 +132,12 @@ export interface Memory {
   // answer to the bench's strict-paraphrase wall (0% R@1: the user's words are
   // not the memory's words).
   kw?: string[];
+  // File references (POC: file-keyed surfacing): the files this row is about.
+  // A retrieval surface like kw — widens the scoring haystack only, never
+  // rendered. When a session touches (reads/greps) a file, the query carries
+  // the path, and a row whose `files` includes it surfaces even with zero
+  // vocabulary overlap. Author-supplied at save time; normalised by appendMemory.
+  files?: string[];
   superseded_by?: string;
   reason?: string;
   status?: MemoryStatus;

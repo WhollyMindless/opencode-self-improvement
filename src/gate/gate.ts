@@ -57,6 +57,10 @@ export interface WriteCandidate {
   // (trim/lowercase/cap) at promotion, so a caller may hand junk without
   // changing the verdict the prose deserves.
   kw?: string[];
+  // File references (POC: file-keyed surfacing) — indexed for recall, never
+  // rendered. Normalised at promotion like kw; a row about code files carries
+  // them so a session touching those files surfaces it without vocabulary.
+  files?: string[];
   ref?: string;
   claim?: string;
   klass?: "spec" | "behavior";

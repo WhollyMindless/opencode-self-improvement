@@ -17,6 +17,7 @@ import {
   type ToolResult,
   type Finding,
 } from "../core/state.ts";
+import { MAX_FILES, MAX_FILE_CHARS } from "../store/model/memory.ts";
 
 export interface AfterInput {
   tool?: unknown;
@@ -161,6 +162,33 @@ function trackCall(s: SessionState, rec: ToolResult): void {
 // call must not un-ground a session that demonstrably engaged.
 export function hasEngagement(sid: string): boolean {
   return session(sid).sawEngagement;
+}
+
+// File-keyed surfacing (POC): the files this session actually touched, derived
+// AT CAPTURE TIME from the session's own tool history — compaction never
+// enters the path, so a run that never compacts still files its memories.
+// Writes before reads (the row is about what it changed), newest first within
+// each bucket, deduped, capped at MAX_FILES. grep/glob args are search
+// patterns, not file paths, so only path-carrying tools contribute.
+const FILE_PATH_TOOLS = new Set(["edit", "write", "read"]);
+const WRITE_TOOLS = new Set(["edit", "write"]);
+function pathLike(arg: string): boolean {
+  if (arg.includes(" ") || arg.length > MAX_FILE_CHARS) return false;
+  return arg.includes("/") || /\.[A-Za-z][A-Za-z0-9]{0,4}$/.test(arg);
+}
+export function touchedFiles(sid: string): string[] {
+  const s = session(sid);
+  const writes: string[] = [];
+  const reads: string[] = [];
+  for (let i = s.calls.length - 1; i >= 0; i--) {
+    const rec = s.calls[i]!;
+    if (!FILE_PATH_TOOLS.has(rec.tool)) continue;
+    const arg = rec.arg;
+    if (!arg || !pathLike(arg)) continue;
+    const bucket = WRITE_TOOLS.has(rec.tool) ? writes : reads;
+    if (!bucket.includes(arg)) bucket.push(arg);
+  }
+  return [...writes, ...reads].slice(0, MAX_FILES);
 }
 
 // A gate is a command whose exit status is the repo's own verdict on the work:

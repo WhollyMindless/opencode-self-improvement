@@ -1,0 +1,117 @@
+// File references (POC: file-keyed surfacing) — the third retrieval axis.
+//
+// A row carries the files it is about. When a session touches (reads/greps) a
+// file, the query carries the path, and a row whose `files` includes it should
+// surface even with ZERO vocabulary overlap between the path and the row's
+// prose. Like keywords, file refs are indexed and never rendered — so half of
+// these tests pin the OTHER half: a file ref must never reach the model's
+// context, cost a character, or forge a line.
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { mkdirSync, mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { memoryRoot } from "../../src/core/config/paths.ts";
+import { setRepoScope } from "../../src/identity/repokey.ts";
+import { formatMemory } from "../../src/inject/format.ts";
+import { scoreMemories } from "../../src/recall/score.ts";
+import { appendMemory } from "../../src/store/files/append.ts";
+import { loadAll } from "../../src/store/files/load.ts";
+import {
+  MAX_FILES,
+  normalizeFiles,
+} from "../../src/store/model/memory.ts";
+import { removeStore } from "../helpers/remove-store.ts";
+
+let root: string;
+
+beforeEach(() => {
+  root = mkdtempSync(join(tmpdir(), "osi-files-"));
+  process.env.OPENCODE_MEMORY_DIR = join(root, "memory");
+  mkdirSync(memoryRoot(), { recursive: true });
+  setRepoScope(null);
+});
+
+afterEach(() => {
+  setRepoScope(null);
+  delete process.env.OPENCODE_MEMORY_DIR;
+  removeStore(root);
+});
+
+describe("files in the store", () => {
+  test("a row's file refs round-trip through disk", async () => {
+    await appendMemory({
+      type: "learning",
+      scope: "admin-filters",
+      content:
+        "the related-object sidebar choices dropped their default sequence; the empty case must fall back",
+      files: ["django/contrib/admin/filters.py", "django/db/models/fields/reverse_related.py"],
+    });
+    const rows = await loadAll();
+    expect(rows).toHaveLength(1);
+    expect(rows[0]!.files).toEqual([
+      "django/contrib/admin/filters.py",
+      "django/db/models/fields/reverse_related.py",
+    ]);
+  });
+
+  test("normalizeFiles keeps case, splits commas, dedupes, caps", () => {
+    expect(
+      normalizeFiles([
+        "A/b.py",
+        "A/b.py",
+        "C/d.py, E/f.py",
+        "  ",
+        "x".repeat(300),
+      ]),
+    ).toEqual(["A/b.py", "C/d.py", "E/f.py"]);
+    const many = Array.from({ length: MAX_FILES + 4 }, (_, i) => `p${i}.py`);
+    expect(normalizeFiles(many)).toHaveLength(MAX_FILES);
+    expect(normalizeFiles("not-an-array")).toBeUndefined();
+    expect(normalizeFiles([])).toBeUndefined();
+  });
+});
+
+describe("file-keyed surfacing", () => {
+  test("a touched file path surfaces the row tagged to it, with no prose overlap", async () => {
+    // The row's prose shares ZERO tokens with the path; only `files` links them.
+    await appendMemory({
+      type: "learning",
+      scope: "sidebar-choices",
+      content:
+        "the related-object sidebar choices dropped their default sequence; the empty case must fall back",
+      files: ["django/contrib/admin/filters.py"],
+    });
+    const rows = await loadAll();
+    // Query is the bare path a read/grep would carry — nothing else.
+    const hits = scoreMemories("django/contrib/admin/filters.py", rows, 3);
+    expect(hits.map((m) => m.scope)).toContain("sidebar-choices");
+  });
+
+  test("an unrelated query does NOT surface the row (isolation)", async () => {
+    await appendMemory({
+      type: "learning",
+      scope: "sidebar-choices",
+      content:
+        "the related-object sidebar choices dropped their default sequence; the empty case must fall back",
+      files: ["django/contrib/admin/filters.py"],
+    });
+    const rows = await loadAll();
+    // No path, no shared vocabulary — the row must stay silent.
+    const hits = scoreMemories("database migration history squash", rows, 3);
+    expect(hits.map((m) => m.scope)).not.toContain("sidebar-choices");
+  });
+
+  test("file refs are never rendered into the injected line", async () => {
+    await appendMemory({
+      type: "learning",
+      scope: "sidebar-choices",
+      content:
+        "the related-object sidebar choices dropped their default sequence; the empty case must fall back",
+      files: ["django/contrib/admin/filters.py"],
+    });
+    const rows = await loadAll();
+    const rendered = formatMemory(rows[0]!);
+    expect(rendered).not.toContain("filters.py");
+    expect(rendered).not.toContain("django/contrib");
+  });
+});

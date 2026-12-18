@@ -56,6 +56,7 @@ import {
   parseCandidatesDecoded,
   parseModelRef,
 } from "../capture/candidates.ts";
+import { touchedFiles } from "../capture/triggers.ts";
 import {
   claimVerdictFromContent,
   materializePremiseCertificate,
@@ -1417,6 +1418,10 @@ export function configureAutoCapture(
             claim,
           );
           const original = c.original;
+          // Capture-time file keys (POC): the files this session touched, read
+          // from the session's own tool history. Deterministic — never a model
+          // claim, never dependent on compaction having run.
+          const captureFiles = touchedFiles(sid);
           const durable: string[] = [];
           let outcome: Awaited<ReturnType<typeof runWriteGate>>;
           try {
@@ -1427,6 +1432,7 @@ export function configureAutoCapture(
                 content: c.content,
                 ...(c.status ? { status: c.status } : {}),
                 ...(c.kw ? { kw: c.kw } : {}),
+                ...(captureFiles.length ? { files: captureFiles } : {}),
                 ...(c.ref ? { ref: c.ref } : {}),
                 ...(c.claim ? { claim: c.claim } : {}),
                 ...(c.klass ? { klass: c.klass } : {}),

@@ -14,6 +14,7 @@ import {
   MAX_CONTENT_CHARS,
   type MemoryStatus,
   normalizeConflictFields,
+  normalizeFiles,
   normalizeKeywords,
   normalizeOriginal,
 } from "../model/memory.ts";
@@ -28,6 +29,12 @@ export interface AppendMemoryInput {
   tags?: string[];
   /** Retrieval keywords; normalised and capped by appendMemory. */
   kw?: string[];
+  /**
+   * File references (POC: file-keyed surfacing); normalised and capped by
+   * appendMemory. A retrieval surface like kw — widens the scoring haystack
+   * only, never rendered.
+   */
+  files?: string[];
   status?: MemoryStatus;
   /**
    * Contradiction surface (POC): guided row's code symbol / user's value /
@@ -163,10 +170,16 @@ export async function appendMemory(
   ) {
     throw new Error("memory keywords must not contain control characters");
   }
+  if (
+    input.files?.some((f) => typeof f !== "string" || flattenMemoryText(f) !== f)
+  ) {
+    throw new Error("memory file refs must not contain control characters");
+  }
   const credentialMetadata = [
     containsSecret(input.scope) ? "scope" : undefined,
     input.tags?.some(containsSecret) ? "tags" : undefined,
     input.kw?.some(containsSecret) ? "kw" : undefined,
+    input.files?.some(containsSecret) ? "files" : undefined,
     containsSecret(input.issue) ? "issue" : undefined,
     containsSecret(input.ref) ? "ref" : undefined,
     containsSecret(input.claim) ? "claim" : undefined,
@@ -248,6 +261,7 @@ export async function appendMemory(
         // the next day — the same lie in the other direction.
         if (ownDay !== day && attempt < 3) return { moved: ownDay, bumped: ts };
         const kw = normalizeKeywords(input.kw);
+        const files = normalizeFiles(input.files);
         const conflict = normalizeConflictFields(input);
         const original = normalizeOriginal(input.original);
         const line = formatLine({
@@ -258,6 +272,7 @@ export async function appendMemory(
           issue: input.issue,
           tags: input.tags?.length ? input.tags.join(",") : undefined,
           kw: kw?.join(","),
+          files: files?.join(","),
           status: input.status,
           ...conflict,
           ...(original ? { original } : {}),

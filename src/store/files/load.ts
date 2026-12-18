@@ -78,6 +78,13 @@ export function toMemory(
             .map((k) => k.trim())
             .filter((k) => k.length > 0)
         : undefined,
+    files:
+      typeof fields.files === "string" && fields.files
+        ? fields.files
+            .split(",")
+            .map((f) => f.trim())
+            .filter((f) => f.length > 0)
+        : undefined,
     superseded_by:
       typeof fields.superseded_by === "string"
         ? fields.superseded_by
