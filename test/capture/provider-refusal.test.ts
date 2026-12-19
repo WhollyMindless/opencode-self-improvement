@@ -39,6 +39,8 @@ import { createSessionContext } from "../../src/identity/session-context.ts";
 import {
   configureAutoCapture,
   resetCaptureCooldowns,
+  resetCaptureRefusals,
+  resetTurnCadenceState,
 } from "../../src/runtime/capture.ts";
 import { captureHealth } from "../../src/status/metrics.ts";
 import { captureLines } from "../../src/status/report.ts";
@@ -77,6 +79,8 @@ beforeEach(() => {
   setRepoScope(null);
   resetState();
   resetCaptureCooldowns();
+  resetCaptureRefusals();
+  resetTurnCadenceState();
   resetCaptureCursors();
   resetSessionModels();
 });
@@ -91,6 +95,7 @@ afterEach(() => {
 interface Fixture {
   calls: Array<{ model: { providerID: string; id: string } }>;
   drive: (sid: string, turns: number) => Promise<void>;
+  compact: (sid: string) => Promise<void> | undefined;
   cleanup: () => Promise<void> | void;
 }
 
@@ -100,6 +105,7 @@ function fixture(
   // A preparation-phase reader override: the transcript-error row fails the
   // host's readTranscript once, before any provider call.
   read?: () => Promise<typeof transcript>,
+  guard = guarded,
 ): Fixture {
   const dir = join(root, "project");
   mkdirSync(dir, { recursive: true });
@@ -123,13 +129,14 @@ function fixture(
   const capture = configureAutoCapture(host, options, {
     instanceDir: dir,
     gateContext: identity.gateContext,
-    guarded,
+    guarded: guard,
   });
   // Message ids count across drive() calls: a repeated id is not fresh to
   // the session's accounting and would not schedule a pass.
   let receipts = 0;
   return {
     calls,
+    compact: (sid) => capture.onCompactCapture?.(sid, transcript),
     drive: async (sid, turns) => {
       // Engagement grounds settled writes at the gate; the session under
       // test must carry it, not a fixture name.
@@ -216,6 +223,32 @@ const CASE_BANK = [
     control: "healthy-control",
   },
   { id: "transcript-prep-error", escapes: false },
+  {
+    id: "invalid-api-key",
+    message: "400 Invalid API key",
+    reason: "auth_failed",
+    escapes: true,
+    control: "invalid-api-version",
+  },
+  {
+    id: "invalid-api-version",
+    message: "400 Invalid API version",
+    reason: "capture_threw",
+    escapes: false,
+  },
+  {
+    id: "missing-model",
+    message: "404 Model 'atlas' not found",
+    reason: "model_unavailable",
+    escapes: true,
+    control: "missing-template",
+  },
+  {
+    id: "missing-template",
+    message: "404 Template 'atlas' not found",
+    reason: "capture_threw",
+    escapes: false,
+  },
 ] as const;
 
 test("the case bank can say both things", () => {
@@ -474,6 +507,66 @@ test("a transcript-read failure never suspends the session's healthy model", asy
     expect(f.calls[0]?.model).toEqual(FREE_TIER);
     expect(refusalReasons()).toEqual(["capture_threw"]);
     expect(statusLines().join("\n")).not.toContain("capture is off");
+  } finally {
+    await f.cleanup();
+  }
+});
+
+// Drive the paired provider errors twice. A permanent refusal suppresses
+// the second attempt, while its near miss must reach the provider again.
+for (const row of CASE_BANK) {
+  if (!("message" in row)) continue;
+  test(`${row.id} records ${row.reason}`, async () => {
+    const sid = `ses-refusal-${row.id}`;
+    const f = fixture({ captureEveryNTurns: 1 }, async () => {
+      throw new Error(row.message);
+    });
+    try {
+      recordSessionModel(sid, FREE_TIER);
+      await f.drive(sid, 1);
+      expect(refusalReasons()).toEqual([row.reason]);
+      await f.drive(sid, 1);
+      expect(f.calls).toHaveLength(row.escapes ? 1 : 2);
+    } finally {
+      await f.cleanup();
+    }
+  });
+}
+
+test("compaction records the provider refusal before rethrowing to the guard", async () => {
+  const sid = "ses-refusal-compaction";
+  const refusal = new Error(QUOTA);
+  // The production guard swallows the error. Snapshot the evidence when
+  // the guard receives it, then let the test check the original error.
+  let atRethrow: Array<Record<string, unknown>> = [];
+  const observe: typeof guarded = async (_name, run) => {
+    try {
+      await run();
+    } catch (error) {
+      atRethrow = evidenceFields().filter(
+        (f) => f.ev === "auto_capture_refused",
+      );
+      throw error;
+    }
+  };
+  const f = fixture(
+    { captureOnCompact: true },
+    async () => {
+      throw refusal;
+    },
+    undefined,
+    observe,
+  );
+  try {
+    recordSessionModel(sid, FREE_TIER);
+    await expect(f.compact(sid)).rejects.toBe(refusal);
+    expect(atRethrow).toEqual([
+      expect.objectContaining({
+        session: sid,
+        trigger: "compaction",
+        reason: "quota_exhausted",
+      }),
+    ]);
   } finally {
     await f.cleanup();
   }
