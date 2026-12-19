@@ -1,7 +1,10 @@
 import { expect, spyOn, test } from "bun:test";
 import { createOpenCodeMemoryHost } from "../../src/adapters/opencode/memory-host.ts";
 import { createOpenCodeLifecycle } from "../../src/adapters/opencode/lifecycle.ts";
-import { mergeSampling } from "../../src/adapters/opencode/capture-options.ts";
+import {
+  mergeSampling,
+  parseCaptureOptions,
+} from "../../src/adapters/opencode/capture-options.ts";
 import type { LifecycleHandlers } from "../../src/host/lifecycle.ts";
 import type { PluginCtx } from "../../src/adapters/opencode/context.ts";
 
@@ -584,6 +587,25 @@ test("provider settings preserve siblings without mixing exclusive controls", ()
       thinkingConfig: { thinkingLevel: "LOW", includeThoughts: true },
     },
   });
+});
+
+test("padded provider or model IDs warn once and cannot override an exact match", () => {
+  const warn = spyOn(console, "warn").mockImplementation(() => {});
+  try {
+    const entries = parseCaptureOptions({
+      captureOptions: {
+        "p/vendor/m": { temperature: 0 },
+        " p/vendor/m": { temperature: 1 },
+        "p /vendor/m": { temperature: 1 },
+        "p/ vendor/m": { temperature: 1 },
+        "p/vendor/m\t": { temperature: 1 },
+      },
+    });
+    expect([...entries]).toEqual([["p/vendor/m", { temperature: 0 }]]);
+    expect(warn.mock.calls).toHaveLength(1);
+  } finally {
+    warn.mockRestore();
+  }
 });
 
 test("malformed options warn once, leaving valid entries scoped to matching generate requests", async () => {

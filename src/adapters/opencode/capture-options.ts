@@ -62,10 +62,13 @@ export function parseCaptureOptions(options?: Fields) {
   let invalid = !object(raw);
   for (const [ref, vars] of Object.entries(object(raw) ? raw : {})) {
     const slash = ref.indexOf("/");
+    const provider = ref.slice(0, slash);
+    const id = ref.slice(slash + 1);
     if (
       slash < 1 ||
-      !ref.slice(0, slash).trim() ||
-      !ref.slice(slash + 1).trim() ||
+      !id ||
+      provider !== provider.trim() ||
+      id !== id.trim() ||
       !object(vars)
     ) {
       invalid = true;
