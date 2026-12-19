@@ -370,7 +370,10 @@ export async function registerHooks(
           // runs whether or not the trigger could start a pass.
         }
       }
-      const measured = foldUsage(usage, new Date().toISOString());
+      const { writeStatus, ...measured } = foldUsage(
+        usage,
+        new Date().toISOString(),
+      );
       measuredTurns.set(sessionID, measured);
       await recordBestEffort(
         "session_usage",
@@ -380,6 +383,7 @@ export async function registerHooks(
           input: measured.input,
           read: measured.read,
           write: measured.write,
+          write_status: writeStatus,
           output: measured.output,
           reasoning: measured.reasoning,
         },
