@@ -1,8 +1,8 @@
 import { expect, test } from "bun:test";
 import { formatLine } from "../../src/core/logfmt/format.ts";
 import {
-  summarizeHarnessActivity,
   harnessActivityLines,
+  summarizeHarnessActivity,
 } from "../../src/status/harness-stats.ts";
 
 const NOW = Date.parse("2026-11-27T12:00:00Z");
@@ -186,17 +186,24 @@ test("a newer measured total clears an earlier ambiguous zero, including out of 
       write: 0,
       output: 3,
     });
-  const stats = summarizeHarnessActivity(
-    [usage("opencode", 100, NOW), zero("opencode"), zero("pi")],
-    [],
-    30,
-    NOW,
-  );
-  const rendered = harnessActivityLines(stats).join("\n");
-  expect(rendered).toInclude("cache-write 0 /");
-  expect(rendered).toInclude("cache-write 5 /");
-  expect(rendered).not.toInclude("possibly incomplete");
-  expect(rendered).not.toInclude("zero or unreported");
+  const earlier = zero("opencode");
+  const later = usage("opencode", 100, NOW);
+  for (const receipts of [
+    [earlier, later],
+    [later, earlier],
+  ]) {
+    const stats = summarizeHarnessActivity(
+      [...receipts, zero("pi")],
+      [],
+      30,
+      NOW,
+    );
+    const rendered = harnessActivityLines(stats).join("\n");
+    expect(rendered).toInclude("cache-write 0 /");
+    expect(rendered).toInclude("cache-write 5 /");
+    expect(rendered).not.toInclude("possibly incomplete");
+    expect(rendered).not.toInclude("zero or unreported");
+  }
 });
 
 test("missing, malformed, future and expired telemetry does not become reported zero usage", () => {

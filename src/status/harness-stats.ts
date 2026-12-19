@@ -82,8 +82,6 @@ function summarize(
     if (!Number.isFinite(observed) || observed < 0) continue;
     const key = `${entry.harness}\0${f.session}`;
     if ((latest.get(key)?.observed ?? -1) > observed) continue;
-    // Older OpenCode receipts predate the marker. Only the latest receipt
-    // contributes to coverage, just as it does for the numeric totals.
     const writeUncertain =
       tokens.write === null ||
       f.write_status === "zero_or_unreported" ||
