@@ -1678,15 +1678,26 @@ describe("captureHealth provider-refusal terminals", () => {
     expect(new Set(rendered).size).toBe(CAPTURE_REFUSAL_REASONS.length);
   });
 
-  for (const reason of PERMANENT_REFUSAL_REASONS) {
+  const permanentCauses = {
+    quota_exhausted: "the model's quota is exhausted",
+    auth_failed: "the provider would not accept the credentials",
+    model_unavailable: "the model is not available",
+  };
+
+  test("permanent refusal reasons match the suspension cases", () => {
+    expect(Object.keys(permanentCauses).sort()).toEqual(
+      [...PERMANENT_REFUSAL_REASONS].sort(),
+    );
+  });
+
+  for (const [reason, cause] of Object.entries(permanentCauses)) {
     test(`${reason} stops attempts until the session model changes`, () => {
       const lines = captureLines(
         captureHealth([heartbeat, refused(10, "ses_a", reason)], 30, nowMs),
       );
-      expect(lines).toHaveLength(1);
-      expect(lines[0]).toEndWith(
-        "attempts stop until the session's model changes",
-      );
+      expect(lines).toEqual([
+        `  auto-capture: ${reason} — capture is off for this session because the provider refused the call: ${cause}; attempts stop until the session's model changes`,
+      ]);
       expect(lines[0]).not.toMatch(
         /back(s|ing)? off|retr(y|ies)|permanent|never/i,
       );
@@ -1701,10 +1712,9 @@ describe("captureHealth provider-refusal terminals", () => {
         nowMs,
       ),
     );
-    expect(lines).toHaveLength(1);
-    expect(lines[0]).toEndWith(
-      "capture backs off for a window and retries rather than suspending for the session",
-    );
+    expect(lines).toEqual([
+      "  auto-capture: rate_limited — the provider rate-limited the capture call; capture backs off for a window and retries rather than suspending for the session",
+    ]);
     expect(lines[0]).not.toMatch(
       /attempts stop|capture is off|suspended|never|not retry/i,
     );
