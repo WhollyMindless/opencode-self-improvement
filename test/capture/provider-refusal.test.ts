@@ -197,6 +197,78 @@ function statusLines(): string[] {
 // `escapes` marks a row whose verdict discards future attempts; every one
 // names a `control` row of the same shape that proves the relation moved
 // rather than died.
+function refusalPair(
+  id: string,
+  reason: "auth_failed" | "model_unavailable",
+  message: string,
+  nearMiss: string,
+) {
+  const control = `${id}-control`;
+  return [
+    { id, message, reason, escapes: true, control },
+    { id: control, message: nearMiss, reason: "capture_threw", escapes: false },
+  ] as const;
+}
+
+// Keep each classifier alternative isolated so a second keyword cannot
+// hide a missing match. The controls differ only in the decisive wording.
+const PROVIDER_CASES = [
+  ...refusalPair(
+    "unauthorized",
+    "auth_failed",
+    "401 Unauthorized",
+    "401 Request rejected",
+  ),
+  ...refusalPair(
+    "forbidden",
+    "auth_failed",
+    "403 Forbidden",
+    "403 Request rejected",
+  ),
+  ...refusalPair(
+    "invalid-api-key",
+    "auth_failed",
+    "400 Invalid API key",
+    "400 Invalid API version",
+  ),
+  ...refusalPair(
+    "invalid-key",
+    "auth_failed",
+    "400 Invalid key",
+    "400 Invalid parameter",
+  ),
+  ...refusalPair(
+    "authentication",
+    "auth_failed",
+    "Authentication failed",
+    "Validation failed",
+  ),
+  ...refusalPair(
+    "missing-model",
+    "model_unavailable",
+    "404 Model 'atlas' not found",
+    "404 Template 'atlas' not found",
+  ),
+  ...refusalPair(
+    "not-available",
+    "model_unavailable",
+    "Model 'atlas' not available",
+    "Model 'atlas' not ready",
+  ),
+  ...refusalPair(
+    "unavailable",
+    "model_unavailable",
+    "Model 'atlas' unavailable",
+    "Service 'atlas' unavailable",
+  ),
+  ...refusalPair(
+    "disabled",
+    "model_unavailable",
+    "Model 'atlas' disabled",
+    "Caching for 'atlas' disabled",
+  ),
+];
+
 const CASE_BANK = [
   { id: "ticket-shape-quota", escapes: true, control: "healthy-control" },
   { id: "healthy-control", escapes: false },
@@ -223,32 +295,7 @@ const CASE_BANK = [
     control: "healthy-control",
   },
   { id: "transcript-prep-error", escapes: false },
-  {
-    id: "invalid-api-key",
-    message: "400 Invalid API key",
-    reason: "auth_failed",
-    escapes: true,
-    control: "invalid-api-version",
-  },
-  {
-    id: "invalid-api-version",
-    message: "400 Invalid API version",
-    reason: "capture_threw",
-    escapes: false,
-  },
-  {
-    id: "missing-model",
-    message: "404 Model 'atlas' not found",
-    reason: "model_unavailable",
-    escapes: true,
-    control: "missing-template",
-  },
-  {
-    id: "missing-template",
-    message: "404 Template 'atlas' not found",
-    reason: "capture_threw",
-    escapes: false,
-  },
+  ...PROVIDER_CASES,
 ] as const;
 
 test("the case bank can say both things", () => {
@@ -512,10 +559,9 @@ test("a transcript-read failure never suspends the session's healthy model", asy
   }
 });
 
-// Drive the paired provider errors twice. A permanent refusal suppresses
-// the second attempt, while its near miss must reach the provider again.
-for (const row of CASE_BANK) {
-  if (!("message" in row)) continue;
+// Retry past the five-minute rate-limit backoff so transient suppression
+// cannot pass for a permanent refusal.
+for (const row of PROVIDER_CASES) {
   test(`${row.id} records ${row.reason}`, async () => {
     const sid = `ses-refusal-${row.id}`;
     const f = fixture({ captureEveryNTurns: 1 }, async () => {
@@ -525,6 +571,7 @@ for (const row of CASE_BANK) {
       recordSessionModel(sid, FREE_TIER);
       await f.drive(sid, 1);
       expect(refusalReasons()).toEqual([row.reason]);
+      setSystemTime(new Date(Date.now() + 6 * 60_000));
       await f.drive(sid, 1);
       expect(f.calls).toHaveLength(row.escapes ? 1 : 2);
     } finally {
@@ -567,6 +614,14 @@ test("compaction records the provider refusal before rethrowing to the guard", a
         reason: "quota_exhausted",
       }),
     ]);
+
+    // Once the compaction cooldown expires, the recorded refusal must
+    // still prevent another call on this model.
+    setSystemTime(new Date(Date.now() + 6 * 60_000));
+    const retry = f.compact(sid);
+    expect(retry).toBeDefined();
+    await retry;
+    expect(f.calls).toHaveLength(1);
   } finally {
     await f.cleanup();
   }
