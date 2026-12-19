@@ -2,6 +2,7 @@ import type { MemoryCaptureHost } from "opencode-self-improvement/host";
 import { forModel, parseCaptureOptions } from "./capture-options.ts";
 import type { PluginCtx } from "./context.ts";
 import { captureSessionID } from "./observations.ts";
+import { sessionModelFromRow } from "./identity.ts";
 import { parseGenerateSampling } from "opencode-self-improvement/host";
 import { decodeTranscript } from "./transcript.ts";
 
@@ -87,9 +88,7 @@ export function createOpenCodeCapture(
             if (!locked && match && session?.get) {
               try {
                 const row = await session.get({ sessionID: input.sessionID });
-                const live = (
-                  row as { model?: { providerID?: string; id?: string } } | null
-                )?.model;
+                const live = sessionModelFromRow(row);
                 if (live)
                   match =
                     live.providerID === input.model.providerID &&

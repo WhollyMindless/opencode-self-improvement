@@ -17,6 +17,7 @@ const reserved = new Set([
   "prototype",
   "constructor",
   "model",
+  "models",
   "messages",
   "input",
   "prompt",
@@ -93,15 +94,21 @@ export function mergeSampling(
   body: Fields,
   vars?: Fields,
   lock?: GenerateSampling,
+  anthropic = false,
 ) {
   const result = { ...body };
   const gemini = Array.isArray(body.contents) || object(body.generationConfig);
   for (const [key, value] of Object.entries(vars ?? {})) {
     if (!key.includes(".")) {
-      result[key] =
-        key === "reasoning" && object(body.reasoning) && object(value)
-          ? { ...body.reasoning, ...value }
-          : value;
+      if (key === "reasoning" && object(value)) {
+        const reasoning = {
+          ...(object(body.reasoning) ? body.reasoning : {}),
+          ...value,
+        };
+        if ("effort" in value) delete reasoning.max_tokens;
+        else if ("max_tokens" in value) delete reasoning.effort;
+        result.reasoning = reasoning;
+      } else result[key] = value;
       continue;
     }
     const config = object(result.generationConfig)
@@ -114,10 +121,9 @@ export function mergeSampling(
         : {};
       if (leaf === "thinkingBudget" && thinking.thinkingLevel !== undefined)
         continue;
-      result.generationConfig = {
-        ...config,
-        thinkingConfig: { ...thinking, [leaf]: value },
-      };
+      const thinkingConfig = { ...thinking, [leaf]: value };
+      if (leaf === "thinkingLevel") delete thinkingConfig.thinkingBudget;
+      result.generationConfig = { ...config, thinkingConfig };
     } else {
       result.generationConfig = {
         ...config,
@@ -141,22 +147,30 @@ export function mergeSampling(
   const effort = lock?.reasoning_effort;
   if (effort === undefined) return result;
   const enabled = effort !== "none" && effort !== "off";
+  if (anthropic) {
+    // Anthropic needs a budget or an adaptive mode to enable thinking.
+    // A bare effort is insufficient to synthesize that configuration.
+    if (!enabled && object(result.thinking))
+      result.thinking = { type: "disabled" };
+    delete result.reasoning_effort;
+    return result;
+  }
   if (object(result.reasoning) || Array.isArray(body.input)) {
-    const reasoning = object(result.reasoning) ? result.reasoning : {};
-    result.reasoning = {
-      ...reasoning,
-      ...("enabled" in reasoning ? { enabled } : {}),
-      ...("effort" in reasoning || !("enabled" in reasoning) ? { effort } : {}),
-    };
+    const reasoning = object(result.reasoning) ? { ...result.reasoning } : {};
+    delete reasoning.max_tokens;
+    if ("enabled" in reasoning) reasoning.enabled = enabled;
+    result.reasoning = { ...reasoning, effort };
     delete result.reasoning_effort;
   } else if (typeof result.enable_thinking === "boolean") {
     result.enable_thinking = enabled;
-    if ("reasoning_effort" in result) result.reasoning_effort = effort;
+    if (enabled || "reasoning_effort" in result)
+      result.reasoning_effort = effort;
   } else if (object(result.thinking) && "type" in result.thinking) {
     if (!enabled) result.thinking = { type: "disabled" };
     else if (result.thinking.type === "disabled")
       result.thinking = { type: "enabled" };
-    if ("reasoning_effort" in result) result.reasoning_effort = effort;
+    if (enabled || "reasoning_effort" in result)
+      result.reasoning_effort = effort;
   } else result.reasoning_effort = effort;
   return result;
 }

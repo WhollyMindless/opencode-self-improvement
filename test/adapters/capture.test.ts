@@ -236,16 +236,19 @@ test("only a nonempty exact match opts that pass into session context, and pins 
     model: { providerID: "p", id: "vendor/m" },
   };
   expect(await host.generateText!(input)).toBe("session");
-  const changed = createOpenCodeCapture({
-    ...ctx,
-    session: {
-      ...ctx.session!,
-      async get() {
-        return { model: { providerID: "p", id: "new" } };
+  const switched = { model: { providerID: "p", id: "new" } };
+  for (const row of [switched, { data: switched }]) {
+    const changed = createOpenCodeCapture({
+      ...ctx,
+      session: {
+        ...ctx.session!,
+        async get() {
+          return row;
+        },
       },
-    },
-  });
-  expect(await changed.generateText!(input)).toBe("vendor/m");
+    });
+    expect(await changed.generateText!(input)).toBe("vendor/m");
+  }
   for (const model of [
     { providerID: "q", id: "vendor/m" },
     { providerID: "p", id: "m" },

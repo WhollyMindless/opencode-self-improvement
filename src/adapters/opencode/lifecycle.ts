@@ -170,6 +170,8 @@ export function createOpenCodeLifecycle(
                 body as Record<string, unknown>,
                 vars,
                 sampling,
+                headers.has("anthropic-version") ||
+                  /\/messages\/?$/.test(new URL(raw.request.url).pathname),
               );
               // Replace the request wholesale: the rebuilt copy is what
               // goes on the wire, so model-config sampling loses.

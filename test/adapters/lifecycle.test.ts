@@ -1,6 +1,7 @@
 import { expect, spyOn, test } from "bun:test";
 import { createOpenCodeMemoryHost } from "../../src/adapters/opencode/memory-host.ts";
 import { createOpenCodeLifecycle } from "../../src/adapters/opencode/lifecycle.ts";
+import { mergeSampling } from "../../src/adapters/opencode/capture-options.ts";
 import type { LifecycleHandlers } from "../../src/host/lifecycle.ts";
 import type { PluginCtx } from "../../src/adapters/opencode/context.ts";
 
@@ -547,6 +548,44 @@ test("locked provider requests use the existing dialect and protect signed bytes
   }
 });
 
+test("provider settings preserve siblings without mixing exclusive controls", () => {
+  const lock = { reasoning_effort: "low" };
+  expect(
+    mergeSampling(
+      { reasoning: { effort: "high", exclude: true } },
+      { reasoning: { max_tokens: 100 } },
+    ),
+  ).toEqual({ reasoning: { max_tokens: 100, exclude: true } });
+  expect(
+    mergeSampling(
+      { reasoning: { max_tokens: 100, enabled: true } },
+      undefined,
+      lock,
+    ),
+  ).toEqual({ reasoning: { enabled: true, effort: "low" } });
+  for (const body of [
+    { enable_thinking: true },
+    { thinking: { type: "enabled" } },
+  ])
+    expect(mergeSampling(body, undefined, lock)).toEqual({ ...body, ...lock });
+  const anthropic = { thinking: { type: "disabled" } };
+  expect(mergeSampling(anthropic, undefined, lock, true)).toEqual(anthropic);
+  const gemini = {
+    generationConfig: {
+      thinkingConfig: { thinkingBudget: 512, includeThoughts: true },
+    },
+  };
+  expect(
+    mergeSampling(gemini, {
+      "generationConfig.thinkingConfig.thinkingLevel": "LOW",
+    }),
+  ).toEqual({
+    generationConfig: {
+      thinkingConfig: { thinkingLevel: "LOW", includeThoughts: true },
+    },
+  });
+});
+
 test("malformed options warn once, leaving valid entries scoped to matching generate requests", async () => {
   const f = fixture({
     captureOptions: {
@@ -559,6 +598,7 @@ test("malformed options warn once, leaving valid entries scoped to matching gene
         messages: [],
         instructions: "replace",
         previous_response_id: "other",
+        models: ["other"],
         tool_config: {},
         system_instruction: "replace",
         functions: [],
