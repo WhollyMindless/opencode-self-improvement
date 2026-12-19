@@ -21,6 +21,18 @@ const reserved = new Set([
   "input",
   "prompt",
   "system",
+  "instructions",
+  "previous_response_id",
+  "conversation",
+  "functions",
+  "function_call",
+  "cachedContent",
+  "cached_content",
+  "system_instruction",
+  "tool_config",
+  "toolChoice",
+  "generation_config",
+  "thinking_config",
   "contents",
   "systemInstruction",
   "tools",
@@ -83,9 +95,13 @@ export function mergeSampling(
   lock?: GenerateSampling,
 ) {
   const result = { ...body };
+  const gemini = Array.isArray(body.contents) || object(body.generationConfig);
   for (const [key, value] of Object.entries(vars ?? {})) {
     if (!key.includes(".")) {
-      result[key] = value;
+      result[key] =
+        key === "reasoning" && object(body.reasoning) && object(value)
+          ? { ...body.reasoning, ...value }
+          : value;
       continue;
     }
     const config = object(result.generationConfig)
@@ -96,6 +112,8 @@ export function mergeSampling(
       const thinking = object(config.thinkingConfig)
         ? config.thinkingConfig
         : {};
+      if (leaf === "thinkingBudget" && thinking.thinkingLevel !== undefined)
+        continue;
       result.generationConfig = {
         ...config,
         thinkingConfig: { ...thinking, [leaf]: value },
@@ -103,9 +121,42 @@ export function mergeSampling(
     } else {
       result.generationConfig = {
         ...config,
-        [leaf]: leaf === "temperature" ? (lock?.temperature ?? value) : value,
+        [leaf]: value,
       };
     }
   }
-  return { ...result, ...lock };
+  if (gemini) {
+    const config = object(result.generationConfig)
+      ? result.generationConfig
+      : {};
+    const temperature =
+      lock?.temperature ?? config.temperature ?? result.temperature;
+    if (temperature !== undefined)
+      result.generationConfig = { ...config, temperature };
+    delete result.temperature;
+    delete result.reasoning_effort;
+    return result;
+  }
+  if (lock?.temperature !== undefined) result.temperature = lock.temperature;
+  const effort = lock?.reasoning_effort;
+  if (effort === undefined) return result;
+  const enabled = effort !== "none" && effort !== "off";
+  if (object(result.reasoning) || Array.isArray(body.input)) {
+    const reasoning = object(result.reasoning) ? result.reasoning : {};
+    result.reasoning = {
+      ...reasoning,
+      ...("enabled" in reasoning ? { enabled } : {}),
+      ...("effort" in reasoning || !("enabled" in reasoning) ? { effort } : {}),
+    };
+    delete result.reasoning_effort;
+  } else if (typeof result.enable_thinking === "boolean") {
+    result.enable_thinking = enabled;
+    if ("reasoning_effort" in result) result.reasoning_effort = effort;
+  } else if (object(result.thinking) && "type" in result.thinking) {
+    if (!enabled) result.thinking = { type: "disabled" };
+    else if (result.thinking.type === "disabled")
+      result.thinking = { type: "enabled" };
+    if ("reasoning_effort" in result) result.reasoning_effort = effort;
+  } else result.reasoning_effort = effort;
+  return result;
 }

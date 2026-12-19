@@ -184,81 +184,86 @@ describe("generateOverrides route and wire rewrite on the real host", () => {
     expect(primary.reasoning_effort).not.toBe("none");
   });
 
-  test("Scenario: a matching captureOptions entry alone changes Gemini's nested budget only on capture", async () => {
-    const requests: any[] = [];
-    const isCapture = (b: any) =>
-      JSON.stringify(b.contents.at(-1)).includes(CAPTURE_LINE);
-    // Exercise the Google SDK's actual payload against a local SSE endpoint.
-    const google = Bun.serve({
-      hostname: "127.0.0.1",
-      port: 0,
-      async fetch(req) {
-        const body = await req.json();
-        requests.push(body);
-        const chunk = {
-          candidates: [
-            {
-              index: 0,
-              content: {
-                role: "model",
-                parts: [
-                  {
-                    text: isCapture(body)
-                      ? "[]"
-                      : "Noted: staging freezes lift Thursdays, prod never does.",
-                  },
-                ],
+  for (const locked of [false, true])
+    test(`Scenario: Gemini capture budget with temperature lock ${locked}`, async () => {
+      const requests: any[] = [];
+      const isCapture = (b: any) =>
+        JSON.stringify(b.contents.at(-1)).includes(CAPTURE_LINE);
+      // Exercise the Google SDK's actual payload against a local SSE endpoint.
+      const google = Bun.serve({
+        hostname: "127.0.0.1",
+        port: 0,
+        async fetch(req) {
+          const body = await req.json();
+          requests.push(body);
+          const chunk = {
+            candidates: [
+              {
+                index: 0,
+                content: {
+                  role: "model",
+                  parts: [
+                    {
+                      text: isCapture(body)
+                        ? "[]"
+                        : "Noted: staging freezes lift Thursdays, prod never does.",
+                    },
+                  ],
+                },
+                finishReason: "STOP",
               },
-              finishReason: "STOP",
+            ],
+            usageMetadata: {
+              promptTokenCount: 100,
+              candidatesTokenCount: 1,
+              totalTokenCount: 101,
             },
-          ],
-          usageMetadata: {
-            promptTokenCount: 100,
-            candidatesTokenCount: 1,
-            totalTokenCount: 101,
-          },
-        };
-        return new Response(`data: ${JSON.stringify(chunk)}\n\n`, {
-          headers: { "Content-Type": "text/event-stream" },
-        });
-      },
-    });
-    try {
-      const g = govGuest({
-        captureOptions: {
-          "fake/scripted": {
-            "generationConfig.thinkingConfig.thinkingBudget": 0,
-          },
+          };
+          return new Response(`data: ${JSON.stringify(chunk)}\n\n`, {
+            headers: { "Content-Type": "text/event-stream" },
+          });
         },
       });
-      const path = join(g.projDir, "opencode.json");
-      const config = JSON.parse(readFileSync(path, "utf8"));
-      const provider = config.provider.fake;
-      provider.npm = "@ai-sdk/google";
-      provider.options.baseURL = `http://127.0.0.1:${google.port}/v1beta`;
-      const thinkingConfig = { thinkingBudget: 512, includeThoughts: true };
-      provider.models.scripted.options = { thinkingConfig };
-      writeFileSync(path, JSON.stringify(config));
-      // Keep the host alive through capture. A standalone CLI can exit
-      // before dispatching the request on Windows.
-      const server = await startServer(g);
       try {
-        await driveUntilCapturePass(g, PROMPT, server.url);
-      } finally {
-        await server.stop();
-      }
+        const g = govGuest({
+          captureOptions: {
+            "fake/scripted": {
+              "generationConfig.thinkingConfig.thinkingBudget": 0,
+            },
+          },
+          ...(locked ? LOCK : {}),
+        });
+        const path = join(g.projDir, "opencode.json");
+        const config = JSON.parse(readFileSync(path, "utf8"));
+        const provider = config.provider.fake;
+        provider.npm = "@ai-sdk/google";
+        provider.options.baseURL = `http://127.0.0.1:${google.port}/v1beta`;
+        const thinkingConfig = { thinkingBudget: 512, includeThoughts: true };
+        provider.models.scripted.options = { thinkingConfig };
+        writeFileSync(path, JSON.stringify(config));
+        // Keep the host alive through capture. A standalone CLI can exit
+        // before dispatching the request on Windows.
+        const server = await startServer(g);
+        try {
+          await driveUntilCapturePass(g, PROMPT, server.url);
+        } finally {
+          await server.stop();
+        }
 
-      const capture = requests.find(isCapture);
-      expect(capture.generationConfig.thinkingConfig).toEqual({
-        ...thinkingConfig,
-        thinkingBudget: 0,
-      });
-      const primary = requests.find((b) => b.tools?.length && !isCapture(b));
-      expect(primary.generationConfig.thinkingConfig).toEqual(thinkingConfig);
-    } finally {
-      google.stop(true);
-    }
-  });
+        const capture = requests.find(isCapture);
+        expect(capture).not.toHaveProperty("temperature");
+        expect(capture).not.toHaveProperty("reasoning_effort");
+        if (locked) expect(capture.generationConfig.temperature).toBe(0);
+        expect(capture.generationConfig.thinkingConfig).toEqual({
+          ...thinkingConfig,
+          thinkingBudget: 0,
+        });
+        const primary = requests.find((b) => b.tools?.length && !isCapture(b));
+        expect(primary.generationConfig.thinkingConfig).toEqual(thinkingConfig);
+      } finally {
+        google.stop(true);
+      }
+    });
 
   test("Scenario: with the knob off the capture request stays bounded and drops out-of-window text", async () => {
     const g = govGuest({});

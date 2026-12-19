@@ -128,6 +128,7 @@ export function createOpenCodeLifecycle(
       const parsed = parseGenerateSampling(ctx.options);
       const sampling = parsed.kind === "lock" ? parsed.sampling : undefined;
       if (sampling || entries.size) {
+        let warnedSigned = false;
         try {
           keep(
             await ctx.session?.hook("http.request", async (raw: any) => {
@@ -142,6 +143,21 @@ export function createOpenCodeLifecycle(
               // body is read through a clone — reading the original would
               // starve the request the host is about to send.
               if (!raw?.request?.body) return;
+              const headers = new Headers(raw.request.headers);
+              // Bedrock signs the serialized body before this hook runs.
+              if (
+                /^AWS4-(HMAC-SHA256|ECDSA-P256-SHA256)\s/i.test(
+                  headers.get("authorization") ?? "",
+                )
+              ) {
+                if (!warnedSigned) {
+                  warnedSigned = true;
+                  console.warn(
+                    "[opencode-self-improvement] capture sampling skipped for AWS-signed requests.",
+                  );
+                }
+                return;
+              }
               let body: unknown;
               try {
                 body = await raw.request.clone().json();
@@ -157,9 +173,11 @@ export function createOpenCodeLifecycle(
               );
               // Replace the request wholesale: the rebuilt copy is what
               // goes on the wire, so model-config sampling loses.
+              headers.delete("content-length");
               raw.request = new Request(raw.request.url, {
                 method: raw.request.method,
-                headers: raw.request.headers,
+                headers,
+                signal: raw.request.signal,
                 body: JSON.stringify(patched),
               });
             }),

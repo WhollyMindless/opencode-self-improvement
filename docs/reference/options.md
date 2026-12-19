@@ -66,11 +66,18 @@ and `temperature: 0`. A Gemini token budget is a separate field from
 OpenCode writes plain keys at the top level. For Gemini, use
 `generationConfig.<field>` or `generationConfig.thinkingConfig.<field>`.
 Only the named leaves change, preserving siblings such as `includeThoughts`.
-If you set `generationConfig.temperature`, the temperature lock wins there too.
+The temperature lock writes `generationConfig.temperature` even when the
+entry sets only a budget. Gemini receives neither top-level lock field.
+A thinking level already selected by the provider takes priority over a
+token budget. On Responses and OpenRouter requests with nested reasoning,
+the effort lock updates the nested control.
 Use sampling fields only. Unsupported dotted paths and attempts to replace
 request structure such as messages, tools or the model are ignored.
 Malformed entries produce one startup warning. The provider validates values.
 If HTTP hook registration fails, OpenCode warns and disables the per-model settings.
+AWS-signed requests keep their original body because the signature already
+covers it. The hook warns once and skips both rewrites. The signature is
+visible only after route selection, so these calls can still carry session context.
 
 With `captureModel` unset, a nonempty match **or** a valid global lock
 opts capture into `session.generate`. This sends the session system prompt,
@@ -78,6 +85,8 @@ history and tool definitions along with the extraction prompt. Otherwise
 capture sends only the bounded extraction prompt through `generate.text`.
 An explicit `captureModel` always uses that bounded route and bypasses both
 overrides.
+Without a global lock, if the session reports a different model before
+generation, capture keeps the original resolved model on the bounded route.
 
 OpenCode's HTTP hook sees the request kind and model, but cannot identify
 the calling plugin. The global lock applies to all session generation calls.

@@ -404,10 +404,18 @@ test("per-model fields use the host ref, preserve siblings and yield to the glob
         method: "POST",
         body: JSON.stringify({
           model: "wire-alias",
-          generationConfig: {
-            topP: 0.5,
-            thinkingConfig: { thinkingBudget: 512, includeThoughts: true },
-          },
+          ...(providerID === "google"
+            ? {
+                contents: [],
+                generationConfig: {
+                  topP: 0.5,
+                  thinkingConfig: {
+                    thinkingBudget: 512,
+                    includeThoughts: true,
+                  },
+                },
+              }
+            : {}),
         }),
       }),
     };
@@ -425,15 +433,118 @@ test("per-model fields use the host ref, preserve siblings and yield to the glob
     reasoning_effort: "none",
     custom: { key: false },
   });
-  expect(google.generationConfig).toEqual({
-    temperature: 0,
-    topP: 0.5,
-    thinkingConfig: { thinkingBudget: 0, includeThoughts: true },
+  expect(google).toEqual({
+    model: "wire-alias",
+    contents: [],
+    generationConfig: {
+      temperature: 0,
+      topP: 0.5,
+      thinkingConfig: { thinkingBudget: 0, includeThoughts: true },
+    },
   });
   expect(miss.custom).toBeUndefined();
   expect(miss.temperature).toBe(0);
-  expect(miss.generationConfig.thinkingConfig.thinkingBudget).toBe(512);
+  expect(miss.generationConfig).toBeUndefined();
   await registration.dispose();
+});
+
+test("locked provider requests use the existing dialect and protect signed bytes", async () => {
+  const f = fixture({
+    ...LOCK,
+    captureOptions: {
+      "p/g": { "generationConfig.thinkingConfig.thinkingBudget": 0 },
+      "p/r": { reasoning: { effort: "high" } },
+    },
+  });
+  const registration = await createOpenCodeLifecycle(f.ctx).register(
+    handlers(),
+  );
+  const hook = f.hooks.get("http.request")!;
+  async function send(
+    id: string,
+    body: unknown,
+    authorization = "Bearer test",
+  ) {
+    const request = new Request(URL, {
+      method: "POST",
+      headers: { authorization },
+      body: JSON.stringify(body),
+    });
+    const event = { kind: "generate", model: { providerID: "p", id }, request };
+    await hook(event);
+    return event.request;
+  }
+  const warn = spyOn(console, "warn").mockImplementation(() => {});
+  try {
+    for (let i = 0; i < 2; i++) {
+      const signed = await send(
+        "g",
+        { prompt: "original" },
+        "AWS4-HMAC-SHA256 Credential=private",
+      );
+      expect(await signed.json()).toEqual({ prompt: "original" });
+    }
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(JSON.stringify(warn.mock.calls)).not.toContain("private");
+    const gemini = await send("g", {
+      contents: [],
+      generationConfig: { temperature: 0.7 },
+    });
+    expect(await gemini.json()).toEqual({
+      contents: [],
+      generationConfig: {
+        temperature: 0,
+        thinkingConfig: { thinkingBudget: 0 },
+      },
+    });
+    const response = await send("r", {
+      input: [],
+      reasoning: { summary: "auto" },
+    });
+    expect(await response.json()).toEqual({
+      input: [],
+      reasoning: { summary: "auto", effort: "none" },
+      temperature: 0,
+    });
+    expect(
+      await (
+        await send("g", {
+          contents: [],
+          generationConfig: { thinkingConfig: { thinkingLevel: "LOW" } },
+        })
+      ).json(),
+    ).toEqual({
+      contents: [],
+      generationConfig: {
+        temperature: 0,
+        thinkingConfig: { thinkingLevel: "LOW" },
+      },
+    });
+    expect(
+      await (
+        await send("other", { messages: [], enable_thinking: true })
+      ).json(),
+    ).toEqual({
+      messages: [],
+      temperature: 0,
+      enable_thinking: false,
+    });
+    expect(
+      await (
+        await send("other", {
+          messages: [],
+          thinking: { type: "enabled", budget_tokens: 512 },
+        })
+      ).json(),
+    ).toEqual({
+      messages: [],
+      temperature: 0,
+      thinking: { type: "disabled" },
+    });
+  } finally {
+    warn.mockRestore();
+    await registration.dispose();
+  }
 });
 
 test("malformed options warn once, leaving valid entries scoped to matching generate requests", async () => {
@@ -446,6 +557,13 @@ test("malformed options warn once, leaving valid entries scoped to matching gene
         "other.path": 1,
         "generationConfig.thinkingConfig.__proto__.bad": true,
         messages: [],
+        instructions: "replace",
+        previous_response_id: "other",
+        tool_config: {},
+        system_instruction: "replace",
+        functions: [],
+        cachedContent: "replace",
+        generation_config: {},
         model: "other",
         top_p: 0.3,
         "generationConfig.thinkingConfig.thinkingBudget": 0,

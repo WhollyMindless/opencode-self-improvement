@@ -81,7 +81,25 @@ export function createOpenCodeCapture(
             input.signal.throwIfAborted();
             const options = { signal: input.signal };
             let out: { text?: string } | string;
-            if (locked || forModel(entries, input.model)) {
+            let match = !!forModel(entries, input.model);
+            // A model switch before compaction can invalidate the context
+            // snapshot. Do not opt a different model into full history.
+            if (!locked && match && session?.get) {
+              try {
+                const row = await session.get({ sessionID: input.sessionID });
+                const live = (
+                  row as { model?: { providerID?: string; id?: string } } | null
+                )?.model;
+                if (live)
+                  match =
+                    live.providerID === input.model.providerID &&
+                    live.id === input.model.id;
+              } catch {
+                match = false;
+              }
+              input.signal.throwIfAborted();
+            }
+            if (locked || match) {
               if (!session?.generate)
                 throw new Error(
                   "session.generate unavailable for capture sampling",
