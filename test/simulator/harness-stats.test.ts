@@ -10,6 +10,43 @@ const store = withTempStore({ prefix: "osi-harness-stats-" });
 const FACT =
   "The azurite release requires the cobalt manifest before deployment.";
 
+test("OpenCode message replacements update cache-write coverage alongside the counts", async () => {
+  await runScenario("partial cache-write receipts", async (s) => {
+    const h = s.host("oc", { directory: store.root, harness: "opencode" });
+    await h.start();
+    const sessionID = "cache-write-stream";
+    const emit = (messageID: string, write: number) =>
+      h.emit("usage", {
+        sessionID,
+        messageID,
+        input: 20,
+        read: 10,
+        write,
+        output: 3,
+      });
+    const latest = () =>
+      readEvidenceLog()
+        .filter((e) => e.ev === "session_usage")
+        .at(-1);
+    await emit("a", 0);
+    expect(latest()).toMatchObject({
+      write: "0",
+      write_status: "zero_or_unreported",
+    });
+    await emit("b", 17);
+    expect(latest()).toMatchObject({
+      write: "17",
+      write_status: "possibly_incomplete",
+    });
+    const report = async () =>
+      (await h.invoke(sessionID, "memory_status", {})).content;
+    expect(await report()).toInclude("cache-write 17 (possibly incomplete)");
+    await emit("a", 4);
+    expect(latest()?.write_status).toBeUndefined();
+    expect(await report()).toInclude("cache-write 21 /");
+  });
+});
+
 test("mixed per-message reasoning coverage retains all completion tokens through streaming replacements", async () => {
   await runScenario("partial reasoning receipts", async (s) => {
     const h = s.host("meter", { directory: store.root });

@@ -13,6 +13,11 @@ export function recordedHarness(value: unknown): string {
   return value === undefined ? "opencode" : harnessName(value);
 }
 
+/** OpenCode converts absent provider cache writes to zero before emitting usage. */
+export function ambiguousCacheWrite(harness: string, write: number): boolean {
+  return harness === "opencode" && write === 0;
+}
+
 export function currentHarness(): string {
   return current.getStore() ?? "unknown";
 }

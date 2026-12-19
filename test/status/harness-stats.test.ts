@@ -1,8 +1,8 @@
 import { expect, test } from "bun:test";
 import { formatLine } from "../../src/core/logfmt/format.ts";
 import {
-  summarizeHarnessActivity,
   harnessActivityLines,
+  summarizeHarnessActivity,
 } from "../../src/status/harness-stats.ts";
 
 const NOW = Date.parse("2026-11-27T12:00:00Z");
@@ -116,6 +116,94 @@ test("latest session totals replace duplicate and out-of-order receipts per harn
   const rendered = harnessActivityLines(stats).join("\n");
   expect(rendered).not.toInclude("same-private-session");
   expect(rendered).toInclude("Legacy records without a harness are OpenCode");
+});
+
+test("legacy OpenCode zero qualifies the combined count without changing other hosts", () => {
+  const legacy = line({
+    ev: "session_usage",
+    session: "legacy",
+    input: 12,
+    read: 35,
+    write: 0,
+    output: 4,
+  });
+  const stats = summarizeHarnessActivity(
+    [legacy, usage("pi", 100, NOW)],
+    [],
+    30,
+    NOW,
+  );
+  expect(stats.total.usage).toMatchObject({ sessions: 2, write: 5, read: 55 });
+  const rendered = harnessActivityLines(stats).filter((l) =>
+    l.includes("cache-write"),
+  );
+  expect(rendered[0]).toInclude("cache-write 5 (possibly incomplete)");
+  expect(rendered[1]).toInclude("cache-write 0 (zero or unreported)");
+  expect(rendered[2]).toInclude("cache-write 5 /");
+});
+
+test("missing cache writes keep the latest session totals and malformed writes stay invalid", () => {
+  const row = {
+    ev: "session_usage",
+    session: "s",
+    input: 19,
+    read: 35,
+    output: 22,
+    reasoning: 3,
+  };
+  const stats = summarizeHarnessActivity(
+    [
+      line({ ...row, observed: 2 }),
+      line({ ...row, observed: 1, input: 5, write: 7 }),
+      line({ ...row, observed: 3, input: 99, write: "bad" }),
+    ],
+    [],
+    30,
+    NOW,
+  );
+  expect(stats.total.usage).toMatchObject({
+    sessions: 1,
+    input: 19,
+    read: 35,
+    write: null,
+    output: 22,
+    reasoning: 3,
+  });
+  expect(harnessActivityLines(stats).join("\n")).toInclude(
+    "cache-write not reported",
+  );
+});
+
+test("a newer measured total clears an earlier ambiguous zero, including out of order", () => {
+  const zero = (harness: string) =>
+    line({
+      ev: "session_usage",
+      harness,
+      session: "same-private-session",
+      observed: NOW - 10,
+      input: 8,
+      read: 0,
+      write: 0,
+      output: 3,
+    });
+  const earlier = zero("opencode");
+  const later = usage("opencode", 100, NOW);
+  for (const receipts of [
+    [earlier, later],
+    [later, earlier],
+  ]) {
+    const stats = summarizeHarnessActivity(
+      [...receipts, zero("pi")],
+      [],
+      30,
+      NOW,
+    );
+    const rendered = harnessActivityLines(stats).join("\n");
+    expect(rendered).toInclude("cache-write 0 /");
+    expect(rendered).toInclude("cache-write 5 /");
+    expect(rendered).not.toInclude("possibly incomplete");
+    expect(rendered).not.toInclude("zero or unreported");
+  }
 });
 
 test("missing, malformed, future and expired telemetry does not become reported zero usage", () => {
