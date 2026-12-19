@@ -28,7 +28,10 @@ import {
   CAPTURE_DISABLED_REASONS,
   CAPTURE_DROP_REASONS,
 } from "../../src/host/capture.ts";
-import { CAPTURE_REFUSAL_REASONS } from "../../src/capture/refusal.ts";
+import {
+  CAPTURE_REFUSAL_REASONS,
+  PERMANENT_REFUSAL_REASONS,
+} from "../../src/capture/refusal.ts";
 import {
   cacheHealth,
   cacheRate,
@@ -1675,21 +1678,17 @@ describe("captureHealth provider-refusal terminals", () => {
     expect(new Set(rendered).size).toBe(CAPTURE_REFUSAL_REASONS.length);
   });
 
-  for (const reason of [
-    "quota_exhausted",
-    "auth_failed",
-    "model_unavailable",
-  ]) {
+  for (const reason of PERMANENT_REFUSAL_REASONS) {
     test(`${reason} stops attempts until the session model changes`, () => {
       const lines = captureLines(
         captureHealth([heartbeat, refused(10, "ses_a", reason)], 30, nowMs),
       );
       expect(lines).toHaveLength(1);
-      expect(lines[0]).toContain(
+      expect(lines[0]).toEndWith(
         "attempts stop until the session's model changes",
       );
       expect(lines[0]).not.toMatch(
-        /backs off|retries|permanently|never resumes/i,
+        /back(s|ing)? off|retr(y|ies)|permanent|never/i,
       );
     });
   }
@@ -1703,10 +1702,12 @@ describe("captureHealth provider-refusal terminals", () => {
       ),
     );
     expect(lines).toHaveLength(1);
-    expect(lines[0]).toContain(
+    expect(lines[0]).toEndWith(
       "capture backs off for a window and retries rather than suspending for the session",
     );
-    expect(lines[0]).not.toMatch(/attempts stop|capture is off|never retries/i);
+    expect(lines[0]).not.toMatch(
+      /attempts stop|capture is off|suspended|never|not retry/i,
+    );
   });
 
   test("a refusal terminal replaces the outcome line with the suspension", () => {
