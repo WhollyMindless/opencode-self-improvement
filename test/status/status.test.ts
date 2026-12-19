@@ -1675,6 +1675,40 @@ describe("captureHealth provider-refusal terminals", () => {
     expect(new Set(rendered).size).toBe(CAPTURE_REFUSAL_REASONS.length);
   });
 
+  for (const reason of [
+    "quota_exhausted",
+    "auth_failed",
+    "model_unavailable",
+  ]) {
+    test(`${reason} stops attempts until the session model changes`, () => {
+      const lines = captureLines(
+        captureHealth([heartbeat, refused(10, "ses_a", reason)], 30, nowMs),
+      );
+      expect(lines).toHaveLength(1);
+      expect(lines[0]).toContain(
+        "attempts stop until the session's model changes",
+      );
+      expect(lines[0]).not.toMatch(
+        /backs off|retries|permanently|never resumes/i,
+      );
+    });
+  }
+
+  test("rate_limited promises a retry after backoff", () => {
+    const lines = captureLines(
+      captureHealth(
+        [heartbeat, refused(10, "ses_a", "rate_limited")],
+        30,
+        nowMs,
+      ),
+    );
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toContain(
+      "capture backs off for a window and retries rather than suspending for the session",
+    );
+    expect(lines[0]).not.toMatch(/attempts stop|capture is off|never retries/i);
+  });
+
   test("a refusal terminal replaces the outcome line with the suspension", () => {
     const h = captureHealth(
       [heartbeat, refused(10, "ses_a", "quota_exhausted")],
