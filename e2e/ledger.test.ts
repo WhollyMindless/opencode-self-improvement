@@ -99,6 +99,33 @@ function remember(id: string, scope: string, content: string) {
 }
 
 describe("use ledger end-to-end", () => {
+  test("a provider omitting cache writes leaves an explicit caveat in receipts and status", async () => {
+    const g = guest();
+    fake.setSteps({
+      "SMOKE::usage": [{ content: "USAGE-DONE" }],
+      "SMOKE::report": [
+        call("status", "memory_status", {}),
+        { content: "DONE" },
+      ],
+    });
+    const first = await turn(fake, g, "SMOKE::usage");
+    expect(first.exit).toBe(0);
+    const dir = join(g.memoryDir, "evidence");
+    const receipts = readdirSync(dir)
+      .filter((f) => f.endsWith(".logfmt"))
+      .flatMap((f) => readFileSync(join(dir, f), "utf8").split("\n"))
+      .map(parseLine)
+      .filter((r) => r?.ev === "session_usage");
+    expect(receipts.at(-1)).toMatchObject({
+      write: "0",
+      write_status: "zero_or_unreported",
+    });
+    const report = await turn(fake, g, "SMOKE::report");
+    expect(report.outputs("memory_status").join("\n")).toInclude(
+      "cache-write 0 (zero or unreported)",
+    );
+  }, 240_000);
+
   test.each(["prefix", "identical"])(
     "budget receipts identify the one delivered row when lines are %s",
     async (shape) => {

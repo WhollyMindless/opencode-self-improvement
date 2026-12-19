@@ -41,6 +41,13 @@ harnesses, ask the agent to call `memory_status`.
   reasoning separate when the host supplies that split. Missing usage is
   **not reported**, not zero. Without a reasoning split, output includes reasoning;
   a mixed aggregate cannot establish a complete answer/reasoning split.
+- OpenCode can report zero cache-write tokens when the provider omits the count.
+  The report labels these zeros **zero or unreported**, including in older logs.
+  A zero alone cannot rule out a cache invalidation. When coverage is uncertain,
+  the report keeps the known positive counts and labels their sum **possibly
+  incomplete**. New `session_usage` receipts retain numeric `write` and flag
+  ambiguous totals with `write_status=zero_or_unreported` or
+  `write_status=possibly_incomplete`.
 
 The breakdown covers retained telemetry in the trailing thirty days. Retrieval
 credits are throttled, and rotated or dropped records can reduce counts. These
