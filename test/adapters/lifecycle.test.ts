@@ -589,6 +589,22 @@ test("provider settings preserve siblings without mixing exclusive controls", ()
   });
 });
 
+test("capture options require both a provider and a model ID", () => {
+  const warn = spyOn(console, "warn").mockImplementation(() => {});
+  try {
+    const entries = parseCaptureOptions({
+      captureOptions: {
+        "/m": { temperature: 0 },
+        "p/": { temperature: 0 },
+      },
+    });
+    expect(entries.size).toBe(0);
+    expect(warn.mock.calls).toHaveLength(1);
+  } finally {
+    warn.mockRestore();
+  }
+});
+
 test("padded provider or model IDs warn once and cannot override an exact match", () => {
   const warn = spyOn(console, "warn").mockImplementation(() => {});
   try {
