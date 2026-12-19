@@ -715,6 +715,48 @@ describe("idle and compaction on one session", () => {
 });
 
 describe("gate connection lifecycle", () => {
+  async function expectSkippedRelease(claimId: string) {
+    const warn = spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      await releaseSeatClaim(claimId);
+      expect(warn.mock.calls).toHaveLength(1);
+      expect(warn.mock.calls[0]?.[0]).toMatch(
+        /seat claim release skipped.*no cached connection.*expir/i,
+      );
+      expect(heldGateDatabases()).not.toContain(gateDbPath());
+    } finally {
+      warn.mockRestore();
+    }
+  }
+
+  test("an evicted handle warns on release and leaves the original expiry intact", async () => {
+    const options = {
+      seatKey: "fixture/eviction",
+      limit: 1,
+      ttlMs: 60000,
+      waitBudgetMs: 0,
+    };
+    const first = await admitCaptureSeat(options);
+    if (first.outcome !== "admitted") throw new Error(first.outcome);
+    const claims = readClaims();
+    expect(claims.map((claim) => claim.claim_id)).toEqual([first.claimId]);
+    const memory = process.env.OPENCODE_MEMORY_DIR!;
+    try {
+      // Eight other roots fill the cache while the original claim is still outstanding.
+      for (let i = 0; i < 8; i++) {
+        process.env.OPENCODE_MEMORY_DIR = join(root, `other-${i}`);
+        const other = await admitCaptureSeat(options);
+        if (other.outcome !== "admitted") throw new Error(other.outcome);
+        await releaseSeatClaim(other.claimId);
+      }
+    } finally {
+      process.env.OPENCODE_MEMORY_DIR = memory;
+    }
+    expect(heldGateDatabases()).not.toContain(gateDbPath());
+    await expectSkippedRelease(first.claimId);
+    expect(readClaims()).toEqual(claims);
+  });
+
   test("a released claim's connection stays cached until a teardown closes it", async () => {
     // The measured fact behind the Windows EBUSY: release empties the claim
     // table but NOT the handle. Release touches the connection cache — it
@@ -782,6 +824,8 @@ describe("gate connection lifecycle", () => {
     // The claim outlived its handle: the table is coordination state, and
     // closing the connection does not delete rows. (The file goes with the
     // store root; a live claim's TTL owns any recovery.)
-    await releaseSeatClaim((admission as { claimId: string }).claimId);
+    expect(removeStore(join(root, "memory"))).toBe(true);
+    await expectSkippedRelease((admission as { claimId: string }).claimId);
+    expect(existsSync(join(root, "memory"))).toBe(false);
   });
 });
