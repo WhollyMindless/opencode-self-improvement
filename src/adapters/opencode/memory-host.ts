@@ -3,6 +3,7 @@ import {
   type MemoryHost,
 } from "opencode-self-improvement/host";
 import { openCodeCapabilities } from "./capabilities.ts";
+import { parseCaptureOptions } from "./capture-options.ts";
 import { createOpenCodeCapture } from "./capture.ts";
 import {
   ensureCommand,
@@ -18,6 +19,7 @@ const REQUIRED_API_VERSION = "0.1.0";
 /** Translate OpenCode services into the same ports used by every memory host. */
 export function createOpenCodeMemoryHost(ctx: PluginCtx): MemoryHost {
   assertAdapterApiVersion(REQUIRED_API_VERSION);
+  const entries = parseCaptureOptions(ctx.options);
   return {
     apiVersion: REQUIRED_API_VERSION,
     harness: "opencode",
@@ -25,10 +27,10 @@ export function createOpenCodeMemoryHost(ctx: PluginCtx): MemoryHost {
       return openCodeCapabilities(ctx);
     },
     tools: createOpenCodeHost(ctx),
-    lifecycle: createOpenCodeLifecycle(ctx),
+    lifecycle: createOpenCodeLifecycle(ctx, entries),
     // Hook registration may attach APIs, so inspect capture afterward.
     get capture() {
-      return createOpenCodeCapture(ctx);
+      return createOpenCodeCapture(ctx, entries);
     },
     async installCommands() {
       await ensureInitCommand();
