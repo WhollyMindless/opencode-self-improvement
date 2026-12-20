@@ -1424,8 +1424,7 @@ export function configureAutoCapture(
           );
           const original = c.original;
           // Capture-time file keys (POC): the files this session touched,
-          // snapshotted at pass submission. Deterministic — never a model
-          // claim, never dependent on compaction having run.
+          // snapshotted at pass submission. Deterministic — never a model claim.
           const durable: string[] = [];
           let outcome: Awaited<ReturnType<typeof runWriteGate>>;
           try {

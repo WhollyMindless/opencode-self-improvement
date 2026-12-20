@@ -7,7 +7,7 @@ import { type UseSignals, useBoost } from "./relevant.ts";
 
 /**
  * The matcher's tokenizer. Each identifier (a maximal run of letters, digits,
- * `_`, `.`, `-`, `/`) emits TWO granularities: the whole identifier
+ * `_`, `.`, `-`, `/`, `\\`) emits TWO granularities: the whole identifier
  * lower-cased, and its segments split at camelCase boundaries and separators.
  *
  * Both are load-bearing. The whole form preserves the exact identifier match:
@@ -22,9 +22,11 @@ import { type UseSignals, useBoost } from "./relevant.ts";
  *
  * History and measurements: docs/adr/0003.
  */
+const IDENTIFIER = /[A-Za-z0-9_.\/\\-]+/g;
+
 export function words(text: string): string[] {
   const out: string[] = [];
-  const ids = text.match(/[A-Za-z0-9_.\-/]+/g);
+  const ids = text.match(IDENTIFIER);
   if (!ids) return out;
   for (const id of ids) {
     // Sentence punctuation is not part of the identifier: a row ending
@@ -127,7 +129,10 @@ export const LONG_QUERY_TOKENS = 3;
 // keep the basename reach — a row keyed "pricing.ts" surfaces from any path
 // ending /pricing.ts — without a directory match ever counting.
 export function pathTokens(p: string): string[] {
-  const norm = p.replace(/^[./-]+|[./-]+$/g, "").toLowerCase();
+  const norm = p
+    .replace(/\\/g, "/")
+    .replace(/^[./-]+|[./-]+$/g, "")
+    .toLowerCase();
   if (!norm) return [];
   const parts = norm.split("/");
   const out: string[] = [];
@@ -138,13 +143,30 @@ export function pathTokens(p: string): string[] {
   return out;
 }
 
+export function isPathLike(id: string): boolean {
+  return id.includes("/") || id.includes("\\") || id.includes(".");
+}
+
+export function fileKeyMatches(
+  query: string,
+  files: readonly string[],
+): boolean {
+  const rowTokens = new Set(files.flatMap((file) => pathTokens(file)));
+  const ids = query.match(IDENTIFIER) ?? [];
+  for (const id of ids) {
+    if (!isPathLike(id) && ids.length !== 1) continue;
+    if (pathTokens(id).some((token) => rowTokens.has(token))) return true;
+  }
+  return false;
+}
+
 function queryConcepts(term: string): string[][] {
   const groups: string[][] = [];
-  for (const id of term.match(/[A-Za-z0-9_.\-/]+/g) ?? []) {
+  for (const id of term.match(IDENTIFIER) ?? []) {
     // A path identifier carries the prose tokens AS WELL AS its boundary
     // suffixes: prose matching is untouched, and the suffixes are what let a
     // row keyed to a bare basename surface under a longer query path.
-    const toks = id.includes("/")
+    const toks = isPathLike(id)
       ? [...words(id), ...pathTokens(id)].filter((t) => !QUERY_STOPWORDS.has(t))
       : words(id).filter((t) => !QUERY_STOPWORDS.has(t));
     if (!toks.length) continue;

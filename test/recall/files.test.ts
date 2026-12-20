@@ -78,6 +78,17 @@ describe("files in the store", () => {
 });
 
 describe("file-keyed surfacing", () => {
+  const fileRow = (files: string[]): Memory => ({
+    ts: "2026-01-01T00:00:00.000Z",
+    type: "learning",
+    scope: "isolated",
+    content: "unrelated prose with no shared vocabulary",
+    status: "settled",
+    files,
+    file: "",
+    index: 0,
+  });
+
   test("a touched file path surfaces the row tagged to it, with no prose overlap", async () => {
     // The row's prose shares ZERO tokens with the path; only `files` links them.
     await appendMemory({
@@ -166,5 +177,21 @@ describe("file-keyed surfacing", () => {
     } satisfies Memory;
     const concepts = queryConcepts("django/contrib/admin/filters.py");
     expect(sharedConcepts(row, concepts, rowConcepts(row))).toBeGreaterThan(0);
+  });
+
+  test("pull scoring reaches a bare basename from a longer path", () => {
+    const row = fileRow(["pricing.ts"]);
+    expect(scoreMemories("/repo/src/pricing.ts", [row], 1)).toEqual([row]);
+  });
+
+  test("pull scoring normalizes Windows file keys", () => {
+    const row = fileRow(["C:\\repo\\src\\pricing.ts"]);
+    expect(scoreMemories("C:\\repo\\src\\pricing.ts", [row], 1)).toEqual([row]);
+  });
+
+  test("row concepts do not share directory segments between file keys", () => {
+    const row = fileRow(["src/alpha.ts"]);
+    const concepts = queryConcepts("src/other.ts");
+    expect(sharedConcepts(row, concepts, rowConcepts(row))).toBe(0);
   });
 });

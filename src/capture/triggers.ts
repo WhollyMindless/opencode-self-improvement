@@ -166,8 +166,7 @@ export function hasEngagement(sid: string): boolean {
 }
 
 // File-keyed surfacing (POC): the files this session actually touched, derived
-// AT CAPTURE TIME from the session's own tool history — compaction never
-// enters the path, so a run that never compacts still files its memories.
+// AT CAPTURE TIME from the session's own tool history.
 // Writes before reads (the row is about what it changed), newest first within
 // each bucket, deduped across BOTH buckets before the cap slice (a file read
 // AND written is one key, not two of MAX_FILES), capped at MAX_FILES.

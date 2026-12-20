@@ -53,22 +53,28 @@ describe("files survive correction surfaces", () => {
         type: "learning",
         scope: "persistence",
         content: "the nightly board sync runs from the repo root",
+        status: "open",
         files: ["scripts/sync.sh"],
       });
       const out = await plugin.tools.memory_update!.execute(
         {
           type: "learning",
           scope: "persistence",
-          content:
-            "the nightly board sync runs from the repo root with --dry-run",
+          content: "the weekend aquarium filter needs a replacement cartridge",
           query: ts,
         },
         { sessionID: "ses_update_files" },
       );
+      expect(out.content).toContain("Updated");
+      expect(out.content).not.toContain("blocked");
       expect(out.content).not.toContain("PARTIAL");
 
       const after = (await loadAll()).filter(isActive);
       expect(after).toHaveLength(1);
+      expect(after[0]!.ts).not.toBe(ts);
+      expect(after[0]!.content).toBe(
+        "the weekend aquarium filter needs a replacement cartridge",
+      );
       expect(after[0]!.files).toEqual(["scripts/sync.sh"]);
     } finally {
       await plugin.cleanup();

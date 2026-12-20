@@ -185,8 +185,8 @@ export const register: ToolRegister = (editor, deps) => {
                     consolidationStarted = true;
                     const kw = merged.kw?.join(",");
                     const tags = merged.tags!.join(",");
-                    // The merged row keeps BOTH rows' file keys: reading the
-                    // retired row's file must still surface the memory.
+                    // The merged row keeps up to MAX_FILES file keys, survivor-first.
+                    // A retained key from the retired row still surfaces the memory.
                     const files = normalizeFiles([
                       ...(current.files ?? []),
                       ...(loserRow.files ?? []),

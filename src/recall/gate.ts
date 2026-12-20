@@ -19,6 +19,7 @@
 import type { Memory } from "../store/model/memory.ts";
 import {
   LONG_QUERY_TOKENS,
+  isPathLike,
   pathTokens,
   QUERY_STOPWORDS,
   words,
@@ -45,23 +46,17 @@ export function gateEnabled(
 }
 
 /**
- * The text a recall query is matched against: the SAME fields the injection
- * scorer indexes — type, scope, prose, keyword aliases AND file references —
- * lower-cased. A path surfaces on explicit recall the same way it surfaces on
- * automatic pull; the tool's scorer shares this one definition so a row can
- * never be scored against one string and admitted against another.
+ * The prose text a recall query is matched against: type, scope, content and
+ * keyword aliases, lower-cased. File references use the normalized file-key
+ * channel in score.ts instead of literal substring matching.
  */
 function recallProseRaw(m: Memory): string {
   const kw = m.kw?.length ? ` ${m.kw.join(" ")}` : "";
   return `${m.type} ${m.scope} ${m.content}${kw}`;
 }
 
-function recallHaystackRaw(m: Memory): string {
-  return `${recallProseRaw(m)}${m.files?.length ? ` ${m.files.join(" ")}` : ""}`;
-}
-
 export function recallHaystack(m: Memory): string {
-  return recallHaystackRaw(m).toLowerCase();
+  return recallProseRaw(m).toLowerCase();
 }
 
 // Split into whole words at whitespace and punctuation. Underscore stays inside a
@@ -79,11 +74,11 @@ const WORD = /[^a-z0-9_]+/;
  */
 export function queryConcepts(query: string): string[] {
   const out: string[] = [];
-  for (const id of query.toLowerCase().match(/[a-z0-9_.\-/]+/g) ?? []) {
+  for (const id of query.toLowerCase().match(/[a-z0-9_.\/\\-]+/g) ?? []) {
     // A path identifier carries its WORD tokens AS WELL AS the boundary
     // suffixes — the file-key channel the injection scorer uses — so a path
     // query keeps every base admission and gains the suffix reach.
-    const toks = id.includes("/")
+    const toks = isPathLike(id)
       ? [...id.split(WORD), ...pathTokens(id)]
       : id.split(WORD);
     for (const t of toks)
