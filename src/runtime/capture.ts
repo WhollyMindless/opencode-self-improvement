@@ -1008,6 +1008,9 @@ export function configureAutoCapture(
           sid,
           captureGate.evidenceContext,
         );
+        // File keys snapshot at submission: edits landing DURING generation
+        // must not replace the paths the captured row files.
+        const submittedFiles = touchedFiles(sid);
         // The flag the catch site reads: set immediately before the call,
         // cleared the moment it returns, so an error thrown after a healthy
         // answer is not a refusal either. run() throws nothing but
@@ -1418,10 +1421,9 @@ export function configureAutoCapture(
             claim,
           );
           const original = c.original;
-          // Capture-time file keys (POC): the files this session touched, read
-          // from the session's own tool history. Deterministic — never a model
+          // Capture-time file keys (POC): the files this session touched,
+          // snapshotted at pass submission. Deterministic — never a model
           // claim, never dependent on compaction having run.
-          const captureFiles = touchedFiles(sid);
           const durable: string[] = [];
           let outcome: Awaited<ReturnType<typeof runWriteGate>>;
           try {
@@ -1432,7 +1434,7 @@ export function configureAutoCapture(
                 content: c.content,
                 ...(c.status ? { status: c.status } : {}),
                 ...(c.kw ? { kw: c.kw } : {}),
-                ...(captureFiles.length ? { files: captureFiles } : {}),
+                ...(submittedFiles.length ? { files: submittedFiles } : {}),
                 ...(c.ref ? { ref: c.ref } : {}),
                 ...(c.claim ? { claim: c.claim } : {}),
                 ...(c.klass ? { klass: c.klass } : {}),

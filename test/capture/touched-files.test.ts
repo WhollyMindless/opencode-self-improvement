@@ -73,6 +73,23 @@ test(`capped at MAX_FILES=${MAX_FILES}`, async () => {
   expect(touchedFiles("s1")).toHaveLength(MAX_FILES);
 });
 
+test("a file both read and written counts once — dedupe spans both buckets", async () => {
+  // The cap slice must not spend two of MAX_FILES slots on one path that
+  // was read AND written: dedupe across writes+reads happens BEFORE the
+  // slice, so a read-then-write of the same file is one key.
+  await call("r1", "read", { filePath: "django/a.py" });
+  await call("e1", "edit", { filePath: "django/a.py" });
+  expect(touchedFiles("s1")).toEqual(["django/a.py"]);
+});
+
+test("credential-shaped paths are omitted, safe paths kept", async () => {
+  // An automatic path that would fail the store's secret guard is dropped
+  // at capture time — the row still lands, minus the unsafe key.
+  await call("r1", "read", { filePath: "src/sk-loading-placeholder-card.tsx" });
+  await call("r2", "read", { filePath: "django/a.py" });
+  expect(touchedFiles("s1")).toEqual(["django/a.py"]);
+});
+
 test("an idle session has no file keys", () => {
   expect(touchedFiles("never-seen")).toEqual([]);
 });

@@ -295,6 +295,7 @@ function splitScalar(value: unknown): string[] | undefined {
 interface DeletionMeta {
   tags?: string[];
   kw?: string[];
+  files?: string[];
   issue?: string;
   status?: MemoryStatus;
   repo?: string;
@@ -304,9 +305,11 @@ interface DeletionMeta {
 function auditMeta(f: NonNullable<ReturnType<typeof parseLine>>): DeletionMeta {
   const tags = splitScalar(f.tags);
   const kw = splitScalar(f.kw);
+  const files = splitScalar(f.files);
   return {
     ...(tags ? { tags } : {}),
     ...(kw ? { kw } : {}),
+    ...(files ? { files } : {}),
     ...(typeof f.issue === "string" && f.issue ? { issue: f.issue } : {}),
     ...(f.status === "open" || f.status === "settled"
       ? { status: f.status }
@@ -661,6 +664,7 @@ async function restoreEntryRoute(
       ? {
           tags: src.tags,
           kw: src.kw,
+          files: src.files,
           issue: src.issue,
           status: src.status,
           repo: src.repo,

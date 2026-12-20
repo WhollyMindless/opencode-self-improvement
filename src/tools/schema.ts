@@ -56,22 +56,6 @@ const fileList = z
 
 // ---- tool argument schemas (JSON Schema generated from these) ------------
 
-export const InitRowsArgs = z.object({
-  rows: z
-    .array(
-      z.object({
-        type: z.enum(TYPES),
-        scope: memoryField.describe("Scope/area (e.g., build, tests, repo)"),
-        content: z.string().describe("The memory content"),
-        kw: keywordList,
-      }),
-    )
-    .min(1)
-    .describe(
-      "Init candidate rows from the repo-init questionnaire; each passes the same 4-gate pipeline as memory_remember",
-    ),
-});
-
 export const RememberArgs = z.object({
   type: z
     .enum(TYPES)

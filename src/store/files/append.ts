@@ -171,7 +171,9 @@ export async function appendMemory(
     throw new Error("memory keywords must not contain control characters");
   }
   if (
-    input.files?.some((f) => typeof f !== "string" || flattenMemoryText(f) !== f)
+    input.files?.some(
+      (f) => typeof f !== "string" || flattenMemoryText(f) !== f,
+    )
   ) {
     throw new Error("memory file refs must not contain control characters");
   }

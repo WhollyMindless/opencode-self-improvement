@@ -13,13 +13,16 @@ import { join } from "node:path";
 import { memoryRoot } from "../../src/core/config/paths.ts";
 import { setRepoScope } from "../../src/identity/repokey.ts";
 import { formatMemory } from "../../src/inject/format.ts";
+import {
+  queryConcepts,
+  rowConcepts,
+  sharedConcepts,
+} from "../../src/recall/gate.ts";
 import { scoreMemories } from "../../src/recall/score.ts";
 import { appendMemory } from "../../src/store/files/append.ts";
 import { loadAll } from "../../src/store/files/load.ts";
-import {
-  MAX_FILES,
-  normalizeFiles,
-} from "../../src/store/model/memory.ts";
+import type { Memory } from "../../src/store/model/memory.ts";
+import { MAX_FILES, normalizeFiles } from "../../src/store/model/memory.ts";
 import { removeStore } from "../helpers/remove-store.ts";
 
 let root: string;
@@ -44,7 +47,10 @@ describe("files in the store", () => {
       scope: "admin-filters",
       content:
         "the related-object sidebar choices dropped their default sequence; the empty case must fall back",
-      files: ["django/contrib/admin/filters.py", "django/db/models/fields/reverse_related.py"],
+      files: [
+        "django/contrib/admin/filters.py",
+        "django/db/models/fields/reverse_related.py",
+      ],
     });
     const rows = await loadAll();
     expect(rows).toHaveLength(1);
@@ -113,5 +119,52 @@ describe("file-keyed surfacing", () => {
     const rendered = formatMemory(rows[0]!);
     expect(rendered).not.toContain("filters.py");
     expect(rendered).not.toContain("django/contrib");
+  });
+
+  test("a directory-only query does not surface rows keyed to other files", async () => {
+    // The reviewer's repro: reading src/other.ts filled all three pull slots
+    // with unrelated rows keyed to src/{alpha,bravo,charlie}.ts, because the
+    // path's SEGMENTS (src, ts) rode the prose scorer. The path channel is
+    // distinct from prose-token matching: only a whole-path match counts.
+    await appendMemory({
+      type: "learning",
+      scope: "alpha",
+      content: "the alpha board sync prunes stale items every tuesday",
+      files: ["src/alpha.ts"],
+    });
+    await appendMemory({
+      type: "learning",
+      scope: "bravo",
+      content: "the bravo archive sweep runs from the repo root nightly",
+      files: ["src/bravo.ts"],
+    });
+    await appendMemory({
+      type: "learning",
+      scope: "charlie",
+      content: "the charlie deploy gate waits for the staging flag",
+      files: ["src/charlie.ts"],
+    });
+    const rows = await loadAll();
+    const hits = scoreMemories("src/other.ts", rows, 3);
+    expect(hits).toHaveLength(0);
+  });
+
+  test("explicit recall shares the path channel: a files-only row is admitted on its path", () => {
+    // The same path a read carries, matched against a row whose prose shares
+    // zero vocabulary — the recall tool's admission gate must see the file
+    // key the same way the injection scorer does.
+    const row = {
+      ts: "2026-01-01T00:00:00.000Z",
+      type: "learning",
+      scope: "sidebar-choices",
+      content:
+        "the related-object sidebar choices dropped their default sequence; the empty case must fall back",
+      status: "settled",
+      files: ["django/contrib/admin/filters.py"],
+      file: "",
+      index: 0,
+    } satisfies Memory;
+    const concepts = queryConcepts("django/contrib/admin/filters.py");
+    expect(sharedConcepts(row, concepts, rowConcepts(row))).toBeGreaterThan(0);
   });
 });

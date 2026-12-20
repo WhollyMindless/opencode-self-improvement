@@ -489,6 +489,15 @@ export async function runWriteGate(
   ) {
     badMetadata.push("kw");
   }
+  if (
+    candidate.files !== undefined &&
+    (!Array.isArray(candidate.files) ||
+      candidate.files.some(
+        (f) => typeof f !== "string" || flattenMemoryText(f) !== f,
+      ))
+  ) {
+    badMetadata.push("files");
+  }
   if (badMetadata.length) {
     await recBlocked(
       4,
@@ -508,6 +517,7 @@ export async function runWriteGate(
     containsSecret(candidate.scope) ? "scope" : undefined,
     candidate.tags?.some(containsSecret) ? "tags" : undefined,
     candidate.kw?.some(containsSecret) ? "kw" : undefined,
+    candidate.files?.some(containsSecret) ? "files" : undefined,
     containsSecret(candidate.issue) ? "issue" : undefined,
     containsSecret(candidate.ref) ? "ref" : undefined,
     containsSecret(candidate.claim) ? "claim" : undefined,

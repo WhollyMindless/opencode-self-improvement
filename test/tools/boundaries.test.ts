@@ -107,43 +107,6 @@ const EXPECTED_WIRE = {
     required: [],
     additionalProperties: false,
   },
-  memory_init_rows: {
-    type: "object",
-    properties: {
-      rows: {
-        type: "array",
-        minItems: 1,
-        description:
-          "Init candidate rows from the repo-init questionnaire; each passes the same 4-gate pipeline as memory_remember",
-        items: {
-          type: "object",
-          properties: {
-            type: {
-              type: "string",
-              enum: [
-                "decision",
-                "learning",
-                "preference",
-                "blocker",
-                "context",
-                "pattern",
-              ],
-            },
-            scope: {
-              type: "string",
-              description: "Scope/area (e.g., build, tests, repo)",
-            },
-            content: { type: "string", description: "The memory content" },
-            kw: KW_WIRE,
-          },
-          required: ["type", "scope", "content"],
-          additionalProperties: false,
-        },
-      },
-    },
-    required: ["rows"],
-    additionalProperties: false,
-  },
   memory_recall: {
     type: "object",
     properties: {

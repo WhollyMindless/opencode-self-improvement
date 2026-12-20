@@ -100,7 +100,8 @@ export const LONG_QUERY_TOKENS = 3;
 // The haystack is `scope + type + content + kw`, where `kw` are the
 // author-supplied aliases indexed at write time (the vocabulary
 // bridge for the bench's strict-paraphrase wall). Keywords are indexed, never
-// rendered, so they cannot change what a block costs.
+// rendered, so they cannot change what a block costs. `files` rides as its
+// own channel: whole-path tokens only, never segments.
 // Exported for bench/runners/recall-quality.ts — the benchmark measures the shipped
 // matcher.
 //
@@ -119,10 +120,33 @@ export const LONG_QUERY_TOKENS = 3;
  * keyword). Identifiers sharing any token — the same concept spelled two ways
  * in one query — merge into one group.
  */
+// The file-key channel is distinct from prose-token matching. A path matches
+// by its BOUNDARY SUFFIXES, whole form first: segments alone are what let a
+// query touching src/other.ts share `src` and `ts` with rows keyed to
+// src/alpha.ts and fill a slot on a directory coincidence, while suffixes
+// keep the basename reach — a row keyed "pricing.ts" surfaces from any path
+// ending /pricing.ts — without a directory match ever counting.
+export function pathTokens(p: string): string[] {
+  const norm = p.replace(/^[./-]+|[./-]+$/g, "").toLowerCase();
+  if (!norm) return [];
+  const parts = norm.split("/");
+  const out: string[] = [];
+  for (let i = 0; i < parts.length; i++) {
+    const suffix = parts.slice(i).join("/");
+    if (suffix.length > 2) out.push(suffix);
+  }
+  return out;
+}
+
 function queryConcepts(term: string): string[][] {
   const groups: string[][] = [];
   for (const id of term.match(/[A-Za-z0-9_.\-/]+/g) ?? []) {
-    const toks = words(id).filter((t) => !QUERY_STOPWORDS.has(t));
+    // A path identifier carries the prose tokens AS WELL AS its boundary
+    // suffixes: prose matching is untouched, and the suffixes are what let a
+    // row keyed to a bare basename surface under a longer query path.
+    const toks = id.includes("/")
+      ? [...words(id), ...pathTokens(id)].filter((t) => !QUERY_STOPWORDS.has(t))
+      : words(id).filter((t) => !QUERY_STOPWORDS.has(t));
     if (!toks.length) continue;
     let hit = -1;
     for (let g = 0; g < groups.length && hit === -1; g++)
@@ -143,7 +167,11 @@ export function scoreMemories(
   const concepts = queryConcepts(term);
   if (!concepts.length) return [];
   const needShared = concepts.length >= LONG_QUERY_TOKENS ? 2 : 1;
-  const hays = live.map((m) => new Set(words(haystack(m))));
+  const hays = live.map((m) => {
+    const tokens = new Set(words(proseHaystack(m)));
+    for (const f of m.files ?? []) for (const t of pathTokens(f)) tokens.add(t);
+    return tokens;
+  });
   const df = new Map<string, number>();
   for (const h of hays) for (const t of h) df.set(t, (df.get(t) ?? 0) + 1);
   const n = live.length || 1;
@@ -183,9 +211,16 @@ export function scoreMemories(
 }
 
 // What a row is matched against. Kept in one place so the bench's arms and
-// production can never disagree about the indexed fields.
+// production can never disagree about the indexed fields. The scoring
+// tokenizer gives the files part its OWN channel (whole-path tokens only —
+// see pathToken); haystack() stays the full indexed string for consumers
+// that measure the fields themselves.
+export function proseHaystack(m: Memory): string {
+  return `${m.scope} ${m.type} ${m.content}${m.kw?.length ? ` ${m.kw.join(" ")}` : ""}`;
+}
+
 export function haystack(m: Memory): string {
-  return `${m.scope} ${m.type} ${m.content}${m.kw?.length ? ` ${m.kw.join(" ")}` : ""}${m.files?.length ? ` ${m.files.join(" ")}` : ""}`;
+  return `${proseHaystack(m)}${m.files?.length ? ` ${m.files.join(" ")}` : ""}`;
 }
 
 function openRank(m: Memory): number {

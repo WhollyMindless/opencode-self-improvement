@@ -13,6 +13,7 @@ import {
   sameConsolidationScope,
 } from "../consolidate/propose.ts";
 import { clearSuperseded, markSuperseded } from "../store/files/supersede.ts";
+import { normalizeFiles } from "../store/model/memory.ts";
 import { isVisibleTo, readerFromSid } from "../store/model/visibility.ts";
 import { isActive, isInjectable } from "../store/model/predicates.ts";
 import { MergeReviewArgs, validated } from "./schema.ts";
@@ -184,8 +185,19 @@ export const register: ToolRegister = (editor, deps) => {
                     consolidationStarted = true;
                     const kw = merged.kw?.join(",");
                     const tags = merged.tags!.join(",");
-                    if (fields.kw === kw && fields.tags === tags) return null;
-                    return formatLine({ ...fields, kw, tags });
+                    // The merged row keeps BOTH rows' file keys: reading the
+                    // retired row's file must still surface the memory.
+                    const files = normalizeFiles([
+                      ...(current.files ?? []),
+                      ...(loserRow.files ?? []),
+                    ])?.join(",");
+                    if (
+                      fields.kw === kw &&
+                      fields.tags === tags &&
+                      fields.files === files
+                    )
+                      return null;
+                    return formatLine({ ...fields, kw, tags, files });
                   },
                 );
                 if (stale) {

@@ -221,6 +221,54 @@ describe("Feature: viewer routes over real HTTP (#241)", () => {
     expect(storeLines(v.memoryDir)).toContain("quarterly archive sweep");
   }, 60_000);
 
+  test("Scenario: edit and restore keep a row's file keys", async () => {
+    // File-keyed surfacing (issue #763): the viewer's edit and the
+    // delete->restore-entry round must not drop a row's files= — a prose
+    // typo fix or a restore must not kill the file-key channel.
+    const seed =
+      'ts=2026-01-01T00:00:00.000Z type=learning scope=viewer-files content="the viewer files seed row describes the nightly board sync" files=scripts/sync.sh\n';
+    const v = await startViewer(seed);
+    guests.push(v);
+    const TS = "2026-01-01T00:00:00.000Z";
+
+    const edit = await jsonReq(v, "/api/edit", {
+      ts: TS,
+      type: "learning",
+      scope: "viewer-files",
+      content: "the viewer files seed row now describes the weekly board sync",
+      reason: "files persistence pin",
+    });
+    expect(edit.status).toBe(200);
+    const edited = JSON.parse(edit.body);
+    expect(edited.action).toBe("edited");
+    // The replacement line carries the file key forward.
+    expect(storeLines(v.memoryDir)).toContain("files=scripts/sync.sh");
+
+    const del = await jsonReq(v, "/api/delete", {
+      ts: edited.superseded_by,
+      reason: "files delete pin",
+    });
+    expect(del.status).toBe(200);
+    expect(JSON.parse(del.body).action).toBe("deleted");
+
+    const rest = await jsonReq(v, "/api/restore-entry", {
+      type: "learning",
+      scope: "viewer-files",
+      content: "the viewer files seed row now describes the weekly board sync",
+    });
+    expect(rest.status).toBe(200);
+    expect(JSON.parse(rest.body).restored).toBeString();
+    // The restored row carries the file key the audit recorded.
+    const restoredLines = storeLines(v.memoryDir)
+      .split("\n")
+      .filter(
+        (l) => l.includes("weekly board sync") && !l.includes("superseded_by"),
+      );
+    expect(restoredLines.some((l) => l.includes("files=scripts/sync.sh"))).toBe(
+      true,
+    );
+  }, 60_000);
+
   test("Scenario: block hides a row from the data round; unblock returns it", async () => {
     const v = await startViewer(SEED);
     guests.push(v);
