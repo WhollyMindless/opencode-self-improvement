@@ -17,13 +17,14 @@ import type { Memory } from "../store/model/memory.ts";
 import { RecallArgs, validated } from "./schema.ts";
 import { firstFrontierTap, markFrontierTap } from "../capture/triggers.ts";
 import { dedupeThreshold, dedupeWindowGrouped } from "../recall/dedupe.ts";
+import { fileKeyMatches } from "../recall/score.ts";
 import { ambiguousLine } from "../recall/ambiguous.ts";
 import { modelFacingRows } from "../recall/select.ts";
 import { isVerifiedRender, VERIFIED_CAVEAT_BODY } from "../recall/verify.ts";
 
 function scoreMemory(m: Memory, q: string): number {
-  // Same indexed fields as the injection scorer: a row recalled by one of
-  // its keywords is the same row recalled by the prose that keyword stands for.
+  // Prose uses the injection scorer's indexed fields; file keys use the
+  // normalized fileKeyMatches channel below.
   const hay = recallHaystack(m);
   let score = 0;
   for (const w of q.toLowerCase().split(/\s+/).filter(Boolean)) {
@@ -65,17 +66,25 @@ export const register: ToolRegister = (editor, deps) => {
           const concepts = gate ? queryConcepts(args.query) : [];
           const aliases = exactAliasMatches(args.query, concepts, results);
           results = results
-            .map((m) => ({
-              m,
-              score: Math.max(
-                scoreMemory(m, args.query!),
-                aliases.has(m) ? 1 : 0,
-              ),
-            }))
+            .map((m) => {
+              const fileMatch = fileKeyMatches(args.query!, m.files ?? []);
+              return {
+                m,
+                fileMatch,
+                score: Math.max(
+                  scoreMemory(m, args.query!),
+                  aliases.has(m) ? 1 : 0,
+                  fileMatch ? 1 : 0,
+                ),
+              };
+            })
             .filter(
               (x) =>
                 x.score > 0 &&
-                (!gate || aliases.has(x.m) || admitsRow(x.m, concepts)),
+                (!gate ||
+                  aliases.has(x.m) ||
+                  x.fileMatch ||
+                  admitsRow(x.m, concepts)),
             )
             .sort((a, b) => b.score - a.score)
             .map((x) => x.m);

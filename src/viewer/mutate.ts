@@ -96,10 +96,12 @@ export async function editMemory(input: EditInput): Promise<MutationResult> {
     // Omitted metadata survives the edit: the usual UI sends
     // type/scope/content/reason, and dropping the old issue/tags/kw erased
     // import/auto-capture provenance and retrieval aliases from a row whose
-    // prose only got a typo fix.
+    // prose only got a typo fix. files ride along: a typo fix must not kill
+    // the row's file keys.
     issue: input.issue ?? target.issue,
     tags: input.tags ?? target.tags,
     kw: target.kw,
+    files: target.files,
     status: target.status,
     repo: target.repo ?? "global",
     repoPath: target.repo ? target.repoPath : undefined,
@@ -220,12 +222,13 @@ async function audit(
       // legacy/unstamped case — restore leaves it global, as documented.
       repo: mem.repo,
       repoPath: mem.repoPath,
-      // tags (which carry quarantine), kw, issue and status survive the
-      // same way, so restoring a deleted row cannot silently release
+      // tags (which carry quarantine), kw, files, issue and status survive
+      // the same way, so restoring a deleted row cannot silently release
       // quarantine or drop provenance. Absent metadata writes nothing — the
       // legacy fallback the restore path documents.
       tags: mem.tags?.length ? mem.tags.join(",") : undefined,
       kw: mem.kw?.length ? mem.kw.join(",") : undefined,
+      files: mem.files?.length ? mem.files.join(",") : undefined,
       issue: mem.issue,
       status: mem.status,
       // Same write-boundary rule as evidence: an audit reason is

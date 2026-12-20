@@ -57,6 +57,10 @@ export interface WriteCandidate {
   // (trim/lowercase/cap) at promotion, so a caller may hand junk without
   // changing the verdict the prose deserves.
   kw?: string[];
+  // File references (POC: file-keyed surfacing) — indexed for recall, never
+  // rendered. Normalised at promotion like kw; a row about code files carries
+  // them so a session touching those files surfaces it without vocabulary.
+  files?: string[];
   ref?: string;
   claim?: string;
   klass?: "spec" | "behavior";
@@ -485,6 +489,15 @@ export async function runWriteGate(
   ) {
     badMetadata.push("kw");
   }
+  if (
+    candidate.files !== undefined &&
+    (!Array.isArray(candidate.files) ||
+      candidate.files.some(
+        (f) => typeof f !== "string" || flattenMemoryText(f) !== f,
+      ))
+  ) {
+    badMetadata.push("files");
+  }
   if (badMetadata.length) {
     await recBlocked(
       4,
@@ -504,6 +517,7 @@ export async function runWriteGate(
     containsSecret(candidate.scope) ? "scope" : undefined,
     candidate.tags?.some(containsSecret) ? "tags" : undefined,
     candidate.kw?.some(containsSecret) ? "kw" : undefined,
+    candidate.files?.some(containsSecret) ? "files" : undefined,
     containsSecret(candidate.issue) ? "issue" : undefined,
     containsSecret(candidate.ref) ? "ref" : undefined,
     containsSecret(candidate.claim) ? "claim" : undefined,

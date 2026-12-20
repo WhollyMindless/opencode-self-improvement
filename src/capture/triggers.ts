@@ -7,7 +7,8 @@ import { recordBestEffort } from "../telemetry/record.ts";
 import { evidenceDir } from "../core/config/paths.ts";
 import { parseLine } from "../core/logfmt/format.ts";
 import { readLines } from "../core/logfmt/read.ts";
-import { redactSecrets } from "../store/secrets.ts";
+import { redactSecrets, containsSecret } from "../store/secrets.ts";
+import { flattenMemoryText } from "../store/sanitize.ts";
 import { recordOutcome } from "../telemetry/ledger.ts";
 import {
   session,
@@ -17,6 +18,7 @@ import {
   type ToolResult,
   type Finding,
 } from "../core/state.ts";
+import { MAX_FILES, MAX_FILE_CHARS } from "../store/model/memory.ts";
 
 export interface AfterInput {
   tool?: unknown;
@@ -161,6 +163,39 @@ function trackCall(s: SessionState, rec: ToolResult): void {
 // call must not un-ground a session that demonstrably engaged.
 export function hasEngagement(sid: string): boolean {
   return session(sid).sawEngagement;
+}
+
+// File-keyed surfacing (POC): the files this session actually touched, derived
+// AT CAPTURE TIME from the session's own tool history.
+// Writes before reads (the row is about what it changed), newest first within
+// each bucket, deduped across BOTH buckets before the cap slice (a file read
+// AND written is one key, not two of MAX_FILES), capped at MAX_FILES.
+// grep/glob args are search patterns, not file paths, so only path-carrying
+// tools contribute. A path the store's write choke point would refuse —
+// credential-shaped or carrying control characters — is OMITTED here, not
+// carried to a throw: the row still lands, minus the unsafe key.
+const FILE_PATH_TOOLS = new Set(["edit", "write", "read"]);
+const WRITE_TOOLS = new Set(["edit", "write"]);
+function pathLike(arg: string): boolean {
+  if (arg.includes(" ") || arg.length > MAX_FILE_CHARS) return false;
+  if (containsSecret(arg) || flattenMemoryText(arg) !== arg) return false;
+  return arg.includes("/") || /\.[A-Za-z][A-Za-z0-9]{0,4}$/.test(arg);
+}
+export function touchedFiles(sid: string): string[] {
+  const s = session(sid);
+  const writes: string[] = [];
+  const reads: string[] = [];
+  for (let i = s.calls.length - 1; i >= 0; i--) {
+    const rec = s.calls[i]!;
+    if (!FILE_PATH_TOOLS.has(rec.tool)) continue;
+    const arg = rec.arg;
+    if (!arg || !pathLike(arg)) continue;
+    const bucket = WRITE_TOOLS.has(rec.tool) ? writes : reads;
+    if (!bucket.includes(arg)) bucket.push(arg);
+  }
+  const all = [...writes];
+  for (const r of reads) if (!all.includes(r)) all.push(r);
+  return all.slice(0, MAX_FILES);
 }
 
 // A gate is a command whose exit status is the repo's own verdict on the work:

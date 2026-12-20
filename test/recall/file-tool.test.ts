@@ -1,0 +1,89 @@
+import { expect, test } from "bun:test";
+import { mkdirSync, mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { memoryRoot } from "../../src/core/config/paths.ts";
+import { setRepoScope } from "../../src/identity/repokey.ts";
+import { GATE_ENV } from "../../src/recall/gate.ts";
+import { appendMemory } from "../../src/store/files/append.ts";
+import { loadPlugin } from "../harness.ts";
+import { removeStoreAsync } from "../helpers/remove-store.ts";
+
+const content = "unrelated prose with no shared vocabulary";
+
+async function recallRows(
+  rows: Array<{ files: string[]; content: string }>,
+  query: string,
+): Promise<string> {
+  const root = mkdtempSync(join(tmpdir(), "osi-file-tool-"));
+  process.env.OPENCODE_MEMORY_DIR = join(root, "memory");
+  delete process.env[GATE_ENV];
+  setRepoScope(null);
+  mkdirSync(memoryRoot(), { recursive: true });
+  let loaded: Awaited<ReturnType<typeof loadPlugin>> | undefined;
+  try {
+    for (const row of rows)
+      await appendMemory({
+        type: "learning",
+        scope: "isolated",
+        content: row.content,
+        files: row.files,
+      });
+    loaded = await loadPlugin(root);
+    return await loaded.tool.memory_recall!.execute({ query, limit: 5 });
+  } finally {
+    await loaded?.cleanup();
+    setRepoScope(null);
+    delete process.env.OPENCODE_MEMORY_DIR;
+    delete process.env[GATE_ENV];
+    await removeStoreAsync(root);
+  }
+}
+
+function recall(files: string[], query: string): Promise<string> {
+  return recallRows([{ files, content }], query);
+}
+
+test("registered recall finds a bare basename file key", async () => {
+  expect(await recall(["pricing.ts"], "pricing.ts")).toContain(content);
+});
+
+test("registered recall scores a longer path against a file key", async () => {
+  expect(await recall(["src/pricing.ts"], "/repo/src/pricing.ts")).toContain(
+    content,
+  );
+});
+
+test("registered recall reaches a bare basename from a longer path", async () => {
+  expect(await recall(["pricing.ts"], "/repo/src/pricing.ts")).toContain(
+    content,
+  );
+});
+
+test("registered recall normalizes an identical Windows path", async () => {
+  expect(
+    await recall(["C:\\repo\\src\\pricing.ts"], "C:\\repo\\src\\pricing.ts"),
+  ).toContain(content);
+});
+
+test("registered recall keeps an unrelated Windows file out", async () => {
+  expect(
+    await recall(["C:\\repo\\src\\pricing.ts"], "C:\\repo\\src\\other.ts"),
+  ).toContain("No matching memories");
+});
+
+test("registered recall preserves punctuation in an exact file key", async () => {
+  const result = await recallRows(
+    [
+      { files: ["src/foo+bar.ts"], content: "exact punctuation row" },
+      { files: ["src/bar.ts"], content: "decoy row" },
+    ],
+    "src/foo+bar.ts",
+  );
+  expect(result).toContain("exact punctuation row");
+  expect(result).not.toContain("decoy row");
+});
+
+test("registered recall preserves brackets in an exact file key", async () => {
+  expect(await recall(["pages/[id].tsx"], "pages/[id].tsx")).toContain(content);
+});
