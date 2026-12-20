@@ -3,19 +3,22 @@ import { parseModelRef } from "../capture/candidates.ts";
 import { injectBudget } from "../core/config/budgets.ts";
 import { guarded } from "../core/hooks.ts";
 import { readTextFile } from "../core/runtime/fs.ts";
+import type { MemoryCaptureHost } from "../host/capture.ts";
 import type { MemoryHost } from "../host/runtime.ts";
 import { loadAll } from "../store/files/load.ts";
 import { record } from "../telemetry/record.ts";
 import type { configureAutoCapture } from "./capture.ts";
 
+let setupSequence = 0;
+
 /** Report configured capture state without coupling it to a host's API shape. */
 export async function recordStartup(
-  host: MemoryHost,
+  capture: MemoryCaptureHost,
+  getCapabilities: () => MemoryHost["capabilities"],
   options: Record<string, unknown>,
   settings: ReturnType<typeof configureAutoCapture>["settings"],
 ): Promise<void> {
   await guarded("plugin_load heartbeat", async () => {
-    const { capture } = host;
     let pluginVersion = "unknown";
     // Which COPY of this plugin the host actually loaded. Version alone could
     // not answer it: a checkout and the published package it came from share
@@ -71,11 +74,10 @@ export async function recordStartup(
     // the plugin, not by their switch.
     const captureState = capture.captureDisabledReason ?? configState;
     const active = captureState === "on" ? settings : undefined;
-    const cadence =
-      active && host.capabilities.usageReceipts ? active.captureEveryNTurns : 0;
     const triggers: string[] = [];
     let policy: string | undefined;
     if (active) {
+      const { compaction, usageReceipts } = getCapabilities();
       if (captureModelOpt !== undefined) policy = "explicit";
       else if (!capture.defaultModel || active.lookupSource === "session")
         policy = "session_only";
@@ -83,12 +85,9 @@ export async function recordStartup(
         policy = "session_then_host_default";
       else policy = "session_then_host_lookup";
       triggers.push("idle");
-      if (
-        options.captureOnCompact !== false &&
-        host.capabilities.compaction !== "unavailable"
-      )
+      if (options.captureOnCompact !== false && compaction !== "unavailable")
         triggers.push("compaction");
-      if (cadence) triggers.push("turn");
+      if (usageReceipts && active.captureEveryNTurns) triggers.push("turn");
     }
     await record(
       "plugin_load",
@@ -106,6 +105,7 @@ export async function recordStartup(
         subscribed: `[${capture.subscribedEvents.join(",")}]`,
         inject_budget: injectBudget(),
         store_rows: (await loadAll()).length,
+        setup_seq: ++setupSequence,
       },
       false,
     );

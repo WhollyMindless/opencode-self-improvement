@@ -71,6 +71,37 @@ test("directory failures use the declared session fallback without inventing ide
   });
 });
 
+test("startup describes the exact capture port configured after registration", async () => {
+  await runScenario("lazy capture port", async (s) => {
+    const h = s.host("host", {
+      directory: store.root,
+      options: { autoCapture: true },
+    });
+    const configured = h.host.capture;
+    let reads = 0;
+    Object.defineProperty(h.host, "capture", {
+      get() {
+        if (!h.registration.calls.length) return configured;
+        return ++reads === 1 ? configured : { subscribedEvents: [] };
+      },
+    });
+    await h.start();
+    const load = readEvidenceLog().find((row) => row.ev === "plugin_load");
+    expect(load).toMatchObject({
+      capture: "on",
+      subscribed: "[simulator.turn-end]",
+    });
+    expect(reads).toBe(1);
+    const second = s.host("second", { directory: store.root });
+    await second.start();
+    const loads = readEvidenceLog().filter((row) => row.ev === "plugin_load");
+    expect(loads).toHaveLength(2);
+    expect(Number(loads[1]?.setup_seq)).toBeGreaterThan(
+      Number(load?.setup_seq),
+    );
+  });
+});
+
 test("capability profiles expose absent ports and suppress unavailable delivery", async () => {
   await runScenario("degraded host", async (s) => {
     const h = s.host("host", {

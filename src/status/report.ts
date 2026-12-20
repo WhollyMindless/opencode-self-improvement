@@ -226,7 +226,7 @@ export function captureLines(c: CaptureHealth): string[] {
     : [];
   const lines = [...captureStateLines(c), ...lost];
   if (c.state === "on") {
-    if (c.lastNoModel && (!c.lastStarted || c.lastNoModel > c.lastStarted))
+    if (c.lastNoModel)
       lines.push(
         "  Capture skipped because there was no model available. Set captureModel to provider/id or choose a session model.",
       );

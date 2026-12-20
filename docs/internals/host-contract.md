@@ -126,8 +126,8 @@ availability comes from actual optional methods, not diagnostic labels. Method
 availability does not establish credentials, a selected model or successful
 delivery. Each callback still checks its actual sink.
 
-Adapters may label the result of `MemoryCaptureHost.defaultModel` with
-`defaultModelSource`. Use `session` for a model bound to the current
+Adapters may declare `defaultModelSource` on `MemoryCaptureHost` to describe
+what `defaultModel()` returns. Use `session` for a model bound to the current
 session and `host_default` for a configured host default. Omit the label
 if the source varies or is unknown. The engine then records `host_resolved`.
 This label only affects diagnostics. It never changes the lookup order.

@@ -293,8 +293,11 @@ export function captureHealth(
   const cutoff = new Date(now - days * 86_400_000).toISOString();
   let state: CaptureHealthState = "unknown";
   let newestHeartbeat = "";
+  let newestSequence = 0;
+  let newestHeartbeatLine = "";
   let settings: CaptureHealth["settings"];
   let lastNoModel = "";
+  let lastOtherOutcome = "";
   let rows = 0;
   let blocked = 0;
   let passes = 0;
@@ -332,8 +335,19 @@ export function captureHealth(
       // state SOME version named, so it counts.
       const captureValue = String(f.capture ?? "");
       if (captureValue !== "") heartbeatSeen = true;
-      if (ts >= newestHeartbeat) {
+      // The sequence orders same-millisecond setups within one process.
+      // Legacy or colliding sequences use a stable tie-break across files.
+      const raw = Number(f.setup_seq);
+      const sequence = Number.isSafeInteger(raw) && raw > 0 ? raw : 0;
+      if (
+        ts > newestHeartbeat ||
+        (ts === newestHeartbeat &&
+          (sequence > newestSequence ||
+            (sequence === newestSequence && line > newestHeartbeatLine)))
+      ) {
         newestHeartbeat = ts;
+        newestSequence = sequence;
+        newestHeartbeatLine = line;
         state = (CAPTURE_STATES as readonly string[]).includes(captureValue)
           ? (captureValue as CaptureHealthState)
           : "unknown";
@@ -366,6 +380,7 @@ export function captureHealth(
       }
       continue;
     }
+    if (ev === "capture_cost" && ts > lastOtherOutcome) lastOtherOutcome = ts;
     if (ev === "capture_lag") {
       // Completion receipt: the model call finished whether or not it found
       // candidates. Execution evidence on its own ( F1).
@@ -449,7 +464,7 @@ export function captureHealth(
     if (ev === "auto_capture_refused" && f.reason === "no_model") {
       if (ts > lastNoModel) lastNoModel = ts;
       if (ts > lastSkipped) lastSkipped = ts;
-    }
+    } else if (ts > lastOtherOutcome) lastOtherOutcome = ts;
     // A deliberate skip accounts for the arrival that preceded it, so its
     // timestamp bounds `arrivedWithoutStart` below. Everything else this
     // tail does (rows, blocked, passes, `lastFired`) is unchanged.
@@ -525,10 +540,17 @@ export function captureHealth(
   // `lastFired` misread this whole line exists to prevent.
   const lastOutcome =
     lastStarted && lastStarted > lastSkipped ? lastStarted : lastSkipped;
+  // Advice describes only the latest decision for this harness. Withhold it
+  // when another outcome or setup could have superseded it in the same ms.
+  const adviseNoModel =
+    lastNoModel > newestHeartbeat &&
+    lastNoModel > (lastStarted ?? "") &&
+    lastNoModel > (lastExecuted ?? "") &&
+    lastNoModel > lastOtherOutcome;
   return {
     state,
     ...(settings ? { settings } : {}),
-    ...(lastNoModel && lastNoModel >= newestHeartbeat ? { lastNoModel } : {}),
+    ...(adviseNoModel ? { lastNoModel } : {}),
     rows,
     blocked,
     passes,

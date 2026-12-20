@@ -636,9 +636,69 @@ describe("captureHealth", () => {
     expect(report).not.toContain("host default");
     expect(report).toContain("Eligible triggers (idle)");
     for (const latest of [hb("on", later), setup(later, "PRIVATE_INPUT")]) {
-      const health = captureHealth([latest, first]);
-      expect(health.settings).toBeUndefined();
-      expect(captureLines(health).join("\n")).not.toContain("PRIVATE_INPUT");
+      for (const lines of [
+        [first, latest],
+        [latest, first],
+      ]) {
+        const health = captureHealth(lines);
+        expect(health.settings).toBeUndefined();
+        expect(captureLines(health).join("\n")).not.toContain("PRIVATE_INPUT");
+      }
+    }
+  });
+
+  test("same-millisecond setups use numeric sequence and break legacy ties consistently", () => {
+    const ts = new Date().toISOString();
+    const older = hb("on", ts);
+    const newer = hb("off", ts);
+    const sequenced = [older + " setup_seq=9", newer + " setup_seq=10"];
+    expect(captureHealth(sequenced).state).toBe("off");
+    expect(captureHealth([...sequenced].reverse()).state).toBe("off");
+    expect(captureHealth([older, newer])).toEqual(
+      captureHealth([newer, older]),
+    );
+  });
+
+  test("a heartbeat tied with a no-model refusal withholds the advice", () => {
+    const ts = new Date().toISOString();
+    const missing = ac("refused", ts) + " reason=no_model";
+    const restart = hb("on", ts);
+    for (const lines of [
+      [restart, missing],
+      [missing, restart],
+    ]) {
+      expect(captureHealth(lines).lastNoModel).toBeUndefined();
+    }
+  });
+
+  test("a later skip or outcome retires no-model advice in either file order", () => {
+    const now = Date.now();
+    const before = new Date(now - 2000).toISOString();
+    const ts = new Date(now - 1000).toISOString();
+    const later = new Date(now).toISOString();
+    const missing = ac("refused", ts) + " reason=no_model";
+    const setup = hb("on", before);
+    const health = captureHealth([setup, missing, ac("seen", later)]);
+    expect(health.lastNoModel).toBe(ts);
+    expect(health.blocked).toBe(1);
+    expect(health.lastFired).toBe(ts);
+    for (const outcome of [
+      ac("skipped", later) + " reason=transcript_too_thin model=demo/ready",
+      ac("refused", later) + " reason=insufficient_host_grant",
+      ac("start", later),
+      ac("finish", later) + " reason=completed",
+      formatLine({ ev: "capture_lag", ts: later, session: "ses_x" }),
+      formatLine({ ev: "capture_cost", ts: later, session: "ses_x" }),
+      ac("skipped", ts) + " reason=transcript_too_thin",
+    ]) {
+      for (const lines of [
+        [setup, missing, outcome],
+        [outcome, missing, setup],
+      ]) {
+        const next = captureHealth(lines);
+        expect(next.lastNoModel).toBeUndefined();
+        expect(captureLines(next).join("\n")).not.toContain("Set captureModel");
+      }
     }
   });
 
