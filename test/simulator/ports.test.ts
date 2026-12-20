@@ -2,6 +2,7 @@ import { expect, spyOn, test } from "bun:test";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { withTempStore } from "../helpers/temp-store.ts";
+import { readEvidenceLog } from "../helpers/logfmt.ts";
 import { runScenario } from "./scenario.ts";
 import { resolveRepo } from "../../src/identity/repokey.ts";
 import { loadAll } from "../../src/store/files/load.ts";
@@ -75,6 +76,7 @@ test("capability profiles expose absent ports and suppress unavailable delivery"
     const h = s.host("host", {
       directory: store.root,
       compaction: "unavailable",
+      options: { autoCapture: true },
       capabilities: {
         commands: false,
         defaultModel: false,
@@ -92,6 +94,15 @@ test("capability profiles expose absent ports and suppress unavailable delivery"
     expect(h.host.tools.directories.fromTranscript).toBeUndefined();
     expect(runtime.capabilities.capture.defaultModel).toBe(false);
     expect(runtime.capabilities.compaction).toBe("unavailable");
+    expect(
+      readEvidenceLog().find((row) => row.ev === "plugin_load"),
+    ).toMatchObject({
+      capture: "on",
+      capture_triggers: "[idle]",
+      capture_model_policy: "session_only",
+      capture_every_n_turns: "0",
+      capture_extra_inference: "true",
+    });
     const observed = { callID: "c", tool: "read", text: "visible" };
     expect(
       await h.context("reader", { observedResults: [observed] }),
