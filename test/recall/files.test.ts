@@ -179,6 +179,20 @@ describe("file-keyed surfacing", () => {
     expect(sharedConcepts(row, concepts, rowConcepts(row))).toBeGreaterThan(0);
   });
 
+  test("explicit recall preserves plus in a file-key concept", () => {
+    const row = fileRow(["src/foo+bar.ts"]);
+    const concepts = queryConcepts("src/foo+bar.ts");
+    expect(concepts).toContain("src/foo+bar.ts");
+    expect(sharedConcepts(row, concepts, rowConcepts(row))).toBeGreaterThan(0);
+  });
+
+  test("explicit recall preserves brackets in a file-key concept", () => {
+    const row = fileRow(["pages/[id].tsx"]);
+    const concepts = queryConcepts("pages/[id].tsx");
+    expect(concepts).toContain("pages/[id].tsx");
+    expect(sharedConcepts(row, concepts, rowConcepts(row))).toBeGreaterThan(0);
+  });
+
   test("pull scoring reaches a bare basename from a longer path", () => {
     const row = fileRow(["pricing.ts"]);
     expect(scoreMemories("/repo/src/pricing.ts", [row], 1)).toEqual([row]);
