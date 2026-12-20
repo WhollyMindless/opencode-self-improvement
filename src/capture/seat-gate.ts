@@ -537,7 +537,12 @@ export async function releaseSeatClaim(claimId: string): Promise<void> {
     return;
   }
   const db = touchGateDb(dbPath);
-  if (!db) return;
+  if (!db) {
+    console.warn(
+      "[opencode-self-improvement] auto-capture seat claim release skipped (no cached connection). A remaining claim holds the seat until it expires.",
+    );
+    return;
+  }
   const started = Date.now();
   let backoff = MIN_BACKOFF_MS;
   for (;;) {
