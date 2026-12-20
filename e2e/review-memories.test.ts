@@ -81,14 +81,20 @@ test("/review-memories presents drafts before an edited decision is saved", asyn
       "In our queue discussion we picked SQLite. I also floated Redis for a later load test.",
     );
     await waitForText("DECISION-RECORDED");
+    expect(await req(`${sessionPath}/context`)).toContain(approved);
 
     const drafts =
       `1. ${draft} Evidence: architecture.md.\n` +
       "2. Try Redis in a later load test. Evidence: unconfirmed idea from the user discussion.\n" +
       "Which drafts should I keep?";
-    fake.setSteps({
-      "Review what the current session learned": [{ content: drafts }],
-    });
+    // The model sees the expanded template, not the slash command name.
+    const marker = "Review what the current session learned";
+    const template = join(
+      guest.env.OPENCODE_COMMANDS_DIR,
+      "review-memories.md",
+    );
+    expect(readFileSync(template, "utf8")).toContain(marker);
+    fake.setSteps({ [marker]: [{ content: drafts }] });
     await req(`${sessionPath}/command`, { name: "review-memories", text: "" });
     await waitForText("Which drafts should I keep?");
     expect(storeRows()).toEqual([]);
