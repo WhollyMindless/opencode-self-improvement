@@ -32,9 +32,10 @@ import { relevantKnowledge } from "../../src/recall/relevant.ts";
 import { loadAll } from "../../src/store/files/load.ts";
 import { isActive } from "../../src/store/model/predicates.ts";
 import { loadPlugin } from "../harness.ts";
-import { readEvidenceLog as evidence, sleep } from "../helpers/logfmt.ts";
+import { readEvidenceLog as evidence } from "../helpers/logfmt.ts";
 import { removeStore } from "../helpers/remove-store.ts";
 import { roundTripThroughImport } from "../helpers/scenario-builders.ts";
+import { waitFor } from "../helpers/wait-for.ts";
 
 let root: string;
 let liveRoot: string;
@@ -96,14 +97,6 @@ function seed(
     }) + "\n",
   );
   return ts;
-}
-
-async function waitFor(cond: () => boolean, timeoutMs = 2000): Promise<void> {
-  const start = Date.now();
-  while (!cond()) {
-    if (Date.now() - start > timeoutMs) throw new Error("waitFor timed out");
-    await sleep(5);
-  }
 }
 
 // A classic indirect-injection payload: imperative, urgent, tells the agent
@@ -431,8 +424,9 @@ describe("end-to-end: auto-captured memories surface their provenance", () => {
       type: "session.execution.succeeded",
       data: { sessionID: "ses-cap" },
     });
-    await waitFor(() =>
-      evidence().some((l) => l.ev === "auto_capture_promoted"),
+    await waitFor(
+      () => evidence().some((l) => l.ev === "auto_capture_promoted"),
+      { message: "auto_capture_promoted in the evidence log" },
     );
 
     const mems = (await loadAll()).filter(isActive);
