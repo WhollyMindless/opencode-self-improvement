@@ -16,7 +16,7 @@
 //     check in memory.ts (row identity), where the row schema lives.
 import { type ZodTypeAny, z } from "zod";
 import { STATUSES, TYPES } from "../core/types.ts";
-import { MAX_KEYWORDS } from "../store/model/memory.ts";
+import { MAX_KEYWORDS, MAX_FILES } from "../store/model/memory.ts";
 import { flattenMemoryText } from "../store/sanitize.ts";
 import type { MemoryTool, ToolCallContext } from "../host/contracts.ts";
 
@@ -46,6 +46,13 @@ const keywordList = z
     "3-5 keywords for how a FUTURE session would search for this row: aliases and alternate names, verb forms, synonyms of the words you used, the literal command or file name. Indexed for matching only — never shown in an injected block. Skip it when the prose already says it.",
   )
   .optional();
+const fileList = z
+  .array(memoryField)
+  .max(MAX_FILES)
+  .describe(
+    "File paths this memory is about (repo-relative when possible). Indexed for file-keyed surfacing: a future session that touches these files surfaces the row even when the wording differs. Indexed for matching only — never shown in an injected block.",
+  )
+  .optional();
 
 // ---- tool argument schemas (JSON Schema generated from these) ------------
 
@@ -60,6 +67,7 @@ export const RememberArgs = z.object({
   issue: memoryField.describe("Related issue").optional(),
   tags: z.array(memoryField).optional(),
   kw: keywordList,
+  files: fileList,
   status: z
     .enum(STATUSES)
     .describe(

@@ -30,12 +30,14 @@ export async function logDeletion(
       repoPath: memory.repoPath,
       // the visibility- and provenance-bearing metadata survives here
       // too. tags carry the quarantine marker, so a restore that reads this
-      // line cannot silently release quarantine; issue and kw keep provenance
-      // and recall aliases alive; status keeps an open thread open. Comma-
-      // joined scalars match the memory line, and a row without them writes
-      // nothing — the legacy fallback the restore documents.
+      // line cannot silently release quarantine; issue, kw and files keep
+      // provenance, recall aliases and file keys alive; status keeps an open
+      // thread open. Comma-joined scalars match the memory line, and a row
+      // without them writes nothing — the legacy fallback the restore
+      // documents.
       tags: memory.tags?.length ? memory.tags.join(",") : undefined,
       kw: memory.kw?.length ? memory.kw.join(",") : undefined,
+      files: memory.files?.length ? memory.files.join(",") : undefined,
       issue: memory.issue,
       status: memory.status,
       reason: redactSecrets(reason),

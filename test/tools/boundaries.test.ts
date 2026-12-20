@@ -30,12 +30,22 @@ import { removeStore } from "../helpers/remove-store.ts";
 //   * Optional consolidation on memory_merge_review retains retrieval aliases.
 //   * `session` added to memory_remember: a boolean flag routing the write to
 //     the volatile per-session lane; nothing durable, so nothing else moves.
+//   * `files` added to memory_remember (POC: file-keyed surfacing — file refs
+//     indexed like kw, never rendered; capture auto-populates them from the
+//     session's own tool history, so the wire only carries the author's path).
 const KW_WIRE = {
   type: "array",
   items: { type: "string" },
   maxItems: 8,
   description:
     "3-5 keywords for how a FUTURE session would search for this row: aliases and alternate names, verb forms, synonyms of the words you used, the literal command or file name. Indexed for matching only — never shown in an injected block. Skip it when the prose already says it.",
+};
+const FILES_WIRE = {
+  type: "array",
+  items: { type: "string" },
+  maxItems: 8,
+  description:
+    "File paths this memory is about (repo-relative when possible). Indexed for file-keyed surfacing: a future session that touches these files surfaces the row even when the wording differs. Indexed for matching only — never shown in an injected block.",
 };
 
 const EXPECTED_WIRE = {
@@ -65,6 +75,7 @@ const EXPECTED_WIRE = {
       issue: { type: "string", description: "Related issue" },
       tags: { type: "array", items: { type: "string" } },
       kw: KW_WIRE,
+      files: FILES_WIRE,
       status: {
         type: "string",
         enum: ["open", "settled"],
