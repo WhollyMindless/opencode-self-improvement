@@ -57,12 +57,13 @@ modulo whitespace. This excludes new normalized-transcript tests in `test/host/`
   abandoned capture answers cannot write later.
 - Harness statistics supplement combined statistics. Existing unattributed
   records count as OpenCode. Harness attribution does not partition memories.
-- The model-facing `memory_status` tool description changes to describe the
-  combined/per-harness activity report, reported session tokens and capture
-  estimates. It also removes internal issue references and restates shared-store
-  aggregate scope and reader visibility. This is an intentional description-byte
-  change, not a claim of identical tool metadata. The other thirteen tool
-  descriptions were byte-identical in the independent baseline comparison.
+- Between `14df0040` and `65614031`, the shared `memory_status` description
+  changed to cover harness activity, session tokens and capture estimates.
+  The other thirteen descriptions were byte-identical across those revisions.
+  A later change (`c6a7895d`) added consolidation cluster counts to the
+  `memory_status` description. At a given engine version, OpenCode, Pi and
+  oh-my-pi should all deliver the same description from
+  `src/tools/status-tool.ts`.
 - Windows short and long directory names identify the same project; legacy keys
   remain visible only to that same canonical directory.
 - The capture port accepts asynchronous default-model resolution. OpenCode uses
