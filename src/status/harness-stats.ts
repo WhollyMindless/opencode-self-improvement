@@ -1,16 +1,21 @@
 import { parseLine } from "../core/logfmt/format.ts";
-import { recordedHarness } from "../telemetry/harness.ts";
+import { ambiguousCacheWrite, recordedHarness } from "../telemetry/harness.ts";
 import { captureCost, captureHealth, captureLag } from "./metrics.ts";
 
 export interface UsageTotals {
   sessions: number;
   input: number;
   read: number;
-  write: number;
+  write: number | null;
+  writeUncertain?: boolean;
   output: number;
   reasoning: number | null;
 }
-const TOKEN_FIELDS = ["input", "read", "write", "output", "reasoning"] as const;
+
+function tokenCount(value: unknown): number {
+  return typeof value === "string" && value.trim() ? Number(value) : NaN;
+}
+
 type Entry = {
   line: string;
   fields: Record<string, unknown>;
@@ -60,16 +65,16 @@ function summarize(
     const f = entry.fields;
     if (f.ev !== "session_usage" || typeof f.session !== "string" || !f.session)
       continue;
-    const values = TOKEN_FIELDS.map((key) =>
-      typeof f[key] === "string" && String(f[key]).trim()
-        ? Number(f[key])
-        : NaN,
-    );
+    const tokens = {
+      input: tokenCount(f.input),
+      read: tokenCount(f.read),
+      write: f.write === undefined ? null : tokenCount(f.write),
+      output: tokenCount(f.output),
+      reasoning: f.reasoning === undefined ? null : tokenCount(f.reasoning),
+    };
     if (
-      !values.every(
-        (n, i) =>
-          (TOKEN_FIELDS[i] === "reasoning" && f.reasoning === undefined) ||
-          (Number.isFinite(n) && n >= 0),
+      Object.values(tokens).some(
+        (n) => n !== null && (!Number.isFinite(n) || n < 0),
       )
     )
       continue;
@@ -77,34 +82,36 @@ function summarize(
     if (!Number.isFinite(observed) || observed < 0) continue;
     const key = `${entry.harness}\0${f.session}`;
     if ((latest.get(key)?.observed ?? -1) > observed) continue;
-    const tokens = Object.fromEntries(
-      TOKEN_FIELDS.map((key, i) => [
-        key,
-        key === "reasoning" && f.reasoning === undefined ? null : values[i]!,
-      ]),
-    ) as Omit<UsageTotals, "sessions">;
-    latest.set(key, { observed, tokens });
+    const writeUncertain =
+      tokens.write === null ||
+      f.write_status === "zero_or_unreported" ||
+      f.write_status === "possibly_incomplete" ||
+      ambiguousCacheWrite(entry.harness, tokens.write);
+    latest.set(key, { observed, tokens: { ...tokens, writeUncertain } });
   }
   const usage: UsageTotals | null = latest.size
     ? {
         sessions: latest.size,
         input: 0,
         read: 0,
-        write: 0,
+        write: null,
         output: 0,
         reasoning: 0,
       }
     : null;
   if (usage)
-    for (const { tokens } of latest.values())
-      for (const key of TOKEN_FIELDS) {
-        if (key === "reasoning")
-          usage.reasoning =
-            usage.reasoning === null || tokens.reasoning === null
-              ? null
-              : usage.reasoning + tokens.reasoning;
-        else usage[key] += tokens[key];
-      }
+    for (const { tokens } of latest.values()) {
+      if (tokens.writeUncertain) usage.writeUncertain = true;
+      usage.input += tokens.input;
+      usage.read += tokens.read;
+      usage.output += tokens.output;
+      if (tokens.write !== null)
+        usage.write = (usage.write ?? 0) + tokens.write;
+      usage.reasoning =
+        usage.reasoning === null || tokens.reasoning === null
+          ? null
+          : usage.reasoning + tokens.reasoning;
+    }
   const lines = evidence.map((e) => e.line);
   return {
     harness,
@@ -156,6 +163,14 @@ export function summarizeHarnessActivity(
   };
 }
 
+function cacheWrites(usage: UsageTotals): string {
+  if (usage.write === null) return "not reported";
+  if (!usage.writeUncertain) return String(usage.write);
+  return usage.write === 0
+    ? "0 (zero or unreported)"
+    : `${usage.write} (possibly incomplete)`;
+}
+
 export function harnessActivityLines(activity: HarnessActivity): string[] {
   const lines = [
     "HARNESS ACTIVITY",
@@ -169,7 +184,7 @@ export function harnessActivityLines(activity: HarnessActivity): string[] {
     const u = group.usage;
     lines.push(
       u
-        ? `    reported session tokens: input ${u.input} / cache-read ${u.read} / cache-write ${u.write} / output ${u.output} / reasoning ${u.reasoning ?? "not reported for every session"} (${u.sessions} session totals)`
+        ? `    reported session tokens: input ${u.input} / cache-read ${u.read} / cache-write ${cacheWrites(u)} / output ${u.output} / reasoning ${u.reasoning ?? "not reported for every session"} (${u.sessions} session totals)`
         : "    reported session tokens: not reported",
     );
     lines.push(
