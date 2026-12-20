@@ -1,18 +1,21 @@
-import type { MemoryCaptureHost } from "../host/capture.ts";
 import { fileURLToPath } from "node:url";
-import { readTextFile } from "../core/runtime/fs.ts";
-import { guarded } from "../core/hooks.ts";
+import { parseModelRef } from "../capture/candidates.ts";
 import { injectBudget } from "../core/config/budgets.ts";
+import { guarded } from "../core/hooks.ts";
+import { readTextFile } from "../core/runtime/fs.ts";
+import type { MemoryHost } from "../host/runtime.ts";
 import { loadAll } from "../store/files/load.ts";
 import { record } from "../telemetry/record.ts";
-import { parseModelRef } from "../capture/candidates.ts";
+import type { configureAutoCapture } from "./capture.ts";
 
 /** Report configured capture state without coupling it to a host's API shape. */
 export async function recordStartup(
-  capture: MemoryCaptureHost,
+  host: MemoryHost,
   options: Record<string, unknown>,
+  settings: ReturnType<typeof configureAutoCapture>["settings"],
 ): Promise<void> {
   await guarded("plugin_load heartbeat", async () => {
+    const { capture } = host;
     let pluginVersion = "unknown";
     // Which COPY of this plugin the host actually loaded. Version alone could
     // not answer it: a checkout and the published package it came from share
@@ -67,6 +70,19 @@ export async function recordStartup(
     // a user with captureOnCompact on and a failed verification is disabled by
     // the plugin, not by their switch.
     const captureState = capture.captureDisabledReason ?? configState;
+    const active = captureState === "on" ? settings : undefined;
+    const cadence =
+      active && host.capabilities.usageReceipts ? active.captureEveryNTurns : 0;
+    const triggers: string[] = [];
+    if (active) {
+      triggers.push("idle");
+      if (
+        options.captureOnCompact !== false &&
+        host.capabilities.compaction !== "unavailable"
+      )
+        triggers.push("compaction");
+      if (cadence) triggers.push("turn");
+    }
     await record(
       "plugin_load",
       {
@@ -74,6 +90,17 @@ export async function recordStartup(
         entry: entryDir,
         capture: captureState,
         capture_on_compact: options.captureOnCompact !== false,
+        capture_triggers: `[${triggers.join(",")}]`,
+        capture_model_policy: !active
+          ? undefined
+          : captureModelOpt !== undefined
+            ? "explicit"
+            : capture.defaultModel
+              ? "session_then_host_default"
+              : "session_only",
+        capture_request_timeout_ms: active?.requestTimeoutMs,
+        capture_every_n_turns: active ? cadence : undefined,
+        capture_extra_inference: !!active,
         capabilities: `[${capabilities.join(",")}]`,
         subscribed: `[${capture.subscribedEvents.join(",")}]`,
         inject_budget: injectBudget(),

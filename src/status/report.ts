@@ -224,7 +224,27 @@ export function captureLines(c: CaptureHealth): string[] {
         `  auto-capture: ${CAPTURE_DROP_LINES[c.lastDropped.reason]}; last lost ${ago(c.lastDropped.at)}`,
       ]
     : [];
-  return [...captureStateLines(c), ...lost];
+  const lines = [...captureStateLines(c), ...lost];
+  if (c.state === "on") {
+    if (c.lastNoModel && (!c.lastStarted || c.lastNoModel > c.lastStarted))
+      lines.push(
+        "  Capture skipped because there was no model available. Set captureModel to provider/id or choose a session model.",
+      );
+    if (c.settings) {
+      const { policy, timeoutMs, every, onCompact } = c.settings;
+      const selection =
+        policy === "explicit"
+          ? "Using the configured captureModel."
+          : policy === "session_only"
+            ? "With captureModel unset, capture uses the session model."
+            : "With captureModel unset, capture uses the session model or, if none is set, the host default.";
+      lines.push(
+        `  Automatic capture can make an extra model call. ${selection}`,
+        `  autoCapture=true · captureOnCompact=${onCompact} · captureEveryNTurns=${every} · captureRequestTimeoutMs=${timeoutMs}`,
+      );
+    }
+  }
+  return lines;
 }
 
 /** The evidence ladder alone, without the host-queue loss line. */

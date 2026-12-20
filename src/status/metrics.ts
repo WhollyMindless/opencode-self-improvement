@@ -173,6 +173,13 @@ export type CaptureHealthState =
 
 export interface CaptureHealth {
   state: CaptureHealthState;
+  settings?: {
+    policy: "explicit" | "session_then_host_default" | "session_only";
+    timeoutMs: number;
+    every: number;
+    onCompact: boolean;
+  };
+  lastNoModel?: string;
   /** Promoted capture rows in the window. */
   rows: number;
   /**
@@ -281,6 +288,8 @@ export function captureHealth(
   const cutoff = new Date(now - days * 86_400_000).toISOString();
   let state: CaptureHealthState = "unknown";
   let newestHeartbeat = "";
+  let settings: CaptureHealth["settings"];
+  let lastNoModel = "";
   let rows = 0;
   let blocked = 0;
   let passes = 0;
@@ -323,6 +332,28 @@ export function captureHealth(
         state = (CAPTURE_STATES as readonly string[]).includes(captureValue)
           ? (captureValue as CaptureHealthState)
           : "unknown";
+        // A newer legacy heartbeat must also clear the previous setup's settings.
+        settings = undefined;
+        const policy = f.capture_model_policy;
+        const timeoutMs = Number(f.capture_request_timeout_ms);
+        const every = Number(f.capture_every_n_turns);
+        if (
+          state === "on" &&
+          (policy === "explicit" ||
+            policy === "session_then_host_default" ||
+            policy === "session_only") &&
+          Number.isSafeInteger(timeoutMs) &&
+          timeoutMs > 0 &&
+          Number.isSafeInteger(every) &&
+          every >= 0 &&
+          (f.capture_on_compact === "true" || f.capture_on_compact === "false")
+        )
+          settings = {
+            policy,
+            timeoutMs,
+            every,
+            onCompact: f.capture_on_compact === "true",
+          };
       }
       continue;
     }
@@ -405,6 +436,11 @@ export function captureHealth(
     }
     if (!ev.startsWith("auto_capture_")) continue;
     if (ts && ts < cutoff) continue;
+    // A missing model explains an arrival without starting or closing a call.
+    if (ev === "auto_capture_refused" && f.reason === "no_model") {
+      if (ts > lastNoModel) lastNoModel = ts;
+      if (ts > lastSkipped) lastSkipped = ts;
+    }
     // A deliberate skip accounts for the arrival that preceded it, so its
     // timestamp bounds `arrivedWithoutStart` below. Everything else this
     // tail does (rows, blocked, passes, `lastFired`) is unchanged.
@@ -482,6 +518,8 @@ export function captureHealth(
     lastStarted && lastStarted > lastSkipped ? lastStarted : lastSkipped;
   return {
     state,
+    ...(settings ? { settings } : {}),
+    ...(lastNoModel ? { lastNoModel } : {}),
     rows,
     blocked,
     passes,

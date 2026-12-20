@@ -325,6 +325,9 @@ export function configureAutoCapture(
   let onCompactCapture: CompactCapture | undefined;
   let onTurnCapture: TurnCapture | undefined;
   let captureCleanup: (() => Promise<void>) | undefined;
+  let settings:
+    | { requestTimeoutMs: number; captureEveryNTurns: number }
+    | undefined;
   if (options.autoCapture !== false) {
     const captureModelOpt = options.captureModel;
     // an OMITTED captureModel does not disable the subscription. It
@@ -396,7 +399,7 @@ export function configureAutoCapture(
       !captureEveryNTurns
     ) {
       console.warn(
-        `[opencode-self-improvement] captureEveryNTurns ${JSON.stringify(turnCadenceRaw)} is not a positive integer; turn-cadence capture is off.`,
+        "[opencode-self-improvement] captureEveryNTurns is not a positive integer. Turn-cadence capture is off.",
       );
     }
     const modelRef = omitted ? null : parseModelRef(captureModelOpt);
@@ -421,14 +424,14 @@ export function configureAutoCapture(
       seatLimitRaw === undefined ? 1 : seatLimitValid ? seatLimitValue : 0;
     if (seatLimitRaw !== undefined && !seatLimitValid) {
       console.warn(
-        `[opencode-self-improvement] captureSeatLimit ${JSON.stringify(seatLimitRaw)} is not a non-negative integer; the cross-process seat gate is off (every capture pass runs ungated).`,
+        "[opencode-self-improvement] captureSeatLimit is not a non-negative integer. The cross-process seat gate is off (every capture pass runs ungated).",
       );
     }
     if (!omitted && !modelRef) {
       // Invalid explicit model: skip registering the whole subscription
       // rather than guess (and warn once, at setup).
       console.warn(
-        `[opencode-self-improvement] autoCapture is on but captureModel ${JSON.stringify(captureModelOpt)} is invalid (expected "provider/id"); auto-capture disabled.`,
+        '[opencode-self-improvement] autoCapture is on but captureModel is invalid (expected "provider/id"). Auto-capture disabled.',
       );
     } else if (
       !host.turnEndEvents ||
@@ -441,6 +444,7 @@ export function configureAutoCapture(
     } else {
       const controller = new AbortController();
       const requestTimeoutMs = captureRequestTimeout(options);
+      settings = { requestTimeoutMs, captureEveryNTurns };
       const inFlight = new Set<Promise<unknown>>();
       let turnEndSeen = 0;
       let passesStarted = 0;
@@ -658,9 +662,12 @@ export function configureAutoCapture(
         // line below can carry model= (cost attributable to a named model —
         // the real answer to the cost-surprise concern that justified the
         // required captureModel). Resolution itself is token-free.
+        // Freeze the source with the selection. The session may change while
+        // the host resolves its default or the pass waits for a seat.
+        const inherited = modelRef ? null : sessionModel(sid);
         const model =
           modelRef ??
-          sessionModel(sid) ??
+          inherited ??
           (await pass.request.run(() => host.defaultModel?.(sid)));
         // The resolved ref rides the pass: the refusal writer in runPass keys
         // the suppression state by it.
@@ -692,7 +699,12 @@ export function configureAutoCapture(
           }
           await recordBestEffort(
             "auto_capture_refused",
-            { session: sid, trigger, reason: "no_model" },
+            {
+              session: sid,
+              trigger,
+              reason: "no_model",
+              model_source: "unavailable",
+            },
             true,
             sid,
             captureGate.evidenceContext,
@@ -1003,7 +1015,14 @@ export function configureAutoCapture(
           "auto_capture_start",
           {
             trigger,
-            ...(modelTag ? { model: modelTag } : {}),
+            model: modelTag,
+            model_source: modelRef
+              ? "explicit"
+              : inherited
+                ? "session"
+                : "host_default",
+            default_reason:
+              modelRef || inherited ? undefined : "no_session_model",
           },
           true,
           sid,
@@ -1875,5 +1894,5 @@ export function configureAutoCapture(
       "[opencode-self-improvement] captureOnCompact is on but autoCapture is false; compaction capture stays disabled (autoCapture is the master switch).",
     );
   }
-  return { onCompactCapture, onTurnCapture, cleanup: captureCleanup };
+  return { onCompactCapture, onTurnCapture, cleanup: captureCleanup, settings };
 }

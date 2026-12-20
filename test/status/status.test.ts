@@ -617,6 +617,29 @@ describe("captureHealth", () => {
     expect(captureHealth([...lines].reverse()).state).toBe("off");
   });
 
+  test("only the newest setup can describe a capture policy, and only known policies render", () => {
+    const setup = (ts: string, policy: string) =>
+      formatLine({
+        ev: "plugin_load",
+        ts,
+        capture: "on",
+        capture_model_policy: policy,
+        capture_request_timeout_ms: 60000,
+        capture_every_n_turns: 0,
+        capture_on_compact: false,
+      });
+    const first = setup("2026-01-01T00:00:00.000Z", "session_only");
+    const later = "2026-01-02T00:00:00.000Z";
+    const report = captureLines(captureHealth([first])).join("\n");
+    expect(report).toContain("session model");
+    expect(report).not.toContain("host default");
+    for (const latest of [hb("on", later), setup(later, "PRIVATE_INPUT")]) {
+      const health = captureHealth([latest, first]);
+      expect(health.settings).toBeUndefined();
+      expect(captureLines(health).join("\n")).not.toContain("PRIVATE_INPUT");
+    }
+  });
+
   test("armed with zero capture rows is inert", () => {
     const h = captureHealth([hb("on", new Date().toISOString())]);
     expect(h.state).toBe("on");

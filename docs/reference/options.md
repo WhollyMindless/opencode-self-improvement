@@ -37,6 +37,20 @@ Set them in the object form of the plugin entry in `opencode.json(c)`:
 | `pullOutputChars` | `512` | How many characters of a tool's own **output** join the contextual pull's query, after its arguments. `0` searches the arguments only. This is how a fact keyed to something the model only just discovered — an error string, a symbol in a file body — can reach a seat that never calls `memory_recall`. A value that is not a non-negative number falls back to `512` and says so on the console. See the measurement below. |
 | `pullTools` | `["grep", "glob", "read"]` | Which tool results may carry a pull at all. `[]` — an empty list, typed on purpose — turns the channel off: no tool result carries a pull. A value that is not a list, or a list holding no tool name, is read as a typo and falls back to the default rather than to no pull, with a console warning either way. |
 
+### Checking automatic capture
+
+Automatic capture can make an extra model call. Set `autoCapture` to
+`false` to disable it. Run `memory_status` to check the last reported
+selection policy, compaction switch, turn cadence and request timeout.
+The `plugin_load` event lists the eligible triggers once at setup.
+
+Each `auto_capture_start` records the selected `model` and its
+`model_source` (`explicit`, `session` or `host_default`). The host default
+is selected before the request when there is no session model
+(`default_reason=no_session_model`). A failed request does not cause a
+switch to another model. If no model resolves, capture skips the call and
+records `auto_capture_refused` with `reason=no_model`.
+
 ### Per-model capture sampling
 
 Set `captureOptions` alongside `generateOverrides` in the plugin options.
