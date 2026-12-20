@@ -26,7 +26,7 @@ Restart OpenCode. For the desktop app, run `opencode service restart`.
 
 To seed your repo's build, test, lint, and typecheck commands, run `/repo-init` in OpenCode. Use `/repo-init force` after a refactor. [See manual, pinned, and checkout installs](docs/reference/install.md).
 
-In OpenCode, `/review-memories` asks the model to draft up to three lessons or decisions from the current session and show the evidence for each. Keep, edit, or discard the drafts in chat. The command asks the model to wait for your approval before submitting a draft to the existing write checks. A decision from conversation alone may still need repository evidence. Auto-capture runs independently when enabled. For manual review alone, start with `autoCapture: false` in the plugin configuration.
+In OpenCode, [`/review-memories`](docs/reference/surfaces.md#review-session-memories) proposes up to three project memories with supporting evidence. Keep, edit, or discard them in chat. For manual review alone, set `autoCapture: false` before starting the session. Auto-capture is on by default and can save drafts before you approve or discard them.
 
 ![Ten-second demo: remember, recall, correct, undo](docs/assets/demo.gif)
 *Scripted turns using the real plugin and store with a fake model. Regenerate with `vhs demo.tape`.*
