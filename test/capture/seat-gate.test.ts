@@ -7,7 +7,13 @@
 // everything here runs the REAL admission path (configureAutoCapture) against
 // a fake seat with a deterministic park seam — no sleep-based races.
 import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -38,6 +44,7 @@ import {
   resetCaptureRefusals,
   resetTurnCadenceState,
 } from "../../src/runtime/capture.ts";
+import { droppedEvidenceWrites } from "../../src/telemetry/record.ts";
 import { removeStore, removeWhileBusy } from "../helpers/remove-store.ts";
 import { waitFor } from "../helpers/wait-for.ts";
 
@@ -632,6 +639,28 @@ describe("seat keying", () => {
 });
 
 describe("fail-open", () => {
+  test("the console still names the gate error when the evidence log is unwritable", async () => {
+    mkdirSync(gateDbPath(), { recursive: true });
+    writeFileSync(evidenceDir(), "block the evidence directory");
+    const { seat, host } = fakeSeat();
+    const capture = arm(host, {
+      captureModel: "fake/seat",
+      captureEveryNTurns: 1,
+    });
+    const warn = spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      await fire(capture, "ses-no-log");
+      expect(seat.starts).toHaveLength(1);
+      expect(droppedEvidenceWrites()?.dropped).toBeGreaterThan(0);
+      expect(warn.mock.calls.map(([line]) => String(line))).toContainEqual(
+        expect.stringMatching(/seat gate failed open.*message="[^"]+"/),
+      );
+    } finally {
+      warn.mockRestore();
+      await capture.cleanup?.();
+    }
+  });
+
   test("a broken gate mechanism admits the pass ungated, names the reason, and never rethrows", async () => {
     // Break the mechanism, not the store: a directory stands where the gate
     // database must be, so every admission open fails while the evidence
