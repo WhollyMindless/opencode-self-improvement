@@ -194,4 +194,20 @@ describe("file-keyed surfacing", () => {
     const concepts = queryConcepts("src/other.ts");
     expect(sharedConcepts(row, concepts, rowConcepts(row))).toBe(0);
   });
+
+  test("pull scoring preserves punctuation in an exact file key", () => {
+    const exact = fileRow(["src/foo+bar.ts"]);
+    const decoy = fileRow(["src/bar.ts"]);
+    expect(scoreMemories("src/foo+bar.ts", [exact, decoy], 5)).toEqual([exact]);
+  });
+
+  test("pull scoring preserves brackets in an exact file key", () => {
+    const row = fileRow(["pages/[id].tsx"]);
+    expect(scoreMemories("pages/[id].tsx", [row], 1)).toEqual([row]);
+  });
+
+  test("punctuation cannot create a basename hit", () => {
+    const row = fileRow(["src/bar.ts"]);
+    expect(scoreMemories("src/foo+bar.ts", [row], 1)).toEqual([]);
+  });
 });

@@ -74,7 +74,7 @@ const WORD = /[^a-z0-9_]+/;
  */
 export function queryConcepts(query: string): string[] {
   const out: string[] = [];
-  for (const id of query.toLowerCase().match(/[a-z0-9_.\/\\-]+/g) ?? []) {
+  for (const id of query.toLowerCase().match(/[a-z0-9_.\\/+\[\]-]+/g) ?? []) {
     // A path identifier carries its WORD tokens AS WELL AS the boundary
     // suffixes — the file-key channel the injection scorer uses — so a path
     // query keeps every base admission and gains the suffix reach.

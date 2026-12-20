@@ -7,7 +7,7 @@ import { type UseSignals, useBoost } from "./relevant.ts";
 
 /**
  * The matcher's tokenizer. Each identifier (a maximal run of letters, digits,
- * `_`, `.`, `-`, `/`, `\\`) emits TWO granularities: the whole identifier
+ * `_`, `.`, `-`, `/`, `\\`, `+`, `[`, `]`) emits TWO granularities: the whole identifier
  * lower-cased, and its segments split at camelCase boundaries and separators.
  *
  * Both are load-bearing. The whole form preserves the exact identifier match:
@@ -22,7 +22,7 @@ import { type UseSignals, useBoost } from "./relevant.ts";
  *
  * History and measurements: docs/adr/0003.
  */
-const IDENTIFIER = /[A-Za-z0-9_.\/\\-]+/g;
+const IDENTIFIER = /[A-Za-z0-9_.\\/+\[\]-]+/g;
 
 export function words(text: string): string[] {
   const out: string[] = [];
