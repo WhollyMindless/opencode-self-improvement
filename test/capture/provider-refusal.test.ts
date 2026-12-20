@@ -408,6 +408,8 @@ test("a pinned model that refuses keeps its pin and is classified", async () => 
 // refusal backs off for the window, and after the window the same model is
 // retried — the condition clears on the clock, so it never suspends.
 test("a rate-limit refusal backs off, then retries the same model", async () => {
+  // refusalReasons reads only the current UTC day's log.
+  setSystemTime(new Date("2026-01-01T12:00:00Z"));
   const started = Date.now();
   const f = fixture({ captureEveryNTurns: 1 }, async () => {
     throw new Error(RATE_LIMIT);
