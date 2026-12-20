@@ -136,6 +136,77 @@ test("a duplicate cumulative snapshot does not advance the cadence", async () =>
   }
 });
 
+describe("delayed cumulative receipts", () => {
+  const first: SessionUsage = {
+    sessionID: "writer",
+    cumulative: true,
+    input: 10,
+    read: 1,
+    write: 2,
+    output: 5,
+  };
+  const second = { ...first, input: 12, output: 7 };
+
+  for (const acrossRegistrations of [false, true]) {
+    const source = acrossRegistrations
+      ? "a second registration"
+      : "the same registration";
+    test(`replaying both totals through ${source} after completion costs no extra call`, async () => {
+      const a = cadenceFixture(2);
+      const b = acrossRegistrations ? cadenceFixture(2) : a;
+      try {
+        for (const f of [a, b]) {
+          await f.capture.onTurnCapture?.("writer", { ...first });
+          await f.capture.onTurnCapture?.("writer", { ...second });
+          expect(a.calls).toHaveLength(1);
+          if (b !== a) expect(b.calls).toHaveLength(0);
+        }
+      } finally {
+        await a.capture.cleanup?.();
+        if (b !== a) await b.capture.cleanup?.();
+      }
+    });
+  }
+
+  test("copies leave the next boundary intact and distinct corrections count", async () => {
+    const f = cadenceFixture(4);
+    const send = (usage: SessionUsage) =>
+      f.capture.onTurnCapture?.("writer", usage);
+    try {
+      await send(first);
+      await send(second);
+      // The message-less fallback reports the same session total.
+      await send({ ...first, cumulative: undefined });
+      // A different breakdown with the same sum is the third receipt.
+      await send({ ...second, input: 11, output: 8 });
+      expect(f.calls).toHaveLength(0);
+      // An unseen lower total is a correction, not a replay.
+      await send({ ...first, input: 9 });
+      expect(f.calls).toHaveLength(1);
+    } finally {
+      await f.capture.cleanup?.();
+    }
+  });
+
+  test("a total first delivered mid-pass stays seen after later totals", async () => {
+    const f = cadenceFixture(1);
+    const send = (usage: SessionUsage) =>
+      f.capture.onTurnCapture?.("writer", usage);
+    try {
+      const pass = send(first);
+      const suppressed = send(second);
+      await Promise.all([pass, suppressed]);
+      expect(f.calls).toHaveLength(1);
+      await send({ ...second, reasoning: 0 });
+      expect(f.calls).toHaveLength(2);
+      await send(second);
+      expect(f.calls).toHaveLength(2);
+    } finally {
+      await f.capture.cleanup?.();
+    }
+  });
+});
+
 test("a message receipt counts once per messageID, not per streaming update", async () => {
   const f = cadenceFixture(2);
   try {
@@ -304,6 +375,53 @@ test("a synchronous throw from the trigger cannot end usage accounting", async (
 // identical model calls. The cadence state is module-level now, keyed by
 // session; freshness is the single dedupe point for bus delivery.
 describe("cadence state shared across registrations", () => {
+  const receipt = (messageID: string): SessionUsage => ({
+    sessionID: "writer",
+    messageID,
+    input: 100,
+    read: 10,
+    write: 20,
+    output: 30,
+  });
+
+  test("a fresh receipt at a second registration cannot start a concurrent pass", async () => {
+    const a = cadenceFixture(1);
+    const b = cadenceFixture(1);
+    try {
+      // Dispatch both before yielding so the first pass is still in flight.
+      const first = a.capture.onTurnCapture?.("writer", receipt("turn-1"));
+      const second = b.capture.onTurnCapture?.("writer", receipt("turn-2"));
+      await Promise.all([first, second]);
+      expect(a.calls).toHaveLength(1);
+      expect(b.calls).toHaveLength(0);
+    } finally {
+      await a.capture.cleanup?.();
+      await b.capture.cleanup?.();
+    }
+  });
+
+  test("re-registering after disposal keeps the count and ignores a replay", async () => {
+    // Two prior ticks matter: a replay alone cannot rebuild a lost count.
+    const a = cadenceFixture(3);
+    try {
+      await a.capture.onTurnCapture?.("writer", receipt("turn-1"));
+      await a.capture.onTurnCapture?.("writer", receipt("turn-2"));
+      expect(a.calls).toHaveLength(0);
+    } finally {
+      await a.capture.cleanup?.();
+    }
+
+    const b = cadenceFixture(3);
+    try {
+      await b.capture.onTurnCapture?.("writer", receipt("turn-2"));
+      expect(b.calls).toHaveLength(0);
+      await b.capture.onTurnCapture?.("writer", receipt("turn-3"));
+      expect(b.calls).toHaveLength(1);
+    } finally {
+      await b.capture.cleanup?.();
+    }
+  });
+
   test("one turn boundary, two live registrations, exactly ONE model call", async () => {
     const a = cadenceFixture(2);
     const b = cadenceFixture(2);

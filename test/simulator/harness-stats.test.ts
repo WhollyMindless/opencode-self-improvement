@@ -147,9 +147,21 @@ test("stable accounting survives runtime replacement and missing reasoning stays
     expect(
       stats.harnesses.find((g) => g.harness === "oh-my-pi")?.usage?.sessions,
     ).toBe(1);
-    expect(
-      (await resumed.invoke("transient-2", "memory_status", {})).content,
-    ).toInclude("reasoning not reported for every session");
+    const report = (await resumed.invoke("transient-2", "memory_status", {}))
+      .content;
+    expect(report).toInclude("reasoning not reported for every session");
+    const lines = report.split("\n").map((line) => line.trim());
+    expect(lines).toContain("configuration and activity for oh-my-pi");
+    expect(lines).not.toContain("configuration and activity for opencode");
+    const other = (await oc.invoke("oc", "memory_status", {})).content;
+    expect(other).toInclude("configuration and activity for opencode");
+    expect(other).not.toInclude("configuration and activity for oh-my-pi");
+    expect(lines).toContain(
+      "Output includes reasoning where the host supplies no separate split; mixed totals cannot establish the answer/reasoning split.",
+    );
+    expect(report).not.toMatch(
+      /mixed totals (?:can |do )?establish the answer\/reasoning split/i,
+    );
   });
 });
 

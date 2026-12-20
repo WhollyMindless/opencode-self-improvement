@@ -7,7 +7,13 @@
 // everything here runs the REAL admission path (configureAutoCapture) against
 // a fake seat with a deterministic park seam — no sleep-based races.
 import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -26,7 +32,8 @@ import {
 import { modelRefTag } from "../../src/capture/session-model.ts";
 import { evidenceDir } from "../../src/core/config/paths.ts";
 import { parseLine } from "../../src/core/logfmt/format.ts";
-import { resetState, session } from "../../src/core/state.ts";
+import { SESSION_CAP } from "../../src/core/lru.ts";
+import { peekTurn, resetState, session } from "../../src/core/state.ts";
 import { dateStr } from "../../src/core/time.ts";
 import type { MemoryCaptureHost } from "../../src/host/capture.ts";
 import { setRepoScope } from "../../src/identity/repokey.ts";
@@ -37,6 +44,7 @@ import {
   resetCaptureRefusals,
   resetTurnCadenceState,
 } from "../../src/runtime/capture.ts";
+import { droppedEvidenceWrites } from "../../src/telemetry/record.ts";
 import { removeStore, removeWhileBusy } from "../helpers/remove-store.ts";
 import { waitFor } from "../helpers/wait-for.ts";
 
@@ -415,6 +423,61 @@ describe("legitimate hold", () => {
   });
 });
 
+describe("session eviction during a model call", () => {
+  for (const ending of ["completed", "host_cancelled"]) {
+    test(`the seat stays held until the pass ends (${ending})`, async () => {
+      const { seat, host } = fakeSeat();
+      const park = deferredPark();
+      seat.park = park.promise;
+      const controller = new AbortController();
+      const capture = arm(
+        { ...host, cancellation: controller.signal },
+        {
+          captureModel: "fake/seat",
+          captureEveryNTurns: 1,
+          captureSeatLimit: 1,
+        },
+      );
+      const probe = () =>
+        admitCaptureSeat({
+          seatKey: GLOBAL_SEAT_KEY,
+          limit: 1,
+          ttlMs: 5000,
+          waitBudgetMs: 0,
+        });
+      const sid = "ses-evicted";
+      session(sid).turnKey = "active";
+      const holder = fire(capture, sid);
+      try {
+        await waitFor(() => seat.starts.length === 1);
+        const claims = readClaims();
+        expect(claims).toHaveLength(1);
+        expect(peekTurn(sid)?.key).toBe("active");
+        for (let i = 0; i < SESSION_CAP; i++) session(`ses-churn-${i}`);
+        expect(peekTurn(sid)).toBeUndefined();
+
+        expect((await probe()).outcome).toBe("deferred");
+        expect(readClaims()).toEqual(claims);
+        expect(seat.ends).toHaveLength(0);
+
+        if (ending === "host_cancelled") controller.abort();
+        else park.release();
+        await holder;
+        expect(evidenceOf("auto_capture_finish")[0]?.reason).toBe(ending);
+        expect(readClaims()).toEqual([]);
+        if (ending === "host_cancelled") expect(seat.ends).toHaveLength(0);
+        const next = await probe();
+        expect(next.outcome).toBe("admitted");
+        if (next.outcome === "admitted") await releaseSeatClaim(next.claimId);
+        expect(claims[0]?.expires_at).toBeGreaterThan(Date.now());
+      } finally {
+        park.release();
+        await capture.cleanup?.();
+      }
+    });
+  }
+});
+
 describe("deferred-pass window", () => {
   test("a deferred pass keeps its window: the cursor advances only on completion", async () => {
     const { seat, host } = fakeSeat();
@@ -576,6 +639,28 @@ describe("seat keying", () => {
 });
 
 describe("fail-open", () => {
+  test("the console still names the gate error when the evidence log is unwritable", async () => {
+    mkdirSync(gateDbPath(), { recursive: true });
+    writeFileSync(evidenceDir(), "block the evidence directory");
+    const { seat, host } = fakeSeat();
+    const capture = arm(host, {
+      captureModel: "fake/seat",
+      captureEveryNTurns: 1,
+    });
+    const warn = spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      await fire(capture, "ses-no-log");
+      expect(seat.starts).toHaveLength(1);
+      expect(droppedEvidenceWrites()?.dropped).toBeGreaterThan(0);
+      expect(warn.mock.calls.map(([line]) => String(line))).toContainEqual(
+        expect.stringMatching(/seat gate failed open.*message="[^"]+"/),
+      );
+    } finally {
+      warn.mockRestore();
+      await capture.cleanup?.();
+    }
+  });
+
   test("a broken gate mechanism admits the pass ungated, names the reason, and never rethrows", async () => {
     // Break the mechanism, not the store: a directory stands where the gate
     // database must be, so every admission open fails while the evidence
@@ -755,6 +840,48 @@ describe("idle and compaction on one session", () => {
 });
 
 describe("gate connection lifecycle", () => {
+  async function expectSkippedRelease(claimId: string) {
+    const warn = spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      await releaseSeatClaim(claimId);
+      expect(warn.mock.calls).toHaveLength(1);
+      expect(warn.mock.calls[0]?.[0]).toMatch(
+        /seat claim release skipped.*no cached connection.*expir/i,
+      );
+      expect(heldGateDatabases()).not.toContain(gateDbPath());
+    } finally {
+      warn.mockRestore();
+    }
+  }
+
+  test("an evicted handle warns on release and leaves the original expiry intact", async () => {
+    const options = {
+      seatKey: "fixture/eviction",
+      limit: 1,
+      ttlMs: 60000,
+      waitBudgetMs: 0,
+    };
+    const first = await admitCaptureSeat(options);
+    if (first.outcome !== "admitted") throw new Error(first.outcome);
+    const claims = readClaims();
+    expect(claims.map((claim) => claim.claim_id)).toEqual([first.claimId]);
+    const memory = process.env.OPENCODE_MEMORY_DIR!;
+    try {
+      // Eight other roots fill the cache while the original claim is still outstanding.
+      for (let i = 0; i < 8; i++) {
+        process.env.OPENCODE_MEMORY_DIR = join(root, `other-${i}`);
+        const other = await admitCaptureSeat(options);
+        if (other.outcome !== "admitted") throw new Error(other.outcome);
+        await releaseSeatClaim(other.claimId);
+      }
+    } finally {
+      process.env.OPENCODE_MEMORY_DIR = memory;
+    }
+    expect(heldGateDatabases()).not.toContain(gateDbPath());
+    await expectSkippedRelease(first.claimId);
+    expect(readClaims()).toEqual(claims);
+  });
+
   test("a released claim's connection stays cached until a teardown closes it", async () => {
     // The measured fact behind the Windows EBUSY: release empties the claim
     // table but NOT the handle. Release touches the connection cache — it
@@ -822,6 +949,8 @@ describe("gate connection lifecycle", () => {
     // The claim outlived its handle: the table is coordination state, and
     // closing the connection does not delete rows. (The file goes with the
     // store root; a live claim's TTL owns any recovery.)
-    await releaseSeatClaim((admission as { claimId: string }).claimId);
+    expect(removeStore(join(root, "memory"))).toBe(true);
+    await expectSkippedRelease((admission as { claimId: string }).claimId);
+    expect(existsSync(join(root, "memory"))).toBe(false);
   });
 });
