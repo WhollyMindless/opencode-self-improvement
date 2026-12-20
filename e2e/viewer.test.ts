@@ -222,9 +222,9 @@ describe("Feature: viewer routes over real HTTP (#241)", () => {
   }, 60_000);
 
   test("Scenario: edit and restore keep a row's file keys", async () => {
-    // File-keyed surfacing (issue #763): the viewer's edit and the
-    // delete->restore-entry round must not drop a row's files= — a prose
-    // typo fix or a restore must not kill the file-key channel.
+    // The viewer's edit and the delete->restore-entry round must not drop
+    // a row's files= — a prose typo fix or a restore must not kill the
+    // file-key channel.
     const seed =
       'ts=2026-01-01T00:00:00.000Z type=learning scope=viewer-files content="the viewer files seed row describes the nightly board sync" files=scripts/sync.sh\n';
     const v = await startViewer(seed);

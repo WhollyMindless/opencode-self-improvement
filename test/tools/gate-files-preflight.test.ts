@@ -1,9 +1,9 @@
-// File-keyed surfacing (issue #763): explicit `files` are validated at the
-// same preflight as every other metadata field — BEFORE GATE-2 drift
-// supersession — so a correction with an unsafe path can never retire the row
-// it corrects and then fail at the store's choke point, leaving zero active
-// copies. Unsafe AUTOMATIC paths are omitted at capture time instead (pinned
-// in test/capture/touched-files.test.ts); the secret guard at appendMemory
+// Explicit `files` are validated at the same preflight as every other
+// metadata field — BEFORE GATE-2 drift supersession — so a correction with
+// an unsafe path can never retire the row it corrects and then fail at the
+// store's choke point, leaving zero active copies. Unsafe AUTOMATIC paths
+// are omitted at capture time instead (pinned in
+// test/capture/touched-files.test.ts); the secret guard at appendMemory
 // stays the last line of defence, not the first.
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdtempSync } from "node:fs";

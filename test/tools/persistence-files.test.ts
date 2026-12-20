@@ -1,8 +1,8 @@
-// File-keyed surfacing (issue #763): a correction must not kill a row's file
-// keys. memory_update's successor carries the target's files forward (the
-// carry-over rule kw already follows), and a consolidation keeps the merged
-// row's paths — the union of survivor and absorbed — so reading the retired
-// row's file still surfaces the memory.
+// A correction must not kill a row's file keys. memory_update's successor
+// carries the target's files forward (the carry-over rule kw already
+// follows), and a consolidation keeps the merged row's paths — the union of
+// survivor and absorbed — so reading the retired row's file still surfaces
+// the memory.
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
