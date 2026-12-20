@@ -207,8 +207,44 @@ describe("capture model inheritance", () => {
     );
     expect(String(start?.model)).toBe("host/default-model");
     expect(start?.model_source).toBe("host_default");
-    expect(start?.default_reason).toBe("no_session_model");
+    expect(start?.default_reason).toBe("no_recorded_session_model");
     await loaded.cleanup();
+  });
+
+  test("a sampling lock records core selection even when the session supplies the wire model", async () => {
+    const loaded = await loadCapturePlugin({
+      generateOverrides: {
+        options: { temperature: 0, reasoning_effort: "none" },
+      },
+    });
+    try {
+      await waitFor(() => loaded.capture.events.subscribeCalls === 2);
+      loaded.capture.modelDefault = {
+        providerID: "host",
+        modelID: "default-model",
+      };
+      loaded.capture.context.messages = [
+        { role: "user", content: "x".repeat(300) },
+      ];
+      loaded.capture.generate.response = "[]";
+      loaded.capture.events.push({
+        type: "session.execution.succeeded",
+        data: { sessionID: "ses-lock" },
+      });
+      await waitFor(() => loaded.capture.generate.calls.length === 1);
+      expect(loaded.capture.generate.calls[0]?.model).toBeUndefined();
+      expect(
+        evidence().find((l) => l.ev === "plugin_load")?.capabilities,
+      ).toContain("session.generate");
+      expect(
+        evidence().find((l) => l.ev === "auto_capture_start"),
+      ).toMatchObject({
+        model: "host/default-model",
+        model_source: "host_default",
+      });
+    } finally {
+      await loaded.cleanup();
+    }
   });
 
   test("neither session ref nor host default: skip with reason=no_model, no tokens spent", async () => {

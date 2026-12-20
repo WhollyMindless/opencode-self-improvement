@@ -100,7 +100,7 @@ test("capability profiles expose absent ports and suppress unavailable delivery"
       capture: "on",
       capture_triggers: "[idle]",
       capture_model_policy: "session_only",
-      capture_every_n_turns: "0",
+      capture_every_n_turns: "5",
       capture_extra_inference: "true",
     });
     const observed = { callID: "c", tool: "read", text: "visible" };

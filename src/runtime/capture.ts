@@ -326,7 +326,11 @@ export function configureAutoCapture(
   let onTurnCapture: TurnCapture | undefined;
   let captureCleanup: (() => Promise<void>) | undefined;
   let settings:
-    | { requestTimeoutMs: number; captureEveryNTurns: number }
+    | {
+        requestTimeoutMs: number;
+        captureEveryNTurns: number;
+        lookupSource: "session" | "host_default" | "host_resolved";
+      }
     | undefined;
   if (options.autoCapture !== false) {
     const captureModelOpt = options.captureModel;
@@ -444,7 +448,14 @@ export function configureAutoCapture(
     } else {
       const controller = new AbortController();
       const requestTimeoutMs = captureRequestTimeout(options);
-      settings = { requestTimeoutMs, captureEveryNTurns };
+      // Legacy adapters can resolve a session snapshot through defaultModel.
+      // A lookup alone cannot distinguish that from a host default.
+      const source = host.defaultModelSource;
+      const lookupSource =
+        source === "session" || source === "host_default"
+          ? source
+          : "host_resolved";
+      settings = { requestTimeoutMs, captureEveryNTurns, lookupSource };
       const inFlight = new Set<Promise<unknown>>();
       let turnEndSeen = 0;
       let passesStarted = 0;
@@ -1009,6 +1020,11 @@ export function configureAutoCapture(
         // foreign owner, ENOSPC) must never abort the pass before its model
         // call — observability cannot be allowed to cause the loss it exists to
         // detect.
+        const modelSource = modelRef
+          ? "explicit"
+          : inherited
+            ? "session"
+            : lookupSource;
         passesStarted++;
         pass.started = true;
         recordSyncBestEffort(
@@ -1016,13 +1032,11 @@ export function configureAutoCapture(
           {
             trigger,
             model: modelTag,
-            model_source: modelRef
-              ? "explicit"
-              : inherited
-                ? "session"
-                : "host_default",
+            model_source: modelSource,
             default_reason:
-              modelRef || inherited ? undefined : "no_session_model",
+              modelSource === "host_default"
+                ? "no_recorded_session_model"
+                : undefined,
           },
           true,
           sid,

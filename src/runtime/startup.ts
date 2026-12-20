@@ -74,7 +74,14 @@ export async function recordStartup(
     const cadence =
       active && host.capabilities.usageReceipts ? active.captureEveryNTurns : 0;
     const triggers: string[] = [];
+    let policy: string | undefined;
     if (active) {
+      if (captureModelOpt !== undefined) policy = "explicit";
+      else if (!capture.defaultModel || active.lookupSource === "session")
+        policy = "session_only";
+      else if (active.lookupSource === "host_default")
+        policy = "session_then_host_default";
+      else policy = "session_then_host_lookup";
       triggers.push("idle");
       if (
         options.captureOnCompact !== false &&
@@ -91,15 +98,9 @@ export async function recordStartup(
         capture: captureState,
         capture_on_compact: options.captureOnCompact !== false,
         capture_triggers: `[${triggers.join(",")}]`,
-        capture_model_policy: !active
-          ? undefined
-          : captureModelOpt !== undefined
-            ? "explicit"
-            : capture.defaultModel
-              ? "session_then_host_default"
-              : "session_only",
+        capture_model_policy: policy,
         capture_request_timeout_ms: active?.requestTimeoutMs,
-        capture_every_n_turns: active ? cadence : undefined,
+        capture_every_n_turns: active?.captureEveryNTurns,
         capture_extra_inference: !!active,
         capabilities: `[${capabilities.join(",")}]`,
         subscribed: `[${capture.subscribedEvents.join(",")}]`,

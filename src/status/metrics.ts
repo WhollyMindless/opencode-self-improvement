@@ -174,7 +174,12 @@ export type CaptureHealthState =
 export interface CaptureHealth {
   state: CaptureHealthState;
   settings?: {
-    policy: "explicit" | "session_then_host_default" | "session_only";
+    policy:
+      | "explicit"
+      | "session_then_host_default"
+      | "session_then_host_lookup"
+      | "session_only";
+    triggers: string;
     timeoutMs: number;
     every: number;
     onCompact: boolean;
@@ -337,10 +342,13 @@ export function captureHealth(
         const policy = f.capture_model_policy;
         const timeoutMs = Number(f.capture_request_timeout_ms);
         const every = Number(f.capture_every_n_turns);
+        const triggers = String(f.capture_triggers ?? "");
         if (
           state === "on" &&
+          /^\[idle(?:,compaction)?(?:,turn)?\]$/.test(triggers) &&
           (policy === "explicit" ||
             policy === "session_then_host_default" ||
+            policy === "session_then_host_lookup" ||
             policy === "session_only") &&
           Number.isSafeInteger(timeoutMs) &&
           timeoutMs > 0 &&
@@ -350,6 +358,7 @@ export function captureHealth(
         )
           settings = {
             policy,
+            triggers: triggers.slice(1, -1).split(",").join(", "),
             timeoutMs,
             every,
             onCompact: f.capture_on_compact === "true",
@@ -519,7 +528,7 @@ export function captureHealth(
   return {
     state,
     ...(settings ? { settings } : {}),
-    ...(lastNoModel ? { lastNoModel } : {}),
+    ...(lastNoModel && lastNoModel >= newestHeartbeat ? { lastNoModel } : {}),
     rows,
     blocked,
     passes,

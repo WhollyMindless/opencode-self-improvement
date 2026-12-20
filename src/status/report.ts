@@ -231,16 +231,19 @@ export function captureLines(c: CaptureHealth): string[] {
         "  Capture skipped because there was no model available. Set captureModel to provider/id or choose a session model.",
       );
     if (c.settings) {
-      const { policy, timeoutMs, every, onCompact } = c.settings;
-      const selection =
-        policy === "explicit"
-          ? "Using the configured captureModel."
-          : policy === "session_only"
-            ? "With captureModel unset, capture uses the session model."
-            : "With captureModel unset, capture uses the session model or, if none is set, the host default.";
+      const { policy, timeoutMs, every, onCompact, triggers } = c.settings;
+      const selection = {
+        explicit: "Using the configured captureModel.",
+        session_only:
+          "With captureModel unset, capture uses the session model.",
+        session_then_host_lookup:
+          "With captureModel unset, capture uses the session model or asks the host to resolve one.",
+        session_then_host_default:
+          "With captureModel unset, capture uses the session model or, if none is recorded, the host default.",
+      }[policy];
       lines.push(
         `  Automatic capture can make an extra model call. ${selection}`,
-        `  autoCapture=true · captureOnCompact=${onCompact} · captureEveryNTurns=${every} · captureRequestTimeoutMs=${timeoutMs}`,
+        `  Eligible triggers (${triggers}) · autoCapture=true · captureOnCompact=${onCompact} · captureEveryNTurns=${every} · captureRequestTimeoutMs=${timeoutMs}`,
       );
     }
   }

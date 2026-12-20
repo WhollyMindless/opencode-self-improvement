@@ -126,6 +126,12 @@ availability comes from actual optional methods, not diagnostic labels. Method
 availability does not establish credentials, a selected model or successful
 delivery. Each callback still checks its actual sink.
 
+Adapters may label the result of `MemoryCaptureHost.defaultModel` with
+`defaultModelSource`. Use `session` for a model bound to the current
+session and `host_default` for a configured host default. Omit the label
+if the source varies or is unknown. The engine then records `host_resolved`.
+This label only affects diagnostics. It never changes the lookup order.
+
 The OpenCode adapter declares system text ahead of conversation text:
 changing it changes that prefix. Its cooperative shutdown is best-effort and
 forced exit offers no cleanup guarantee. The simulator declares cache placement

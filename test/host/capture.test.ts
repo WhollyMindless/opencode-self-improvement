@@ -34,6 +34,7 @@ const transcript: CaptureTranscript = [
 
 function fixture({
   grounded = true,
+  defaultModelSource,
   answer = Promise.resolve(
     JSON.stringify([
       { type: "context", scope: "batch", content: FACT, status: "settled" },
@@ -42,6 +43,7 @@ function fixture({
   options = {},
 }: {
   grounded?: boolean;
+  defaultModelSource?: MemoryCaptureHost["defaultModelSource"];
   answer?: Promise<string>;
   options?: Record<string, unknown>;
 } = {}) {
@@ -80,6 +82,7 @@ function fixture({
       requested.resolve();
       return answer;
     },
+    defaultModelSource,
     defaultModel: () => ({ providerID: "fixture", id: "capture" }),
   };
   session("writer").sawEngagement = grounded;
@@ -102,8 +105,7 @@ test("a normalized host captures through shared gates into the same project stor
       readEvidenceLog().find((l) => l.ev === "auto_capture_start"),
     ).toMatchObject({
       model: "fixture/capture",
-      model_source: "host_default",
-      default_reason: "no_session_model",
+      model_source: "host_resolved",
     });
     expect(f.calls[0]!.prompt).toInclude(FACT.slice(4));
     const rows = await loadAll();
@@ -126,6 +128,20 @@ test("a normalized host captures through shared gates into the same project stor
     );
     await other.bindSessionIdentity("other-project");
     expect(isVisibleTo(rows[0]!, readerFromSid("other-project"))).toBe(false);
+  } finally {
+    await f.capture.cleanup?.();
+  }
+});
+
+test("a host can resolve its bound session through the defaultModel port", async () => {
+  const f = fixture({ defaultModelSource: "session" });
+  try {
+    f.started.resolve();
+    await f.completed.promise;
+    expect(f.calls).toHaveLength(1);
+    const start = readEvidenceLog().find((l) => l.ev === "auto_capture_start");
+    expect(start?.model_source).toBe("session");
+    expect(start?.default_reason).toBeUndefined();
   } finally {
     await f.capture.cleanup?.();
   }

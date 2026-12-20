@@ -624,6 +624,7 @@ describe("captureHealth", () => {
         ts,
         capture: "on",
         capture_model_policy: policy,
+        capture_triggers: "[idle]",
         capture_request_timeout_ms: 60000,
         capture_every_n_turns: 0,
         capture_on_compact: false,
@@ -633,10 +634,31 @@ describe("captureHealth", () => {
     const report = captureLines(captureHealth([first])).join("\n");
     expect(report).toContain("session model");
     expect(report).not.toContain("host default");
+    expect(report).toContain("Eligible triggers (idle)");
     for (const latest of [hb("on", later), setup(later, "PRIVATE_INPUT")]) {
       const health = captureHealth([latest, first]);
       expect(health.settings).toBeUndefined();
       expect(captureLines(health).join("\n")).not.toContain("PRIVATE_INPUT");
+    }
+  });
+
+  test("a new setup clears stale no-model advice regardless of file order", () => {
+    const now = Date.now();
+    const missing = formatLine({
+      ev: "auto_capture_refused",
+      ts: new Date(now - 1000).toISOString(),
+      reason: "no_model",
+    });
+    const restart = hb("on", new Date(now).toISOString());
+    for (const lines of [
+      [restart, missing],
+      [missing, restart],
+    ]) {
+      const health = captureHealth(lines);
+      expect(health.lastNoModel).toBeUndefined();
+      expect(captureLines(health).join("\n")).not.toContain(
+        "no model available",
+      );
     }
   });
 

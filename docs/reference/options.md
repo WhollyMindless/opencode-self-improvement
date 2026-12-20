@@ -44,12 +44,17 @@ Automatic capture can make an extra model call. Set `autoCapture` to
 selection policy, compaction switch, turn cadence and request timeout.
 The `plugin_load` event lists the eligible triggers once at setup.
 
-Each `auto_capture_start` records the selected `model` and its
-`model_source` (`explicit`, `session` or `host_default`). The host default
-is selected before the request when there is no session model
-(`default_reason=no_session_model`). A failed request does not cause a
-switch to another model. If no model resolves, capture skips the call and
-records `auto_capture_refused` with `reason=no_model`.
+Each `auto_capture_start` records the `model` selected by the engine and
+its `model_source` (`explicit`, `session` or `host_default`). When the
+adapter resolves a model without declaring its source, the event says
+`host_resolved`. On OpenCode, a sampling lock can use `session.generate`,
+which takes the live session model. The selection record cannot confirm
+which model that session ultimately ran.
+
+The host default is selected before the request when no session model
+was recorded (`default_reason=no_recorded_session_model`). A failed request does
+not cause a switch to another model. If no model resolves, capture skips
+the call and records `auto_capture_refused` with `reason=no_model`.
 
 ### Per-model capture sampling
 
