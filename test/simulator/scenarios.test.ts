@@ -12,6 +12,8 @@ import { resolveRepo } from "../../src/identity/repokey.ts";
 import { readEvidenceLog } from "../helpers/logfmt.ts";
 import { captureCursor } from "../../src/capture/policy.ts";
 import { resetCaptureCooldowns } from "../../src/runtime/capture.ts";
+import { captureHealth, captureLagLines } from "../../src/status/metrics.ts";
+import { checkpoint } from "./control.ts";
 
 const store = withTempStore({ prefix: "osi-simulator-" });
 const FACT = "The nightly archive job keeps fourteen days of tarballs.";
@@ -167,6 +169,53 @@ test("dispose during a paused transcript ignores queued turn ends and late hooks
     );
   });
 });
+
+test("a fresh host sees the saved fact and an unconfirmed capture after forced exit", async () => {
+  const child = Bun.spawn(
+    [
+      process.execPath,
+      join(import.meta.dir, "exit-during-capture.ts"),
+      store.root,
+    ],
+    {
+      stderr: "inherit",
+      env: { ...process.env, OPENCODE_MEMORY_DIR: store.memoryDir },
+    },
+  );
+  try {
+    expect(
+      await checkpoint("exit inside generation", child.exited, 15000),
+    ).toBe(42);
+  } finally {
+    if (child.exitCode === null) child.kill();
+    await child.exited;
+  }
+
+  await runScenario("restart after forced exit", async (s) => {
+    const resumed = s.host("resumed", {
+      directory: store.root,
+      options: { autoCapture: true },
+    });
+    await resumed.start();
+    expect(
+      await resumed.request("reader", "nightly archive retention tarballs"),
+    ).toInclude(FACT);
+    expect((await loadAll()).map((row) => row.content)).toEqual([FACT]);
+    const lines = await captureLagLines();
+    const receipts = lines.map(parseLine);
+    expect(
+      receipts.filter((row) => row?.ev === "auto_capture_start"),
+    ).toMatchObject([{ sid: "writer" }]);
+    expect(receipts.some((row) => row?.ev === "capture_cost")).toBe(false);
+    const health = captureHealth(lines);
+    expect(health.cutPasses).toBe(1);
+    expect(health.lastExecuted).toBeNull();
+    expect(health.lastTerminal).toBeUndefined();
+    expect(
+      (await resumed.invoke("reader", "memory_status", {})).content,
+    ).toInclude("reached the model call but recorded no verdict");
+  });
+}, 30000);
 
 test("failed generation is contained and the next session still captures", async () => {
   await runScenario("generation failure then recovery", async (s) => {
@@ -328,13 +377,18 @@ test("two hosts can answer captures in reverse order without exchanging reposito
   const a = project("a");
   const b = project("b");
   await runScenario("reverse model completions", async (s) => {
+    // The scenario's subject is repo ownership under reverse-order
+    // completions, and it needs BOTH passes in flight at once — which is
+    // exactly the stacking the seat gate bounds. The gate is off here so
+    // the scenario keeps testing its subject; the gate's own serialization
+    // is pinned in test/capture/seat-gate.test.ts.
     const left = s.host("left", {
       directory: a,
-      options: { autoCapture: true },
+      options: { autoCapture: true, captureSeatLimit: 0 },
     });
     const right = s.host("right", {
       directory: b,
-      options: { autoCapture: true },
+      options: { autoCapture: true, captureSeatLimit: 0 },
     });
     await left.start();
     await right.start();

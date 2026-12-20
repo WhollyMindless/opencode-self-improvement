@@ -29,6 +29,10 @@ import {
   CAPTURE_DROP_REASONS,
 } from "../../src/host/capture.ts";
 import {
+  CAPTURE_REFUSAL_REASONS,
+  PERMANENT_REFUSAL_REASONS,
+} from "../../src/capture/refusal.ts";
+import {
   cacheHealth,
   cacheRate,
   estTok,
@@ -55,6 +59,7 @@ import {
 } from "../../src/status/write.ts";
 import { addBlock } from "../../src/store/blocklist.ts";
 import { appendMemory } from "../../src/store/files/append.ts";
+import { memoryFiles } from "../../src/store/files/load.ts";
 import { hitsFile, recordOutcome } from "../../src/telemetry/ledger.ts";
 import { recordBestEffort } from "../../src/telemetry/record.ts";
 import { loadPlugin } from "../harness.ts";
@@ -1231,7 +1236,9 @@ describe("captureHealth cut-pass reporting", () => {
     );
     expect(h.cutPasses).toBe(1);
     expect(captureLines(h)).toEqual([
-      "  auto-capture: on, last fired 49m ago, 0 rows, 0 refused — 1 cut pass in the window (started, no completion)",
+      expect.stringMatching(
+        /^  auto-capture: on, last fired [^,]+, 0 rows, 0 refused — 1 cut pass in the window \(started, no completion\)$/,
+      ),
     ]);
   });
 
@@ -1639,6 +1646,108 @@ describe("captureHealth host drop reasons", () => {
   });
 });
 
+describe("captureHealth provider-refusal terminals", () => {
+  const nowMs = Date.now();
+  const at = (sec: number) => new Date(nowMs - sec * 1000).toISOString();
+  const heartbeat = formatLine({
+    ev: "plugin_load",
+    ts: at(120),
+    capture: "on",
+  });
+  const refused = (sec: number, session: string, reason: string) =>
+    formatLine({ ev: "auto_capture_refused", ts: at(sec), session, reason });
+  const start = (sec: number, sid: string) =>
+    formatLine({
+      ev: "auto_capture_start",
+      ts: at(sec),
+      sid,
+      trigger: "turn",
+    });
+
+  test("every declared refusal reason has its own rendering", () => {
+    // Enumeration over the shared list: a code added without a rendering
+    // fails here instead of borrowing a stranger's line.
+    const rendered = CAPTURE_REFUSAL_REASONS.map((reason) => {
+      const lines = captureLines(
+        captureHealth([heartbeat, refused(10, "ses_a", reason)], 30, nowMs),
+      );
+      const line = lines.at(-1) ?? "";
+      expect(line).toContain(reason);
+      return line;
+    });
+    expect(new Set(rendered).size).toBe(CAPTURE_REFUSAL_REASONS.length);
+  });
+
+  const permanentCauses = {
+    quota_exhausted: "the model's quota is exhausted",
+    auth_failed: "the provider would not accept the credentials",
+    model_unavailable: "the model is not available",
+  };
+
+  test("permanent refusal reasons match the suspension cases", () => {
+    expect(Object.keys(permanentCauses).sort()).toEqual(
+      [...PERMANENT_REFUSAL_REASONS].sort(),
+    );
+  });
+
+  for (const [reason, cause] of Object.entries(permanentCauses)) {
+    test(`${reason} stops attempts until the session model changes`, () => {
+      const lines = captureLines(
+        captureHealth([heartbeat, refused(10, "ses_a", reason)], 30, nowMs),
+      );
+      expect(lines).toEqual([
+        `  auto-capture: ${reason} — capture is off for this session because the provider refused the call: ${cause}; attempts stop until the session's model changes`,
+      ]);
+      expect(lines[0]).not.toMatch(
+        /back(s|ing)? off|retr(y|ies)|permanent|never/i,
+      );
+    });
+  }
+
+  test("rate_limited promises a retry after backoff", () => {
+    const lines = captureLines(
+      captureHealth(
+        [heartbeat, refused(10, "ses_a", "rate_limited")],
+        30,
+        nowMs,
+      ),
+    );
+    expect(lines).toEqual([
+      "  auto-capture: rate_limited — the provider rate-limited the capture call; capture backs off for a window and retries rather than suspending for the session",
+    ]);
+    expect(lines[0]).not.toMatch(
+      /attempts stop|capture is off|suspended|never|not retry/i,
+    );
+  });
+
+  test("a refusal terminal replaces the outcome line with the suspension", () => {
+    const h = captureHealth(
+      [heartbeat, refused(10, "ses_a", "quota_exhausted")],
+      30,
+      nowMs,
+    );
+    expect(h.lastTerminal).toEqual({ at: at(10), reason: "quota_exhausted" });
+    const lines = captureLines(h);
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toContain("capture is off for this session");
+    expect(lines[0]).not.toContain("last outcome");
+  });
+
+  test("a refusal older than a newer start does not suspend the display", () => {
+    // The recency guard the generic terminal line uses: a pass that started
+    // after the refusal — a resumed model, or another session's healthy
+    // pass — outranks the suspension.
+    const h = captureHealth(
+      [heartbeat, refused(20, "ses_a", "quota_exhausted"), start(5, "ses_a")],
+      30,
+      nowMs,
+    );
+    const lines = captureLines(h);
+    expect(lines.join("\n")).not.toContain("capture is off");
+    expect(lines.join("\n")).toContain("1 refused");
+  });
+});
+
 // Counts restated from a scan that hit the corpus cap describe a partial
 // corpus, so the status line must carry that fact beside the counts.
 describe("auto-capture corpus caveat", () => {
@@ -1937,6 +2046,37 @@ describe("memory_status tool + epoch wiring", () => {
       expect(report.content).toContain(
         "outcome writes dropped for this store by this process: 1",
       );
+    } finally {
+      await plugin.cleanup();
+    }
+  });
+
+  test("memory_status counts consolidation clusters and mutates no store bytes", async () => {
+    const plugin = await loadPlugin(root);
+    try {
+      await appendMemory({
+        type: "learning",
+        scope: "build",
+        status: "settled",
+        content:
+          "the arm64 build box compiles the flimflam pipeline with bun build and no extra flags",
+      });
+      await appendMemory({
+        type: "learning",
+        scope: "build",
+        status: "settled",
+        content:
+          "the arm64 build box compiles the flimflam pipeline with bun build without extra flags at all",
+      });
+      const storedBytes = async () =>
+        (await memoryFiles()).map((path) => [path, readFileSync(path)]);
+      const before = await storedBytes();
+      expect(before.length).toBeGreaterThan(0);
+      const report = await plugin.tools.memory_status.execute({});
+      expect(report.content).toContain(
+        "consolidation  1 cluster · 0 provable · 1 unmeasured",
+      );
+      expect(await storedBytes()).toEqual(before);
     } finally {
       await plugin.cleanup();
     }

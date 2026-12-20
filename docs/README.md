@@ -9,10 +9,11 @@ is the map. A new document anywhere under `docs/` must gain a line below —
 
 ## Using the plugin
 
-- [Upstream Pi adapter](../README.pi.md) — users and maintainers: installation, shared storage, native API differences and tested limits.
-
-- [oh-my-pi adapter](reference/oh-my-pi.md) — users: installation, shared stores,
-  automatic capture, native commands, settings and tested limits.
+- Pi, oh-my-pi and dsh adapters — each maintained in its own repository,
+  sharing this engine's store:
+  [ocsi-pi](https://github.com/abogartz/ocsi-pi),
+  [ocsi-oh-my-pi](https://github.com/abogartz/ocsi-oh-my-pi),
+  [ocsi-dsh](https://github.com/abogartz/ocsi-dsh).
 - [Writing an adapter for another harness](reference/adapters.md) — contributors:
   what an adapter supplies, what stays shared, and the checklist for a new host.
 - [Install variants and the version floor](reference/install.md) — users: the install
@@ -20,7 +21,7 @@ is the map. A new document anywhere under `docs/` must gain a line below —
   supported version floor.
 - [Options and environment variables](reference/options.md) — users: every knob in one
   place, including what an invalid value does.
-- [Research flags](reference/flags.md) — users who want the why: the three flags that
+- [Research flags](reference/flags.md) — users who want the why: the four flags that
   encode a measured finding rather than a preference, and the evidence behind
   each.
 - [Surfaces](reference/surfaces.md) — users: the four ways to see the same data, all
@@ -39,6 +40,9 @@ is the map. A new document anywhere under `docs/` must gain a line below —
 - [Contradiction authority: the code check and its limits](internals/contradiction-authority.md) —
   maintainers: how the plugin decides when what you said and what the code
   says disagree.
+- [Premise certificates: the verified-memory tier](internals/premise-certificates.md) —
+  maintainers: what writes a certificate, what the `[code-checked]` vouch
+  means, and why every failure mode renders the row plain.
 - [Write gates and promotion evidence](internals/write-gates.md) — maintainers: how a
   memory claim is checked before it lands, the way a pull request is.
 - [Repo scoping: identity, visibility and write refusal](internals/repo-scoping.md) —

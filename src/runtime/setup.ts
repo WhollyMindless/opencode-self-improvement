@@ -4,7 +4,7 @@ import type {
   MemoryRuntime,
   MemorySetupOptions,
 } from "../host/runtime.ts";
-import type { CompactCapture } from "../host/capture.ts";
+import type { CompactCapture, TurnCapture } from "../host/capture.ts";
 import { verifyCaptureLifetime } from "../host/capture-lifetime.ts";
 import { registerHooks, type RideAt } from "./events.ts";
 import { forgetUsage } from "../status/usage.ts";
@@ -167,6 +167,7 @@ async function setupAttributedMemory(
       gateContext,
       sessions,
       noteHits,
+      contradictionSurface: options.contradictionSurface !== false,
     }),
   );
   // ---- hooks (all fail-closed) -------------------------------------------
@@ -176,6 +177,7 @@ async function setupAttributedMemory(
   // compaction hook calls it fire-and-forget; undefined means "off".
   // Declared here because the hook registers before capture.
   let onCompactCapture: CompactCapture | undefined;
+  let onTurnCapture: TurnCapture | undefined;
 
   const lifecycle = await registerHooks(host.lifecycle, {
     guarded,
@@ -198,7 +200,11 @@ async function setupAttributedMemory(
     pullScope: pullScopeFrom(options, (message) =>
       console.warn(`[opencode-self-improvement] ${message}`),
     ),
+    // The pull code-checks constant claims by default; explicit false opts
+    // out — the same plugin-entry-wide flag the injection epochs read above.
+    contradictionSurface: options.contradictionSurface !== false,
     getCompactCapture: () => onCompactCapture,
+    getTurnCapture: () => onTurnCapture,
   });
 
   let capture: ReturnType<typeof configureAutoCapture> | undefined;
@@ -244,6 +250,7 @@ async function setupAttributedMemory(
       },
     });
     onCompactCapture = capture.onCompactCapture;
+    onTurnCapture = capture.onTurnCapture;
     await recordStartup(captureHost, options);
     return runtime;
   } catch (error) {

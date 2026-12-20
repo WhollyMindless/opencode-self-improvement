@@ -42,7 +42,7 @@ export interface Attribution {
 }
 
 const READ_TOOLS = new Set(["read", "glob", "grep"]);
-const BASH_TOOLS = new Set(["bash", "shell"]);
+export const BASH_TOOLS = new Set(["bash", "shell"]);
 
 // Command-shaped bins. A backticked span only counts as a remembered command
 // if it starts with a known runner/build tool AND has arguments, so prose like

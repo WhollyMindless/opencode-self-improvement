@@ -1,6 +1,6 @@
 // Shared lifecycle policy. The host supplies normalized events and delivery
 // callbacks; setup owns the returned registration and compaction capture.
-import type { CompactCapture } from "../host/capture.ts";
+import type { CompactCapture, TurnCapture } from "../host/capture.ts";
 import { randomBytes } from "node:crypto";
 import type { MemoryLifecycleHost } from "../host/lifecycle.ts";
 import type { guarded as Guarded } from "../core/hooks.ts";
@@ -69,7 +69,16 @@ interface HookDependencies {
   flushStatus: (sid: string) => Promise<void>;
   /** Which tool results may carry a pull and what they search. */
   pullScope: PullScope;
+  /**
+   * Contradiction surface on/off, carried from the plugin's
+   * `contradictionSurface` option. Absent means on (the shipped default);
+   * setup passes `options.contradictionSurface !== false` so the pull honors
+   * the operator's opt-out like every other channel.
+   */
+  contradictionSurface?: boolean;
   getCompactCapture: () => CompactCapture | undefined;
+  /** Per-model-request tick for the turn-cadence capture trigger. */
+  getTurnCapture: () => TurnCapture | undefined;
 }
 
 // Counts only: a lost pull names its tool and how many rows, never the rows'
@@ -105,7 +114,9 @@ export async function registerHooks(
     measuredTurns,
     flushStatus,
     pullScope = PULL_SHIPPED,
+    contradictionSurface,
     getCompactCapture,
+    getTurnCapture,
   }: HookDependencies,
 ) {
   // Pulls placed on a tool result, waiting for the request that carries them.
@@ -155,6 +166,7 @@ export async function registerHooks(
           await useSignals(),
           pullScope,
           header,
+          contradictionSurface,
         );
         const shown =
           pulled.length > 0 && typeof out.output === "string"
@@ -339,7 +351,29 @@ export async function registerHooks(
     usage: async (usage) => {
       const { sessionID } = usage;
       sessions.touch(sessionID);
-      const measured = foldUsage(usage, new Date().toISOString());
+      // Turn-cadence capture tick. Which receipt a tick represents is
+      // adapter-dependent, and whether a receipt counts at all is decided
+      // inside configureAutoCapture: a re-emitted cumulative snapshot or a
+      // repeated message receipt does not advance the cadence. Counting,
+      // cadence, and the in-flight guard live there; the pass is
+      // fire-and-forget (tracked for disposal, outcomes recorded inside
+      // runPass). The try/catch is this call site's containment: opencode
+      // awaits the usage hook inside its event subscription loop, and a
+      // throw that escapes ends usage accounting for the process's life,
+      // so a synchronous throw from the trigger must not get out.
+      const onTurn = getTurnCapture();
+      if (onTurn && sessionID) {
+        try {
+          void onTurn(sessionID, usage)?.catch(() => {});
+        } catch {
+          // The cadence trigger is optional work; the accounting below
+          // runs whether or not the trigger could start a pass.
+        }
+      }
+      const { writeStatus, ...measured } = foldUsage(
+        usage,
+        new Date().toISOString(),
+      );
       measuredTurns.set(sessionID, measured);
       await recordBestEffort(
         "session_usage",
@@ -349,6 +383,7 @@ export async function registerHooks(
           input: measured.input,
           read: measured.read,
           write: measured.write,
+          write_status: writeStatus,
           output: measured.output,
           reasoning: measured.reasoning,
         },

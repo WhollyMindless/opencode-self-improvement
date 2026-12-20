@@ -15,8 +15,8 @@ permissions:
 
 # Three events, three deliberate job sets — asymmetry by decision, not drift:
 # - pull_request: every job in this file. A leg that no event ever runs cannot
-#   fail here, so the Windows legs and the pinned-CLI/adapter legs belong to
-#   the pull, where a break still blocks a merge.
+#   fail here, so the Windows legs and the pinned-CLI legs belong to the pull,
+#   where a break still blocks a merge.
 # - push (main): lint, test and coverage only. main re-runs on every merge and
 #   merges arrive several per hour; the legs held back re-execute mostly the
 #   same signal the pull already ran, for double runner minutes. A red main
@@ -107,6 +107,13 @@ jobs:
     # Pull-request-only, like every leg below: see the event matrix up top.
     if: github.event_name == 'pull_request'
     runs-on: windows-latest
+    # Git for Windows' `ln -s` copies the target unless MSYS names native
+    # symlinks, so without this a test that races a certificate against a
+    # symlink swap never places a symlink and the job reports on a shape the
+    # test does not intend. nativestrict makes `ln` create the symlink the
+    # assertion names, or fail loudly instead of substituting a copy.
+    env:
+      MSYS: winsymlinks:nativestrict
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -161,15 +168,18 @@ jobs:
       OPENCODE_VERSION: 2.4.1
     steps: *opencode_smoke_steps
 
-  oh-my-pi:
+  # Host coverage is three legs and three check names — no matrix, because
+  # branch rulesets pin required checks by exact name (the note above `test`
+  # names the mechanism). The pins in `smoke` and `smoke-stable` install
+  # fixed builds; `smoke-latest` resolves the newest published build at run
+  # time, so a one-patch host drift lands as a red check there instead of
+  # going ungated. Builds between and beyond the pins are not individually
+  # gated. The coverage statement in docs/internals/development.md must name
+  # the same legs and pins — test/host/ci-workflow-host-pins.test.ts reads
+  # them out of this file and fails when the two disagree.
+  smoke-latest:
     if: github.event_name == 'pull_request'
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, windows-latest]
-    runs-on: ${{ matrix.os }}
-    env:
-      OPENCODE_VERSION: 2.0.26
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -178,41 +188,33 @@ jobs:
         with:
           bun-version: 1.4.4
       - run: bun install --frozen-lockfile
-      - run: bun install --cwd integration/oh-my-pi --frozen-lockfile
-      - name: Install pinned OpenCode for cross-harness checks
-        if: runner.os == 'Linux'
+      # The resolved version is echoed so the run log names its build even
+      # when the pack below fails. `dist-tags.latest`, not a version sort:
+      # the package also carries beta and dev tags that must never be chosen.
+      - name: Install newest published opencode CLI
         run: |
+          V=$(npm view @opencode/cli-linux-x64 dist-tags.latest)
+          echo "Resolved newest published opencode build: $V"
           mkdir -p "$HOME/.local/bin" "$RUNNER_TEMP/oc"
-          npm pack "@opencode/cli-linux-x64@$OPENCODE_VERSION" --pack-destination "$RUNNER_TEMP/oc"
-          tar -xzf "$RUNNER_TEMP/oc/opencode-cli-linux-x64-$OPENCODE_VERSION.tgz" -C "$RUNNER_TEMP/oc"
+          npm pack "@opencode/cli-linux-x64@$V" --pack-destination "$RUNNER_TEMP/oc"
+          tar -xzf "$RUNNER_TEMP/oc/opencode-cli-linux-x64-$V.tgz" -C "$RUNNER_TEMP/oc"
           install -m 755 "$RUNNER_TEMP/oc/package/bin/opencode" "$HOME/.local/bin/opencode"
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
           "$HOME/.local/bin/opencode" --version
-      - name: Install pinned OpenCode on Windows for cross-harness checks
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          $cliDir = Join-Path $env:RUNNER_TEMP 'oc'
-          New-Item -ItemType Directory -Path $cliDir -Force | Out-Null
-          npm pack "@opencode/cli-windows-x64@$env:OPENCODE_VERSION" --pack-destination $cliDir
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          tar -xzf (Join-Path $cliDir "opencode-cli-windows-x64-$env:OPENCODE_VERSION.tgz") -C $cliDir
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $cliPath = Join-Path $cliDir 'package/bin/opencode.exe'
-          "OPENCODE_BIN=$cliPath" >> $env:GITHUB_ENV
-          & $cliPath --version
-      - name: SDK contracts and packed installation
-        run: bun run test:oh-my-pi
+      - name: Terminal smoke + BDD integration
+        run: bun run test:e2e
 
-  pi:
+  # The engine graph imports node:sqlite, which Bun first ships in 1.4.0, so a
+  # below-floor host fails the engine import with a ResolveMessage the
+  # dependency advice cannot explain. This job runs the real entries under an
+  # official 1.3.14 build — the latest 1.3.x, and one of the two versions the
+  # failure reproduced on — and asserts the refusal line, the inert export and
+  # zero registrations. The old runtime is a download step, not a second
+  # setup-bun: one PATH entry per job is reliable, and a second setup-bun call
+  # for the old version would contend for it.
+  bun-floor:
     if: github.event_name == 'pull_request'
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, windows-latest]
-    runs-on: ${{ matrix.os }}
-    env:
-      OPENCODE_VERSION: 2.0.26
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -220,39 +222,19 @@ jobs:
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version: 1.4.4
-      # integration/pi/node-launcher.test.ts runs Pi's bundle on the interpreter
-      # users actually have. Pi 1.7.0 declares engines.node >=22.19.0 and its
-      # bundle does not parse below Node 22 (`node:module` has no
-      # enableCompileCache there), so the suite must not inherit whatever Node
-      # the runner image happens to ship — that turns a real guard into an
-      # image-version flake.
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version: "22"
       - run: bun install --frozen-lockfile
-      - run: bun install --cwd integration/pi --frozen-lockfile
-      - run: bun install --cwd integration/oh-my-pi --frozen-lockfile
-      - name: Install pinned OpenCode for cross-harness checks
-        if: runner.os == 'Linux'
+      - name: Download pinned bun 1.3.14 (below the 1.4.0 floor)
         run: |
-          mkdir -p "$HOME/.local/bin" "$RUNNER_TEMP/oc"
-          npm pack "@opencode/cli-linux-x64@$OPENCODE_VERSION" --pack-destination "$RUNNER_TEMP/oc"
-          tar -xzf "$RUNNER_TEMP/oc/opencode-cli-linux-x64-$OPENCODE_VERSION.tgz" -C "$RUNNER_TEMP/oc"
-          install -m 755 "$RUNNER_TEMP/oc/package/bin/opencode" "$HOME/.local/bin/opencode"
-          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
-          "$HOME/.local/bin/opencode" --version
-      - name: Install pinned OpenCode on Windows for cross-harness checks
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          $cliDir = Join-Path $env:RUNNER_TEMP 'oc'
-          New-Item -ItemType Directory -Path $cliDir -Force | Out-Null
-          npm pack "@opencode/cli-windows-x64@$env:OPENCODE_VERSION" --pack-destination $cliDir
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          tar -xzf (Join-Path $cliDir "opencode-cli-windows-x64-$env:OPENCODE_VERSION.tgz") -C $cliDir
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $cliPath = Join-Path $cliDir 'package/bin/opencode.exe'
-          "OPENCODE_BIN=$cliPath" >> $env:GITHUB_ENV
-          & $cliPath --version
-      - name: SDK contracts and packed installation
-        run: bun run test:pi
+          curl -fsSL -o "$RUNNER_TEMP/bun-old.zip" https://github.com/oven-sh/bun/releases/download/bun-v1.3.14/bun-linux-x64.zip
+          unzip -q -o "$RUNNER_TEMP/bun-old.zip" -d "$RUNNER_TEMP/bun-old"
+          install -m 755 "$RUNNER_TEMP/bun-old/bun-linux-x64/bun" "$RUNNER_TEMP/bun-1.3.14"
+          V=$("$RUNNER_TEMP/bun-1.3.14" --version)
+          echo "Pinned old Bun reports: $V"
+          if [ "$V" != "1.3.14" ]; then
+            echo "expected 1.3.14, got $V"
+            exit 1
+          fi
+      - name: Below-floor entry test (real 1.3.14 binary)
+        env:
+          OSI_OLD_BUN: ${{ runner.temp }}/bun-1.3.14
+        run: bun run test:bun-floor

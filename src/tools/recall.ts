@@ -12,13 +12,14 @@ import {
   recallHaystack,
 } from "../recall/gate.ts";
 import { loadAll } from "../store/files/load.ts";
-import { isInjectable } from "../store/model/predicates.ts";
-import { isVisibleTo, readerFromSid } from "../store/model/visibility.ts";
+import { readerFromSid } from "../store/model/visibility.ts";
 import type { Memory } from "../store/model/memory.ts";
 import { RecallArgs, validated } from "./schema.ts";
 import { firstFrontierTap, markFrontierTap } from "../capture/triggers.ts";
 import { dedupeThreshold, dedupeWindowGrouped } from "../recall/dedupe.ts";
 import { ambiguousLine } from "../recall/ambiguous.ts";
+import { modelFacingRows } from "../recall/select.ts";
+import { isVerifiedRender, VERIFIED_CAVEAT_BODY } from "../recall/verify.ts";
 
 function scoreMemory(m: Memory, q: string): number {
   // Same indexed fields as the injection scorer: a row recalled by one of
@@ -34,7 +35,7 @@ function scoreMemory(m: Memory, q: string): number {
 }
 
 export const register: ToolRegister = (editor, deps) => {
-  const { toolIds, noteHits } = deps;
+  const { toolIds, noteHits, contradictionSurface } = deps;
   editor.add(
     validated(RecallArgs, {
       name: "memory_recall",
@@ -43,9 +44,17 @@ export const register: ToolRegister = (editor, deps) => {
       async execute(args, context): Promise<{ content: string }> {
         const { sid, call } = toolIds(context);
         const reader = readerFromSid(sid);
-        let results = (await loadAll())
-          .filter(isInjectable)
-          .filter((m) => isVisibleTo(m, reader));
+        // The recall path renders rows itself (formatMemory below), bypassing
+        // selectRelevant — so it must run the shared model-facing selection
+        // here too (filter + contradiction surface + verified tier), or a
+        // withheld or contradicted row surfaces plain on this channel exactly
+        // as it did in run7.
+        const repoDir = reader.kind === "repo" ? reader.scope.path : undefined;
+        const sel = modelFacingRows(await loadAll(), reader, {
+          repoDir,
+          conflictCheck: contradictionSurface,
+        });
+        let results = sel.rows;
         if (!results.length) return { content: "No memories found" };
         const total = results.length;
         if (args.scope)
@@ -110,7 +119,12 @@ export const register: ToolRegister = (editor, deps) => {
           );
         }
         if (args.query) await noteHits("recall", sid, limited, args.query);
-        const lines = limited.map(formatMemory);
+        // Render copies come from the shared selection: verified over
+        // conflict over stored. The map is keyed on the stored row objects
+        // the window holds, so lookup is by identity, not position.
+        const lines = limited.map((m) =>
+          formatMemory(sel.verified.get(m) ?? sel.conflict.get(m) ?? m),
+        );
         // A kept group is named after the rows it describes, numbered to match
         // the list above. Resolved by object identity rather than by position
         // arithmetic: the group carries the same objects the window holds.
@@ -126,8 +140,17 @@ export const register: ToolRegister = (editor, deps) => {
               ),
             );
         }
+        // The verified vouch rides the recall tail when a [code-checked] row is
+        // actually in the window — the same instruction injection puts in its
+        // header, so the "rely on it, do not re-derive" rule reaches the model
+        // through this channel too.
+        const verifiedRides = limited.some((m) =>
+          isVerifiedRender(m, sel.verified),
+        );
         return {
-          content: `Found ${results.length} (${total} total)\n\n${lines.join("\n")}`,
+          content: `Found ${results.length} (${total} total)\n\n${lines.join("\n")}${
+            verifiedRides ? `\n\n${VERIFIED_CAVEAT_BODY}` : ""
+          }`,
         };
       },
     }),

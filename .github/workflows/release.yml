@@ -3,8 +3,8 @@ name: Release
 # semantic-release runs on every push to main: it analyzes Conventional Commits
 # since the last v{version} tag, decides the semver bump (fix -> patch,
 # feat -> minor, BREAKING CHANGE -> major), updates package.json, pushes the
-# tag, creates the GitHub Release with generated notes, and publishes to npm
-# via Trusted Publishing (OIDC) — no NPM_TOKEN anywhere. Provenance is
+# bump and tag, publishes to npm, then creates the GitHub Release. npm uses
+# Trusted Publishing (OIDC) — no NPM_TOKEN anywhere. Provenance is
 # automatic. Pushes with no releasable commits are a no-op.
 #
 # Requires the trusted publisher on npmjs.com to point at THIS workflow file
@@ -33,7 +33,7 @@ concurrency:
 
 jobs:
   release:
-    # Defence in depth: .releaserc.json's branches: ["main"] already stops
+    # Defence in depth: branches: ["main"] in release.config.js already stops
     # semantic-release on any other branch. This also keeps a workflow_dispatch
     # from another branch from reaching the OIDC step at all, should that
     # config ever widen or a second publish path appear.
@@ -82,12 +82,14 @@ jobs:
           permission-issues: write
           permission-pull-requests: write
 
-      # Analyze -> prepare -> publish (in .releaserc.json plugin order).
-      # The version-bump commit carries [skip ci], so it does not re-trigger this
-      # workflow. Publish plugins run npm -> git -> github, so if the npm publish
-      # fails, the bump commit, tag and GitHub release are never created.
+      # The bump commit carries [skip ci]. Both it and the tag can already
+      # be on the remote when npm fails. Check the exact version on npm before
+      # retrying: the tag can make a rerun find no new commits to release.
       - run: npx semantic-release
         env:
           # semantic-release uses the App token for Git pushes, the GitHub
           # release, and PR/issue comments. npm publishing stays OIDC.
           GITHUB_TOKEN: ${{ steps.app-token.outputs.token }}
+
+      - name: Verify npm publication after a no-op release
+        run: node scripts/verify-release.mjs

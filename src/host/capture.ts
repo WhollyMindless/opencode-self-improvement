@@ -1,5 +1,7 @@
 import type { SessionModelRef } from "../capture/session-model.ts";
 import type { CaptureLifetime } from "./capture-lifetime.ts";
+import type { SessionUsage } from "./observations.ts";
+import type { CaptureGenerateOptions } from "./sampling.ts";
 
 /** Public conversation text only; a blank slot preserves the transcript cursor. */
 export interface CaptureMessage {
@@ -15,13 +17,26 @@ export type CompactCapture = (
   transcript: CaptureTranscript | undefined,
 ) => Promise<void> | undefined;
 
+/**
+ * One cadence tick per usage receipt that is new to the session's
+ * accounting (the freshness rule lives in configureAutoCapture); a pass
+ * fires every N ticks for a session. The receipt behind a tick is
+ * adapter-dependent: opencode delivers one per assistant message and per
+ * session-total update, pi/oh-my-pi one per lifecycle report whose session
+ * total has grown.
+ */
+export type TurnCapture = (
+  sessionID: string,
+  usage: SessionUsage,
+) => Promise<void> | undefined;
+
 export interface CaptureTurnEnd {
   /** Missing identity is observable, but must never start capture. */
   readonly sessionID?: string;
 }
 
 /**
- * Host-queue loss codes an adapter writes on `auto_capture_skipped`. The
+ * Capture-loss codes an adapter writes on `auto_capture_skipped`. The
  * human report renders each one (src/status/report.ts keys its rendering off
  * this list), so a new code must arrive with a rendering — the enumeration
  * test in test/status/status.test.ts refuses a code that borrows a
@@ -34,6 +49,7 @@ export const CAPTURE_DROP_REASONS = [
   "host_shutdown",
   "capture_unavailable",
   "queue_full",
+  "binding_unavailable",
 ] as const;
 export type CaptureDropReason = (typeof CAPTURE_DROP_REASONS)[number];
 
@@ -78,6 +94,15 @@ export interface MemoryCaptureHost {
     model: SessionModelRef;
     prompt: string;
     signal: AbortSignal;
+    /**
+     * Semantic capture-generation intent (thinking/temp), derived in core
+     * from the generateOverrides knob and present only when a valid lock
+     * exists on the omitted-captureModel route. Hosts map it to their own
+     * generation vocabulary or ignore fields they cannot use; an adapter
+     * that achieves the lock by other means (opencode: a wire hook) may
+     * ignore it.
+     */
+    options?: CaptureGenerateOptions;
   }) => Promise<string>;
   /** Token-free lookup; some hosts resolve their configured default asynchronously. */
   defaultModel?: (

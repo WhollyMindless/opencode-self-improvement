@@ -6,7 +6,7 @@ Save your repo’s test command once, and OpenCode can recall it the next time y
 
 ## Use with your harness
 
-Memories are plain files in one directory on your machine rather than state inside one agent, so the same memory can serve more than one harness. This package ships adapters for [OpenCode](https://opencode.ai), which the quick start below installs, and for [Pi](README.pi.md) and [oh-my-pi](README.oh-my-pi.md). All three read and write the same store: point them at the same `OPENCODE_MEMORY_DIR` and a convention you save in one is waiting for you in the others. The newer adapters cover less than OpenCode, and how much each one captures per turn depends on what its host allows at shutdown, so their pages spell out what applies. Using something else? [Writing an adapter](docs/reference/adapters.md) explains the seam — one interface of seven members, two of them optional, with the Pi-family adapters as worked examples.
+Memories are plain files in one directory on your machine rather than state inside one agent, so the same memory can serve more than one harness. This package ships the [OpenCode](https://opencode.ai) adapter, which the quick start below installs. Pi, oh-my-pi and dsh are served by separately maintained adapters — [ocsi-pi](https://github.com/abogartz/ocsi-pi), [ocsi-oh-my-pi](https://github.com/abogartz/ocsi-oh-my-pi) and [ocsi-dsh](https://github.com/abogartz/ocsi-dsh) — that read and write the same store: point them at the same `OPENCODE_MEMORY_DIR` and a convention you save in one is waiting for you in the others. How much an adapter captures per turn depends on what its host allows at shutdown, so each adapter's own page spells out what applies. Using something else? [Writing an adapter](docs/reference/adapters.md) explains the seam — one interface of seven members, two of them optional.
 
 ## Quick start
 
@@ -43,6 +43,7 @@ A remembered fact let a later session complete a task it otherwise failed. The b
 | --- | --- | --- | --- |
 | **Transport.** A fact learned in one session reaches a later session that provably cannot obtain it any other way | 5 per arm, with the empty-store floor verified first | `evo/Qwen3.8-Flash-Next-UD-Q4_K_XL`, local seat behind a recording proxy | empty store **0/5** (every failure: the artifact was never written), same store seeded **5/5**. Fixture leak-checked: no form of the answer is in any file the agent sees |
 | **Reuse.** A memory reduces the work on a task the agent already passes | 6 pairs | same seat | median of the six per-pair L2/L0 work ratios — sorted 0.54, 0.79, 0.84, 0.98, 1.06, 1.23, middle two averaged — **0.91×**, higher in 2 of 6, inside the pre-registered 0.80–1.25 band: **no measurable effect at 20% resolution**. An unrelated memory: **0.99×**, same estimator, higher in 3 of 6 |
+| **Notes.** Note-style memory rows solve a real fixture bug that order-style rows do not, and the quickest note-style runs finish in a fraction of the control's time | 24 runs on one Django fixture: 10 note-style and 13 order-style with memory carried forward between runs, 1 control with memory off | Qwen4-35B (low-thinking), a local llama.cpp box | note-style **8/10** solved (the last seven in a row), order-style **0/13**, control **1/1** at 848 s; the four quickest note-style runs finished in 128 to 243 seconds — 3.5 to 6.6 times faster than the control's single run |
 
 The transport result measures task completion. A token-saving or billing claim would require separate evidence.
 
@@ -59,6 +60,7 @@ The transport result measures task completion. A token-saving or billing claim w
 
 - **Keep context between sessions.** A keyword matcher brings relevant memories into the prompt within a 1,200-character budget by default. During compaction the plugin shares durable facts with the summarizer. [Recall quality](docs/internals/recall-quality.md) · [Prompt budgets and cache behavior](docs/internals/injection-cost.md)
 - **Check facts before saving.** Write gates check cited code and paths against the current tree, screen for near-duplicates and contradictions with retired memories, and log the reason for a refusal in `memory_evidence`. [Write gates](docs/internals/write-gates.md)
+- **Trust a row that carries a certificate.** A row can name a premise-certificate script that re-checks the row against the current repo when it is recalled. The engine does not execute store scripts unless the operator opts in with `OPENCODE_MEMORY_ALLOW_CERT_EXEC`; by default, rows carrying a certificate render plain. [Security](SECURITY.md) · [Environment variables](docs/reference/options.md)
 - **Keep project context scoped.** Memories live outside the repo in `~/.config/opencode/memory` by default. Use `OPENCODE_MEMORY_DIR` to move the store and `memory_remember global: true` for a preference you want across repos. [Repo scoping](docs/internals/repo-scoping.md) · [Secret redaction](docs/internals/secret-redaction.md)
 - **See and correct what it learned.** Inspect the memory block and blocked writes in `/memory` or `/memory-report`. Use `memory_update` to correct a memory, `memory_forget` to retire it, and `memory_undo` to restore a snapshot. Export or import JSONL to move the store. [Status and browser editor](docs/reference/surfaces.md) · [Export and import](docs/internals/export-import.md)
 
@@ -75,13 +77,17 @@ Zero configuration is the default.
 | `injectBudget` | `1200` | Character cap on the injected relevance block and each contextual pull. |
 | `frontierBudget` | `3 × injectBudget` | Character cap on the session-start open-threads block. A thread longer than the budget is not injected and is reported as omitted. |
 
-Everything else goes in the object form of the plugin entry — capture options, `contradictionSurface`, `notifyBlocked`, the contextual pull's scope — documented in [docs/reference/options.md](docs/reference/options.md). Read [docs/reference/flags.md](docs/reference/flags.md) before flipping `OPENCODE_MEMORY_DEDUP`, `OPENCODE_MEMORY_SYMPTOM` or `OPENCODE_MEMORY_QUERY_GATE` — each switches off behaviour a measurement decided.
+Everything else goes in the object form of the plugin entry — capture options, `contradictionSurface`, `notifyBlocked`, the contextual pull's scope — documented in [docs/reference/options.md](docs/reference/options.md). Read [docs/reference/flags.md](docs/reference/flags.md) before flipping `OPENCODE_MEMORY_DEDUP`, `OPENCODE_MEMORY_SYMPTOM`, `OPENCODE_MEMORY_ORDER` or `OPENCODE_MEMORY_QUERY_GATE` — each switches off behaviour a measurement decided.
 
 ## Auto-capture
 
 At turn-end and compaction, auto-capture can use a model call to propose up to `captureMax` candidates (default 3), through the same write gates as manual saves, with a 5-minute cooldown per session and trigger. An invalid `captureModel` disables it with a startup warning; the setting expects `provider/id`. Prefer a `captureModel` that does not think: one recorded call (n=1, cache excluded) on seat `evo/Qwen3.8-Flash-Next-UD-Q4_K_XL` decoded 1,232 completion tokens for a ~1,200-token prompt, only ~343 of them the JSON answer — one call's shape, not a cost claim.
 
-Auto-capture is on by default and sends conversation content to your configured model — reasoning excluded, credentials best-effort scrubbed — until you set `autoCapture` to `false`.
+It also fires mid-session, on a cadence: after `captureEveryNTurns` usage receipts that are new to the session's accounting have counted, a capture pass runs. The default is 5 — the cadence the knob was benchmarked at, in issue #666. What counts as one receipt differs by adapter, so 5 is not 5 turns on any of them. The full row, including how to turn the trigger off (`0`, on every adapter), is in [docs/reference/options.md](docs/reference/options.md).
+
+`captureSeatLimit` (default `1`) bounds how many capture passes may hold opencode's one capture seat at once — the seat key is a constant, not derived from a model or a provider, so every session and every capture model in the store competes for the same seat, and a dual-model session never uses more than one at a time. Counted across every process sharing the store. A pass that finds the seat busy waits its own admission budget and then defers — the session's window is kept and a later trigger runs the pass, so no work is lost. Set it to `0` for the unbounded behavior.
+
+Auto-capture is on by default and sends conversation content to your configured model — reasoning excluded, credentials best-effort scrubbed — until you set `autoCapture` to `false`. When the inherited model refuses the call — quota, auth, or availability — capture stops for that session and `memory_status` names the refusal instead of reading healthy.
 
 ```json
 {

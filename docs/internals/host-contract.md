@@ -66,6 +66,11 @@ directories are covered automatically.
   abandoned late answers when a host cannot cancel the underlying operation.
   Shared policy owns
   cooldowns, model selection, redaction, write gates and request deadlines.
+  `setupMemory` may be called more than once per process - hosts treat this as
+  normal; per-session capture state is process-wide, so N registrations do not
+  pay for N passes. If a host disposes and re-registers the plugin in the same
+  process, each session keeps its turn count and record of seen receipts until
+  the runtime evicts that session's cadence state.
 - **Usage:** distinguish cumulative versus incremental receipts and update the
   same message instead of double-counting streaming revisions. Unknown reasoning
   tokens remain unknown. Token receipts are not a billing ledger or delivery proof.
@@ -89,18 +94,14 @@ allowance while still having a request deadline; a bounded host must explicitly
 cancel unfinished background work when it exits. An answered pass finishes writing.
 
 Every started model pass writes `auto_capture_finish` with `completed`,
-`request_timeout`, `host_cancelled`, `host_shutdown`, or `capture_threw`. A completed
+`request_timeout`, `host_cancelled`, `host_shutdown`, `capture_threw`, or one
+of the four classified provider-refusal reasons (`quota_exhausted`,
+`auth_failed`, `model_unavailable`, `rate_limited`; enumerated in [auto-capture
+evidence](auto-capture-evidence.md)). A completed
 pass may still yield zero accepted memories. Refusals before model admission have
 an `auto_capture_refused` reason; queue overflow and unavailable subscriptions are
 reported as skips. Evidence remains best-effort on unwritable disks. Status uses
 explicit terminal reasons when present and retains inference for legacy records.
-
-The oh-my-pi installer exercises its real dispatcher with an isolated, token-free
-shutdown handler and compares the observed timeout with the SDK export and adapter
-declaration. A shortened dispatcher budget fails installation, not just a test of
-a copied constant. This adds about two seconds to the first capture-enabled setup
-in a process. Other capability declarations still require their behavioral suites;
-this check does not claim to verify every host capability.
 
 ## Capabilities and attribution
 
@@ -155,15 +156,16 @@ No shared tool handler imports a vendor SDK. These obligations remain shared:
 | `memory_decay` | Dry-run/default behavior and scoped mutation. |
 | `memory_consolidate` | Shared store analysis, without a host model call. |
 | `memory_init` | Actual local project tree for script discovery and git stamps. |
-| `memory_status` | Normalized usage/context evidence; aggregate store counts remain machine-wide. |
+| `memory_status` | All hosts use the shared tool description and normalize usage and context evidence. Aggregate counts span repositories in the same store. |
 
 Remaining inherited assumptions include engagement tools named
 `read/grep/glob/edit/write/bash/shell`, their command/path/query arguments and exit
 metadata, default pull tools `read/grep/glob`, and transcript positions counting
 source slots. Adapters must normalize genuine semantics rather than relabel
-failed operations as successful evidence. Default paths and some status wording
-retain OpenCode names for compatibility. The public API remains experimental;
-importing it is not proof that an arbitrary harness satisfies the protocol.
+failed operations as successful evidence. Default paths retain OpenCode
+names for compatibility. Status reports attribute legacy records without a
+harness to OpenCode. The public API remains experimental. Importing it is
+not proof that an arbitrary harness satisfies the protocol.
 
 ## Reference host and verification
 

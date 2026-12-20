@@ -1,14 +1,19 @@
 // Injection ranking: scoring inputs, the use ledger, and the hint channel.
-import { loadAll } from "../store/files/load.ts";
-import { type Memory } from "../store/model/memory.ts";
-import { isInjectable } from "../store/model/predicates.ts";
-import { readerFromSid, visibleTo } from "../store/model/visibility.ts";
+
+import { cmpTs } from "../core/cmp-ts.ts";
+import {
+  CODE_CHECKED_TAG,
+  RESTATABLE_TAG,
+  USER_GUIDED_TAG,
+} from "../core/tags.ts";
 import { FRAME, fittingLineIndices } from "../inject/budget.ts";
 import { formatMemory } from "../inject/format.ts";
-import { conflictLine, findConstant, valuesAgree } from "./conflicts.ts";
-import { RESTATABLE_TAG, USER_GUIDED_TAG } from "../core/tags.ts";
-import { cmpTs } from "../core/cmp-ts.ts";
+import { loadAll } from "../store/files/load.ts";
+import type { Memory } from "../store/model/memory.ts";
+import { type Reader, readerFromSid } from "../store/model/visibility.ts";
 import { scoreMemories } from "./score.ts";
+import { modelFacingRows } from "./select.ts";
+import { VERIFIED_CAVEAT_BODY } from "./verify.ts";
 
 /**
  * The searchable text of a tool call's arguments: the first of `pattern`,
@@ -73,10 +78,12 @@ export interface SelectOptions {
    */
   guidedCap?: number;
   /**
-   * Contradiction surface (POC): when true, a user-guided row that declares
-   * ref/claim/klass is code-checked at render time. A collision replaces the
-   * row's rendered text with one flagged CONFLICT line whose Action is fixed
-   * by the class. Detection is a bounded file scan — deterministic, no model.
+   * Contradiction surface: when true, EVERY selected row that declares
+   * ref/claim/klass is code-checked at render time — the check covers the
+   * whole selection, not one lane of it; a contradicted row outside a checked
+   * lane would render plain. A collision replaces the row's rendered text
+   * with one flagged CONFLICT line whose Action is fixed by the class.
+   * Detection is a bounded file scan — deterministic, no model.
    */
   conflictCheck?: boolean;
   /**
@@ -84,6 +91,14 @@ export interface SelectOptions {
    * no check: rows render plainly, exactly as before the feature.
    */
   repoDir?: string;
+  /**
+   * The caller's OWN resolved reader — the identity the visibility filter uses.
+   * A caller that already filtered `rows` for its reader (the injection builder
+   * does) MUST pass it: the ambient reader (readerFromSid(undefined)) belongs to
+   * whatever session is current NOW, and a concurrent session in another repo
+   * would filter out the caller's rows. Absent falls back to readerFromSid(sid).
+   */
+  reader?: Reader;
   /**
    * Character budget for the block. Applied to the PRIORITY order —
    * guided lane first, then score — so pressure drops the least RELEVANT row.
@@ -134,6 +149,16 @@ const GUIDED_CAVEAT =
 const CONFLICT_CAVEAT =
   "; CONFLICT rows were code-checked against this repo's current source — follow their Action; other user-stated guidance may be stale, verify against the current code before changing behavior it contradicts";
 
+// The verified tier's counter-instruction. The body is shared (./verify.ts) so
+// the recall and pull paths carry the same vouch, not just injection. A
+// [code-checked] row is the ONE kind of memory the model should NOT re-derive:
+// its premise certificate already ran against the live tree. Measured failure
+// mode (refine run C): the agent held the recipe row and re-derived it from
+// autodetector.py anyway, burning the budget the certificate exists to save. A
+// marker alone does not stop that — the instruction has to override the re-verify
+// instinct, so it rides the header (the one line capToBudget always keeps).
+const VERIFIED_CAVEAT = "; " + VERIFIED_CAVEAT_BODY;
+
 export async function selectRelevant(
   message: string,
   limit = 3,
@@ -148,10 +173,22 @@ export async function selectRelevant(
   rendered: ReadonlyMap<Memory, Memory>;
 }> {
   // Repo-scoped: model-facing reads see the caller's repo + global rows
-  // (their session when one was threaded).
-  const mems = (rows ?? visibleTo(await loadAll(), readerFromSid(sid))).filter(
-    isInjectable,
+  // (their session when one was threaded). The filter, the contradiction
+  // surface and the verified tier are the shared selection path — one body
+  // the recall tool and the contextual pull run too, so no tier rides this
+  // channel and not theirs. The visibility filter uses the caller's OWN reader
+  // when one is threaded (opts.reader), never the ambient current: a concurrent
+  // session in another repo must not filter out the caller's rows.
+  const sel = modelFacingRows(
+    rows ?? (await loadAll()),
+    opts?.reader ?? readerFromSid(sid),
+    {
+      repoDir: opts?.repoDir,
+      conflictCheck: opts?.conflictCheck,
+    },
   );
+  const mems = sel.rows;
+  const rendered = sel.conflict;
   const cap = opts?.guidedCap ?? 0;
   const guided = cap
     ? mems
@@ -159,27 +196,18 @@ export async function selectRelevant(
         .sort((a, b) => cmpTs(b.ts, a.ts))
         .slice(0, cap)
     : [];
-  // Contradiction surface: code-check the guided rows that declared a ref.
-  // Only the RENDERED row changes (a shallow copy carries the CONFLICT text);
-  // `selected` keeps the originals, so the use ledger and attribution still
-  // key on stored rows. No collision (or no code found, or a computed value
-  // the parser cannot decide) leaves the row plain — fail-open to the row,
-  // never fail-shut on injection.
-  const rendered = new Map<Memory, Memory>();
-  if (opts?.conflictCheck && opts.repoDir && guided.length) {
-    for (const m of guided) {
-      if (!m.ref || !m.claim || !m.klass) continue;
-      const fact = findConstant(opts.repoDir!, m.ref);
-      if (!fact || valuesAgree(m.claim, fact.value) !== false) continue;
-      rendered.set(m, { ...m, content: conflictLine(m, fact) });
-    }
-  }
+  // Verified copies are composed over the conflict copies inside the shared
+  // selection, so a row that is both renders the verified upgrade of its
+  // CONFLICT text, never the stored original.
+  const verifyRendered = sel.verified;
   const text = message.trim();
   const top = text ? scoreMemories(text, mems, limit, use) : [];
   const rest = top.filter((m) => !guided.includes(m));
   const merged = [...guided, ...rest];
   if (!merged.length) return { block: "", selected: [], shown: [], rendered };
-  const lines = merged.map((m) => formatMemory(rendered.get(m) ?? m));
+  const lines = merged.map((m) =>
+    formatMemory(verifyRendered.get(m) ?? rendered.get(m) ?? m),
+  );
   // The caveat must describe the rows that ACTUALLY ride, so it cannot be fixed
   // before the budget runs (it used to be, and a budget that dropped the only
   // CONFLICT row still rendered "CONFLICT rows were code-checked … follow their
@@ -189,22 +217,40 @@ export async function selectRelevant(
   // from the survivors. Re-fitting on the narrower header instead oscillates:
   // dropping the CONFLICT row shortens the header, which lets it fit again.
   const baseHeader = `## Relevant durable memory${FRAME}`;
-  const widestCaveat = rendered.size
-    ? CONFLICT_CAVEAT
-    : guided.length
-      ? GUIDED_CAVEAT
-      : "";
+  // The conflict header is reserved only when a row in the SELECTION (merged)
+  // can ride with it. The shared conflict map covers EVERY kept row, so a
+  // contradiction that is not a candidate (unranked) must not widen the header
+  // and shrink the budget for rows that do ride: on a tight budget the wider
+  // header evicts a relevant row.
+  const conflictCandidate = merged.some((m) => rendered.has(m));
+  const widestCaveat =
+    (conflictCandidate ? CONFLICT_CAVEAT : guided.length ? GUIDED_CAVEAT : "") +
+    (verifyRendered.size ? VERIFIED_CAVEAT : "");
   const fitHeader = baseHeader + widestCaveat;
   const caveatFor = (survivors: number[]): string => {
     let guidedRides = false;
     let conflictRides = false;
+    let verifiedRides = false;
     for (const i of survivors) {
       const m = merged[i];
       if (!m) continue;
       if (guided.includes(m)) guidedRides = true;
       if (rendered.has(m)) conflictRides = true;
+      // Only a VERIFIED ([code-checked]) row earns the "rely on it" caveat; a
+      // STALE row carries its own re-verify instruction inline, so it must not
+      // trigger a header caveat about verified rows that aren't present.
+      if (verifyRendered.get(m)?.tags?.includes(CODE_CHECKED_TAG))
+        verifiedRides = true;
     }
-    return !guidedRides ? "" : conflictRides ? CONFLICT_CAVEAT : GUIDED_CAVEAT;
+    let caveat = "";
+    // A conflict row that rides announces itself even outside the guided lane:
+    // the shared surface covers untagged rows too, so gating the caveat on
+    // guidedRides would drop it when only a contradicted untagged row rode.
+    if (conflictRides) caveat = CONFLICT_CAVEAT;
+    else if (guidedRides) caveat = GUIDED_CAVEAT;
+    if (verifiedRides)
+      caveat = caveat ? caveat + VERIFIED_CAVEAT : VERIFIED_CAVEAT;
+    return caveat;
   };
   // PRIORITY decides who rides; CANONICAL order decides how they are shown.
   // The rendered bytes are the prompt-cache key (src/inject/epochs.ts joins

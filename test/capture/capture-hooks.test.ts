@@ -16,6 +16,7 @@ import { loadAll } from "../../src/store/files/load.ts";
 import { loadPlugin } from "../harness.ts";
 import { readEvidenceLog as evidence, sleep } from "../helpers/logfmt.ts";
 import { removeStore } from "../helpers/remove-store.ts";
+import { waitFor } from "../helpers/wait-for.ts";
 
 let root: string;
 let liveRoot: string;
@@ -38,26 +39,6 @@ afterEach(() => {
   delete process.env.OPENCODE_COMMANDS_DIR;
   removeStore(root);
 });
-
-/**
- * Wait for a positive effect, with a budget the shared loop can actually meet.
- *
- * `bun test --parallel` runs every suite file in ONE process, so a capture
- * pipeline that lands in tens of ms idle can stretch 4-8x under a loaded
- * hosted runner (measured there: a 640 ms test at 5083 ms; a 150 ms
- * fixed-sleep control at 0 rows). The 2000 ms this file used to guess was a
- * harness constant racing that loop — the production capture path has no such
- * deadline. 10 s still fails, loudly and with a real message, when the effect
- * never arrives; bun's own per-test guard is raised to match (package.json
- * `test` script).
- */
-async function waitFor(cond: () => boolean, timeoutMs = 10_000): Promise<void> {
-  const start = Date.now();
-  while (!cond()) {
-    if (Date.now() - start > timeoutMs) throw new Error("waitFor timed out");
-    await sleep(5);
-  }
-}
 
 async function loadCapturePlugin(options: Record<string, unknown>) {
   return loadPlugin(liveRoot, options);
@@ -186,10 +167,15 @@ describe("capture model inheritance", () => {
       data: { sessionID: "ses-inherit" },
     });
     await waitFor(() => loaded.capture.generate.calls.length === 1);
-    expect(loaded.capture.generate.calls[0].model).toEqual({
-      providerID: "fake",
-      id: "session-model",
-    });
+    // The no-knob route rides the bounded generate.text arm, and the
+    // resolved ref is asserted where it now lives: the evidence model=
+    // lines. auto_capture_start is written synchronously
+    // right before the model call, so it is on file by now; the start line
+    // keys the session on `sid` (see capture-start-observable.test.ts).
+    const start = evidence().find(
+      (l) => l.ev === "auto_capture_start" && l.sid === "ses-inherit",
+    );
+    expect(String(start?.model)).toBe("fake/session-model");
     await loaded.cleanup();
   });
 
@@ -209,10 +195,12 @@ describe("capture model inheritance", () => {
       data: { sessionID: "ses-default" },
     });
     await waitFor(() => loaded.capture.generate.calls.length === 1);
-    expect(loaded.capture.generate.calls[0].model).toEqual({
-      providerID: "host",
-      id: "default-model",
-    });
+    // Same as the session-ref test above: the resolved ref is read off the
+    // evidence model= lines (written on every arm).
+    const start = evidence().find(
+      (l) => l.ev === "auto_capture_start" && l.sid === "ses-default",
+    );
+    expect(String(start?.model)).toBe("host/default-model");
     await loaded.cleanup();
   });
 
@@ -384,9 +372,15 @@ describe("plugin_load heartbeat", () => {
 
   test("armed with NO captureModel: capture=on, the inherited-model arm", async () => {
     // Omitted is a valid arm now: the capture inherits per session. Only an
-    // explicit malformed string is invalid_model (the test above).
+    // explicit malformed string is invalid_model (the test above). The
+    // capabilities name the arm the route rides: the default install is the
+    // bounded generate.text arm (no generateOverrides lock).
     const loaded = await loadCapturePlugin({ autoCapture: true });
-    expect(heartbeat()?.capture).toBe("on");
+    const line = heartbeat();
+    expect(line?.capture).toBe("on");
+    expect(String(line?.capabilities)).toBe(
+      "[event.subscribe,generate.text,session.context]",
+    );
     await loaded.cleanup();
   });
 

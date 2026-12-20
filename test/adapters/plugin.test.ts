@@ -17,6 +17,10 @@ test("OpenCode discovers capture capabilities after hooks finish registering", a
             return "[]";
           },
         };
+        // No options: the default install, the bounded generate.text arm.
+        // The generation capability it needs is generate.text, attached
+        // here like every other late host API.
+        ctx.session!.generate = async () => "[]";
         ctx.session!.context = async () => [];
       },
     },

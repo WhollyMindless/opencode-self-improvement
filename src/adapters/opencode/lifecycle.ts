@@ -7,6 +7,7 @@ import {
   writePullIntoResult,
 } from "./delivery.ts";
 import { sessionIdentityEvent, sessionUsageEvent } from "./observations.ts";
+import { parseGenerateSampling } from "opencode-self-improvement/host";
 import { decodeTranscript } from "./transcript.ts";
 
 const string = (value: unknown) =>
@@ -113,6 +114,61 @@ export function createOpenCodeLifecycle(ctx: PluginCtx): MemoryLifecycleHost {
       } catch (error) {
         await registration.dispose();
         throw error;
+      }
+      // The rewrite knob is optional by construction: a registration
+      // failure — a host that does not know the http.request hook name —
+      // must not take plugin setup down for everyone who set it. Warn and
+      // continue: capture still rides its route, just without the wire
+      // rewrite, which is the knob's absence made visible. This sits after
+      // the fatal block above on purpose: it joins the dispose ledger but
+      // never triggers the dispose-and-rethrow.
+      // The policy parse is core's (the same one configureAutoCapture
+      // evaluates and warns about once at setup — no copy, no drift): a
+      // non-lock knob simply registers no rewrite hook here, and the
+      // capture route stays bounded.
+      const parsed = parseGenerateSampling(ctx.options);
+      if (parsed.kind === "lock") {
+        const sampling = parsed.sampling;
+        try {
+          keep(
+            await ctx.session?.hook("http.request", async (raw: any) => {
+              if (controller.signal.aborted) return;
+              // The kind is the whole blast radius: only generation
+              // requests are rewritten. Primary turns, titles, and
+              // compactions keep their sampling — the discriminator the
+              // e2e wire log has to prove before merge.
+              if (raw?.kind !== "generate") return;
+              // The host hands a Fetch Request: .body is a one-shot
+              // ReadableStream that cannot be mutated in place, so the
+              // body is read through a clone — reading the original would
+              // starve the request the host is about to send.
+              if (!raw?.request?.body) return;
+              let body: unknown;
+              try {
+                body = await raw.request.clone().json();
+              } catch {
+                return; // not JSON: nothing safe to merge into
+              }
+              if (!body || typeof body !== "object" || Array.isArray(body))
+                return;
+              const patched = {
+                ...(body as Record<string, unknown>),
+                ...sampling,
+              };
+              // Replace the request wholesale: the rebuilt copy is what
+              // goes on the wire, so model-config sampling loses.
+              raw.request = new Request(raw.request.url, {
+                method: raw.request.method,
+                headers: raw.request.headers,
+                body: JSON.stringify(patched),
+              });
+            }),
+          );
+        } catch (error) {
+          console.warn(
+            `[opencode-self-improvement] generateOverrides: http.request hook registration failed, the generate sampling rewrite is off: ${error instanceof Error ? error.message : String(error)}`,
+          );
+        }
       }
       if (ctx.event?.subscribe) {
         const eventApi = ctx.event;
