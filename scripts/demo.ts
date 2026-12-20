@@ -3,7 +3,8 @@
 // Scripted model turns, but a real OpenCode host, the real plugin, and a real
 // isolated store. Nothing here reads or writes the developer's config. The
 // rendered GIF must be labelled: scripted turns, real plugin/store, fake model.
-import { readdirSync } from "node:fs";
+import assert from "node:assert/strict";
+import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import {
   makeGuest,
@@ -12,6 +13,7 @@ import {
   startFake,
   turn,
 } from "../e2e/support/harness.ts";
+import { parseLine } from "../src/core/logfmt/format.ts";
 
 /** A scripted assistant tool_call step, as in e2e/store.test.ts. */
 function call(id: string, tool: string, args: Record<string, unknown>) {
@@ -27,26 +29,10 @@ function call(id: string, tool: string, args: Record<string, unknown>) {
 }
 
 const MARK = "DEMO::";
-const FACT = "we use Bun, not npm - npm keeps breaking the lockfile";
-const WRONG = "we use npm, not Bun - bun keeps breaking the lockfile";
-const WIDTH = 96;
+const FACT = "we use bun, not npm - npm keeps breaking the lockfile";
+const WRONG = "we use npm, not bun - bun keeps breaking the lockfile";
 
 const pause = (ms: number) => Bun.sleep(ms);
-
-/** One readable line from a tool result, short enough for a 1000px GIF. */
-function excerpt(text: string, prefer?: string): string {
-  const lines = text
-    .split("\n")
-    .map((l) => l.trim())
-    .filter(Boolean);
-  const line =
-    (prefer && lines.find((l) => l.includes(prefer))) || lines[0] || "";
-  return line.length > WIDTH ? `${line.slice(0, WIDTH - 3)}...` : line;
-}
-
-function first(run: Run, tool: string, prefer?: string): string {
-  return excerpt(run.outputs(tool)[0] ?? "", prefer);
-}
 
 function healthy(run: Run, phase: string): void {
   if (run.exit !== 0 || run.errors().length || run.stderr.trim()) {
@@ -58,6 +44,18 @@ function healthy(run: Run, phase: string): void {
 
 const fake = await startFake();
 const guest = makeGuest(fake, REPO);
+
+function checkActiveFact(expected: string) {
+  const active = readdirSync(guest.memoryDir)
+    .filter((file) => /^\d{4}-\d{2}-\d{2}\.logfmt$/.test(file))
+    .flatMap((file) =>
+      readFileSync(join(guest.memoryDir, file), "utf8").split("\n"),
+    )
+    .map(parseLine)
+    .filter((row) => row && !row.superseded_by)
+    .map((row) => row?.content);
+  assert.deepEqual(active, [expected]);
+}
 
 try {
   await pause(600);
@@ -77,9 +75,8 @@ try {
   });
   const add = await turn(fake, guest, `${MARK}add remember: ${FACT}`);
   healthy(add, "remember");
-  console.log(
-    `MONDAY   remember "we use Bun, not npm..." -> ${first(add, "memory_remember")}`,
-  );
+  checkActiveFact(FACT);
+  console.log(`MONDAY   Remembered: ${FACT}`);
   await pause(1600);
 
   // Tuesday: a brand-new host process, same store, no prompt leak.
@@ -97,7 +94,8 @@ try {
     `${MARK}recall which package manager do we use?`,
   );
   healthy(recall, "recall");
-  console.log(`TUESDAY  ${first(recall, "memory_recall", "Bun")}`);
+  assert.ok(recall.outputs("memory_recall")[0]?.includes(FACT));
+  console.log(`TUESDAY  Recalled: ${FACT}`);
   await pause(1600);
 
   // A wrong update supersedes the row and snapshots the day file first.
@@ -107,32 +105,39 @@ try {
         type: "learning",
         scope: "tooling",
         content: WRONG,
-        query: "we use Bun",
+        query: "we use bun",
       }),
       { content: "UPDATE-DONE" },
     ],
   });
   const update = await turn(fake, guest, `${MARK}update rewrite the fact`);
   healthy(update, "update");
-  console.log(`CORRECT  ${first(update, "memory_update", "npm")}`);
+  checkActiveFact(WRONG);
+  console.log(`UPDATE   ${WRONG}`);
   await pause(1600);
 
-  // Nothing is deleted: the snapshot restores the earlier row.
-  const snapshot = readdirSync(join(guest.memoryDir, "snapshots")).find((f) =>
-    /\.logfmt$/.test(f),
-  );
+  // This isolated store has no concurrent writers. Merge would keep the wrong update.
+  // The append and the supersession can each take a snapshot. Only the
+  // pre-append snapshot contains the original fact alone.
+  const snapshots = join(guest.memoryDir, "snapshots");
+  const snapshot = readdirSync(snapshots).find((file) => {
+    if (!file.endsWith(".logfmt")) return false;
+    const lines = readFileSync(join(snapshots, file), "utf8")
+      .trim()
+      .split("\n");
+    return lines.length === 1 && parseLine(lines[0]!)?.content === FACT;
+  });
   if (!snapshot) throw new Error("update did not leave a snapshot");
   fake.setSteps({
     [`${MARK}undo`]: [
-      call("d4", "memory_undo", { snapshot, merge: true }),
+      call("d4", "memory_undo", { snapshot, force: true }),
       { content: "UNDO-DONE" },
     ],
   });
   const undo = await turn(fake, guest, `${MARK}undo restore the fact`);
   healthy(undo, "undo");
-  const restored =
-    first(undo, "memory_undo", "Restored").split(" -> ")[0] ?? "";
-  console.log(`UNDO     ${restored}`);
+  checkActiveFact(FACT);
+  console.log(`UNDO     Restored and verified: ${FACT}`);
   await pause(1600);
 
   console.log(

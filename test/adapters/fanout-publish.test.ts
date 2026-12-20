@@ -6,11 +6,8 @@
 // exits non-zero without dispatching — a publish-pipeline failure, not a
 // fan-out.
 //
-// "Resolves" means the PACKUMENT — GET /<pkg>, the document `npm install`
-// actually reads — carries the version in its versions map. The version
-// endpoint's document and the packument can become visible at different
-// times, so a 200 on the version endpoint proves nothing; the staggered
-// leg below pins that distinction.
+// npm resolves the version from the packument before fetching its tarball.
+// Either can lag behind the version endpoint.
 //
 // The end-to-end legs fake `gh` on PATH, which is POSIX-only on purpose: the
 // publisher spawns `gh` via execFileSync, and Windows refuses to spawn .cmd
@@ -49,13 +46,20 @@ const mod = (await import(
   waitForPublished?: (
     name: string,
     version: string,
-    opts?: { registry?: string; pollMs?: number; timeoutMs?: number },
+    opts?: {
+      registry?: string;
+      pollMs?: number;
+      timeoutMs?: number;
+      requireTarball?: boolean;
+      attemptMs?: number;
+    },
   ) => Promise<void>;
 };
 
 type Registry = {
   url: string;
   hits: string[];
+  downloads: number[];
   server: ReturnType<typeof Bun.serve>;
 };
 
@@ -64,25 +68,36 @@ type Registry = {
 // meaning {status, hasVersion: status === 200} for the simple legs.
 type PlanEntry = { status: number; hasVersion: boolean } | number;
 
-// One fake registry: serves plan[i] for request i (the last entry repeats),
-// counts every hit. The plan describes PACKUMENT hits — the document the
-// installer reads — because that is what the code under test fetches.
-// GET /<pkg> serves the packument: with hasVersion false and status 200 the
-// body is a valid packument WITHOUT the version, the staggered-visibility
-// case. GET /<pkg>/<version> keeps serving the version document for
-// fidelity even though the code under test no longer reads it.
-function startRegistry(plan: PlanEntry[]): Registry {
+// Metadata and tarball responses advance independently. The final status repeats.
+function startRegistry(
+  plan: PlanEntry[],
+  tarballs: (number | (() => Response))[] = [200],
+  tarballUrl?: string,
+): Registry {
   const entries = plan.map((entry) =>
     typeof entry === "number"
       ? { status: entry, hasVersion: entry === 200 }
       : entry,
   );
   const hits: string[] = [];
+  const downloads: number[] = [];
   let i = 0;
   const server = Bun.serve({
     hostname: "127.0.0.1",
     port: 0,
     fetch(req) {
+      const { pathname, origin } = new URL(req.url);
+      if (pathname === "/dist/release.tgz") {
+        if (req.method !== "GET") return new Response(null, { status: 405 });
+        const next =
+          tarballs[Math.min(downloads.length, tarballs.length - 1)] ?? 404;
+        const response =
+          typeof next === "number"
+            ? new Response("mock tarball", { status: next })
+            : next();
+        downloads.push(response.status);
+        return response;
+      }
       const entry = entries[Math.min(i, entries.length - 1)] ?? {
         status: 404,
         hasVersion: false,
@@ -94,17 +109,21 @@ function startRegistry(plan: PlanEntry[]): Registry {
           status: entry.status,
         });
       }
-      const { pathname } = new URL(req.url);
       if (pathname === `/${PKG.name}`) {
+        const dist = tarballs.length
+          ? { tarball: tarballUrl ?? `${origin}/dist/release.tgz` }
+          : {};
         return Response.json({
           name: PKG.name,
-          versions: entry.hasVersion ? { "9.9.9": { version: "9.9.9" } } : {},
+          versions: entry.hasVersion
+            ? { "9.9.9": { version: "9.9.9", dist } }
+            : {},
         });
       }
       return Response.json({ name: PKG.name, version: "9.9.9" });
     },
   });
-  return { url: `http://127.0.0.1:${server.port}`, hits, server };
+  return { url: `http://127.0.0.1:${server.port}`, hits, downloads, server };
 }
 
 describe("waitForPublished", () => {
@@ -118,18 +137,95 @@ describe("waitForPublished", () => {
     }
   });
 
-  test("returns on the first 200 — one registry hit, no polling", async () => {
+  test("returns after one packument and one successful download", async () => {
     const reg = startRegistry([{ status: 200, hasVersion: true }]);
     registries.push(reg);
     await mod.waitForPublished?.(PKG.name, "9.9.9", {
+      requireTarball: true,
       registry: reg.url,
       pollMs: 50,
       timeoutMs: 5_000,
     });
     expect(reg.hits).toHaveLength(1);
+    expect(reg.downloads).toEqual([200]);
   });
 
-  test("keeps polling through 404s and returns once the version lands", async () => {
+  test("a listed version waits for its tarball to become downloadable", async () => {
+    const reg = startRegistry([200], [404, 200]);
+    registries.push(reg);
+    await mod.waitForPublished?.(PKG.name, "9.9.9", {
+      requireTarball: true,
+      registry: reg.url,
+      pollMs: 20,
+      timeoutMs: 5_000,
+    });
+    expect(reg.downloads).toEqual([404, 200]);
+  });
+
+  test("a version without dist.tarball cannot establish readiness", async () => {
+    const reg = startRegistry([200], []);
+    registries.push(reg);
+    await expect(
+      mod.waitForPublished?.(PKG.name, "9.9.9", {
+        requireTarball: true,
+        registry: reg.url,
+        pollMs: 20,
+        timeoutMs: 300,
+      }),
+    ).rejects.toThrow(/not ready after/);
+    expect(reg.hits.length).toBeGreaterThan(0);
+    expect(reg.downloads).toEqual([]);
+  });
+
+  test("neither a foreign URL nor a redirect can send the runner to another origin", async () => {
+    const other = startRegistry([200]);
+    const url = `${other.url}/dist/release.tgz`;
+    const foreign = startRegistry([200], [200], url);
+    const redirect = startRegistry([200], [() => Response.redirect(url)]);
+    registries.push(other, foreign, redirect);
+    for (const reg of [foreign, redirect]) {
+      await expect(
+        mod.waitForPublished?.(PKG.name, "9.9.9", {
+          registry: reg.url,
+          requireTarball: true,
+          pollMs: 20,
+          timeoutMs: 300,
+        }),
+      ).rejects.toThrow(/not ready after/);
+      expect(reg.hits.length).toBeGreaterThan(0);
+    }
+    expect(redirect.downloads.length).toBeGreaterThan(0);
+    expect(other.downloads).toEqual([]);
+  });
+
+  test("retries empty and stalled 200 responses until a download finishes", async () => {
+    const reg = startRegistry(
+      [200],
+      [
+        () => new Response(null),
+        () =>
+          new Response(
+            new ReadableStream({
+              start(controller) {
+                controller.enqueue(new Uint8Array([1]));
+              },
+            }),
+          ),
+        200,
+      ],
+    );
+    registries.push(reg);
+    await mod.waitForPublished?.(PKG.name, "9.9.9", {
+      registry: reg.url,
+      requireTarball: true,
+      pollMs: 20,
+      attemptMs: 500,
+      timeoutMs: 4_000,
+    });
+    expect(reg.downloads).toEqual([200, 200, 200]);
+  });
+
+  test("metadata-only polling returns once the version lands without a download", async () => {
     const reg = startRegistry([
       { status: 404, hasVersion: false },
       { status: 404, hasVersion: false },
@@ -142,6 +238,7 @@ describe("waitForPublished", () => {
       timeoutMs: 5_000,
     });
     expect(reg.hits.length).toBeGreaterThanOrEqual(3);
+    expect(reg.downloads).toEqual([]);
   });
 
   test("treats a 500 as not-yet-published and keeps waiting", async () => {
@@ -167,7 +264,7 @@ describe("waitForPublished", () => {
         pollMs: 20,
         timeoutMs: 200,
       }),
-    ).rejects.toThrow(/not on the npm registry/);
+    ).rejects.toThrow(/not ready after/);
     // The bound fires only after real polling, not on the first miss.
     expect(reg.hits.length).toBeGreaterThanOrEqual(2);
   });
@@ -225,7 +322,7 @@ describe("waitForPublished", () => {
         pollMs: 20,
         timeoutMs: 500,
       }),
-    ).rejects.toThrow(/not on the npm registry/);
+    ).rejects.toThrow(/not ready after/);
     // Bound + generous epsilon: the signal must abort the stalled fetch at
     // the deadline, not let it run to undici's defaults.
     expect(Date.now() - startedAt).toBeLessThan(5_000);
@@ -243,8 +340,8 @@ describe.skipIf(IS_WINDOWS || !NODE)("fanout-publish CLI, end to end", () => {
     for (const t of temps) rmSync(t, { recursive: true, force: true });
   });
 
-  function setup(plan: PlanEntry[]) {
-    const reg = startRegistry(plan);
+  function setup(plan: PlanEntry[], tarballs?: number[]) {
+    const reg = startRegistry(plan, tarballs);
     registries.push(reg);
     const dir = mkdtempSync(join(tmpdir(), "osi-fanout-"));
     temps.push(dir);
@@ -354,19 +451,28 @@ describe.skipIf(IS_WINDOWS || !NODE)("fanout-publish CLI, end to end", () => {
       GH_LOG: ghLog,
     });
     expect(res.exitCode, why(res)).toBe(1);
-    expect(res.stderr, why(res)).toMatch(/not on the npm registry/);
+    expect(res.stderr, why(res)).toMatch(/not ready after/);
     const dispatched = existsSync(ghLog) ? readFileSync(ghLog, "utf8") : "";
     expect(dispatched.trim(), why(res)).toBe("");
   });
 
-  test("a version that lands mid-wait is dispatched after it lands", async () => {
-    const { reg, ghLog, binDir } = setup([
-      { status: 404, hasVersion: false },
-      { status: 404, hasVersion: false },
-      // The flip: the packument starts carrying the version mid-wait, and
-      // only then may the dispatch go out.
-      { status: 200, hasVersion: true },
-    ]);
+  test("a listed version with a missing tarball exits without dispatching", async () => {
+    const { reg, ghLog, binDir } = setup([200], [404]);
+    const res = await runCli({
+      PATH: `${binDir}:${process.env.PATH ?? ""}`,
+      FANOUT_NPM_REGISTRY: reg.url,
+      FANOUT_READY_POLL_MS: "50",
+      FANOUT_READY_TIMEOUT_MS: "1500",
+      GH_LOG: ghLog,
+    });
+    expect(res.exitCode, why(res)).toBe(1);
+    expect(res.stdout, why(res)).toMatch(/tarball HTTP 404/);
+    expect(reg.downloads.length).toBeGreaterThan(0);
+    expect(existsSync(ghLog), why(res)).toBe(false);
+  });
+
+  test("dispatch waits for both the version and its delayed tarball", async () => {
+    const { reg, ghLog, binDir } = setup([404, 404, 200], [404, 200]);
     const res = await runCli({
       PATH: `${binDir}:${process.env.PATH ?? ""}`,
       FANOUT_NPM_REGISTRY: reg.url,
@@ -379,8 +485,8 @@ describe.skipIf(IS_WINDOWS || !NODE)("fanout-publish CLI, end to end", () => {
     expect(dispatched, why(res)).toContain("abogartz/ocsi-dsh");
     expect(dispatched, why(res)).toContain("abogartz/ocsi-pi");
     expect(dispatched, why(res)).toContain("abogartz/ocsi-oh-my-pi");
-    // The wait survived at least one 404 before dispatching.
-    expect(reg.hits.length).toBeGreaterThanOrEqual(2);
+    expect(reg.hits.length).toBeGreaterThanOrEqual(3);
+    expect(reg.downloads).toEqual([404, 200]);
   });
 
   test("an already-published version dispatches on the first check", async () => {
@@ -400,5 +506,6 @@ describe.skipIf(IS_WINDOWS || !NODE)("fanout-publish CLI, end to end", () => {
     expect(lines, why(res)).toHaveLength(3);
     // First check wins: no extra polling once the version resolves.
     expect(reg.hits).toHaveLength(1);
+    expect(reg.downloads).toEqual([200]);
   });
 });

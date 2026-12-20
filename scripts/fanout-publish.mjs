@@ -4,17 +4,8 @@
 // publisher; each adapter repo's .github/workflows/fanout-receiver.yml is
 // the subscriber.
 //
-// The dispatch asserts "engine X is published and ready" to every adapter
-// repo, so that assertion must be true when it is made. The release
-// workflow's npm publish can land a minute or two AFTER the workflow
-// completes (measured: 57–95 s), so a dispatch fired at workflow completion
-// announces a version the registry cannot resolve yet, and every receiver
-// then fails its lockfile step on a version that does not exist. This is an
-// outbox, not a race: the event goes out only after the state it announces
-// is visible. waitForPublished polls the registry until the version
-// resolves; its timeout is an anomaly bound, not a guess at how long
-// publishing takes — when it expires, the publish pipeline itself failed,
-// the publisher says so, and nothing is dispatched.
+// npm can list a release before its tarball is available. Wait for both
+// before asking the adapters to install it.
 //
 // The publisher does not wait on receiver acks: receiver health is the
 // subscriber's concern — a failing receiver workflow emails the owner, and
@@ -35,6 +26,7 @@
 //   node scripts/fanout-publish.mjs [--note "..."] [--engine-version X]
 //   FANOUT_NOTE / FANOUT_ENGINE_VERSION / FANOUT_NPM_REGISTRY /
 //   FANOUT_READY_TIMEOUT_MS / FANOUT_READY_POLL_MS env vars are also honored.
+//   Registry mirrors must serve tarballs directly on the same origin.
 
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
@@ -68,10 +60,6 @@ function envMs(name, fallback) {
 
 const NPM_REGISTRY =
   process.env.FANOUT_NPM_REGISTRY ?? "https://registry.npmjs.org";
-// The bound is for "the publish pipeline did not deliver", not for how long
-// publishing normally takes: the observed lag is ~1–2 minutes, so 10 minutes
-// is an anomaly ceiling, not a budget.
-const READY_TIMEOUT_MS = envMs("FANOUT_READY_TIMEOUT_MS", 600_000);
 const READY_POLL_MS = envMs("FANOUT_READY_POLL_MS", 10_000);
 
 function arg(name, fromEnv, fallback) {
@@ -88,66 +76,81 @@ const engineVersion = arg(
   pkgJson.version,
 );
 
-// Polls the registry's packument (GET /<packageName>) until the version
-// appears in its versions map. The packument is the document `npm install`
-// actually reads: the installer resolves versions from it and raises
-// ETARGET when the version is absent from its versions map, while the
-// version endpoint's document can become visible at a different time (a
-// stale CDN edge, origin view lag) — so a 200 on the version endpoint
-// proves nothing about installability. Only a packument carrying the
-// version confirms the release landed: every other outcome — non-200
-// status, network error, attempt timeout, unparsable body, absent version —
-// is "not confirmed yet" and keeps the loop going. Throws when the anomaly
-// bound expires first; the caller must treat that as a hard stop.
+// npm resolves versions from the package document, then downloads dist.tarball.
+// The version endpoint can be ahead of both.
+async function checkPublication(url, version, signal, requireTarball) {
+  const res = await fetch(url, { signal });
+  if (res.status !== 200) {
+    await res.body?.cancel();
+    return `packument HTTP ${res.status}`;
+  }
+  const packument = await res.json();
+  const entry = packument?.versions?.[version];
+  if (!entry) return "version not on the npm registry";
+  if (!requireTarball) return null;
+
+  const tarball = entry.dist?.tarball;
+  if (typeof tarball !== "string" || !tarball) return "missing dist.tarball";
+  // Registry metadata must not direct the CI runner to another host.
+  const target = new URL(tarball);
+  if (target.origin !== url.origin) return "unexpected tarball origin";
+  const archive = await fetch(target, { signal, redirect: "error" });
+  if (archive.status !== 200) {
+    await archive.body?.cancel();
+    return `tarball HTTP ${archive.status}`;
+  }
+  let bytes = 0;
+  for await (const chunk of archive.body) bytes += chunk.byteLength;
+  return bytes > 0 ? null : "empty tarball";
+}
+
 export async function waitForPublished(packageName, version, options = {}) {
   const registry = options.registry ?? NPM_REGISTRY;
   const pollMs = options.pollMs ?? READY_POLL_MS;
-  const timeoutMs = options.timeoutMs ?? READY_TIMEOUT_MS;
-  const url = `${registry.replace(/\/+$/, "")}/${packageName}`;
+  // npm can cache a tarball 404 for five minutes. Allow one such window
+  // beyond the metadata wait when the caller needs a download.
+  const timeoutMs =
+    options.timeoutMs ??
+    envMs("FANOUT_READY_TIMEOUT_MS", options.requireTarball ? 900_000 : 600_000);
+  const attemptMs = options.attemptMs ?? 30_000;
+  const url = new URL(`${registry.replace(/\/+$/, "")}/${packageName}`);
   const deadline = Date.now() + timeoutMs;
   let attempt = 0;
-  for (;;) {
+  let reason = "registry unavailable";
+  while (Date.now() < deadline) {
+    const signal = AbortSignal.timeout(
+      Math.max(1, Math.ceil(Math.min(attemptMs, deadline - Date.now()))),
+    );
     attempt += 1;
-    let status = 0;
-    // The per-attempt timeout makes the bound strict: a hung connection
-    // cannot carry one attempt past the deadline (undici's own defaults run
-    // minutes-long, and the loop's math cannot cap what it does not bound).
-    let remaining = deadline - Date.now();
     try {
-      const res = await fetch(url, {
-        signal: AbortSignal.timeout(Math.max(1, remaining)),
-      });
-      status = res.status;
-      if (status === 200) {
-        // A 200 whose packument lacks the version is the staggered-
-        // visibility case, not an error: the installer would ETARGET, so
-        // the loop keeps waiting rather than announcing an unresolvable
-        // version.
-        const packument = await res.json();
-        const versions = packument?.versions;
-        if (versions && versions[version]) {
-          console.log(
-            `engine ${version} is on the npm registry (packument HTTP 200, attempt ${attempt})`,
-          );
-          return;
-        }
-      }
-    } catch {
-      status = 0; // network error, unreachable registry, attempt timeout, or unparsable body
-    }
-    remaining = deadline - Date.now();
-    if (remaining <= 0) {
-      throw new Error(
-        `engine ${version} is not on the npm registry after ${attempt} attempt(s) and ${timeoutMs}ms (last packument status ${status}) — the release publish did not land`,
+      reason = await checkPublication(
+        url,
+        version,
+        signal,
+        options.requireTarball,
       );
+    } catch {
+      reason = "request failed";
     }
+    if (signal.aborted) reason = "request timed out";
+    if (reason === null) {
+      const ready = options.requireTarball
+        ? "tarball downloaded"
+        : "version listed";
+      console.log(`engine ${version} ready (${ready}, attempt ${attempt})`);
+      return;
+    }
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) break;
+    const delay = Math.min(pollMs, remaining);
     console.log(
-      `engine ${version} not on the npm registry yet (packument HTTP ${status}, attempt ${attempt}); retrying in ${Math.round(Math.min(pollMs, remaining))}ms`,
+      `engine ${version} not ready (${reason}, attempt ${attempt}); retrying in ${Math.round(delay)}ms`,
     );
-    await new Promise((resolve) =>
-      setTimeout(resolve, Math.min(pollMs, remaining)),
-    );
+    await new Promise((resolve) => setTimeout(resolve, delay));
   }
+  throw new Error(
+    `engine ${version} not ready after ${attempt} attempt(s) and ${timeoutMs}ms (${reason})`,
+  );
 }
 
 function gh(args, stdin) {
@@ -171,14 +174,12 @@ function dispatch(repo) {
 }
 
 async function main() {
-  // The announcement must be true before it is made: confirm the version is
-  // on the registry, or fail loudly without dispatching anything.
   try {
-    await waitForPublished(PACKAGE_NAME, engineVersion);
+    await waitForPublished(PACKAGE_NAME, engineVersion, { requireTarball: true });
   } catch (err) {
     console.error(err.message);
     console.error(
-      "no fan-out dispatched — the publisher will not announce a version the registry cannot resolve",
+      "no fan-out dispatched — could not confirm the engine download",
     );
     process.exit(1);
   }
