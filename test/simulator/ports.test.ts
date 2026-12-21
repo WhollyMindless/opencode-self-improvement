@@ -1,7 +1,10 @@
 import { expect, spyOn, test } from "bun:test";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
+import { formatLine, parseLine } from "../../src/core/logfmt/format.ts";
+import { captureHealth, captureLagLines } from "../../src/status/metrics.ts";
 import { withTempStore } from "../helpers/temp-store.ts";
+import { readEvidenceLog } from "../helpers/logfmt.ts";
 import { runScenario } from "./scenario.ts";
 import { resolveRepo } from "../../src/identity/repokey.ts";
 import { loadAll } from "../../src/store/files/load.ts";
@@ -70,11 +73,85 @@ test("directory failures use the declared session fallback without inventing ide
   });
 });
 
+test("startup describes the exact capture port configured after registration", async () => {
+  await runScenario("lazy capture port", async (s) => {
+    const h = s.host("host", {
+      directory: store.root,
+      options: { autoCapture: true },
+    });
+    const configured = h.host.capture;
+    let reads = 0;
+    Object.defineProperty(h.host, "capture", {
+      get() {
+        if (!h.registration.calls.length) return configured;
+        return ++reads === 1 ? configured : { subscribedEvents: [] };
+      },
+    });
+    await h.start();
+    const load = readEvidenceLog().find((row) => row.ev === "plugin_load");
+    expect(load).toMatchObject({
+      capture: "on",
+      subscribed: "[simulator.turn-end]",
+    });
+    expect(reads).toBe(1);
+    const second = s.host("second", { directory: store.root });
+    await second.start();
+    const loads = readEvidenceLog().filter((row) => row.ev === "plugin_load");
+    expect(loads).toHaveLength(2);
+    expect(load?.setup_instance).toMatch(/^[a-f0-9-]{36}$/);
+    expect(loads[1]?.setup_instance).toBe(load?.setup_instance);
+    expect(Number(loads[1]?.setup_seq)).toBeGreaterThan(
+      Number(load?.setup_seq),
+    );
+  });
+});
+
+test("fresh processes have distinct setup IDs and cannot order tied heartbeats", async () => {
+  const script = join(import.meta.dir, "startup-heartbeat.ts");
+  for (const mode of ["on", "off"]) {
+    const child = Bun.spawn([process.execPath, script, store.root, mode], {
+      env: { ...process.env },
+      stderr: "inherit",
+      stdout: "ignore",
+      timeout: 10000,
+    });
+    expect(await child.exited).toBe(0);
+  }
+
+  // Include yesterday in case the two startups straddle UTC midnight.
+  const loads = (await captureLagLines(2))
+    .map(parseLine)
+    .filter((row) => row?.ev === "plugin_load");
+  expect(loads).toHaveLength(2);
+  const on = loads.find((row) => row?.capture === "on");
+  const off = loads.find((row) => row?.capture === "off");
+  expect(on?.setup_instance).toBeString();
+  expect(off?.setup_instance).toBeString();
+  expect(on?.setup_instance).not.toBe(off?.setup_instance);
+
+  const ts = "2026-01-01T00:00:00.000Z";
+  const active = formatLine({ ...on, ts });
+  const disabled = formatLine({ ...off, ts });
+  const enabled = captureHealth([active]);
+  expect(enabled.state).toBe("on");
+  expect(enabled.settings).toBeDefined();
+  expect(captureHealth([disabled]).state).toBe("off");
+  for (const lines of [
+    [active, disabled],
+    [disabled, active],
+  ]) {
+    const health = captureHealth(lines);
+    expect(health.state).toBe("unknown");
+    expect(health.settings).toBeUndefined();
+  }
+}, 30000);
+
 test("capability profiles expose absent ports and suppress unavailable delivery", async () => {
   await runScenario("degraded host", async (s) => {
     const h = s.host("host", {
       directory: store.root,
       compaction: "unavailable",
+      options: { autoCapture: true },
       capabilities: {
         commands: false,
         defaultModel: false,
@@ -92,6 +169,15 @@ test("capability profiles expose absent ports and suppress unavailable delivery"
     expect(h.host.tools.directories.fromTranscript).toBeUndefined();
     expect(runtime.capabilities.capture.defaultModel).toBe(false);
     expect(runtime.capabilities.compaction).toBe("unavailable");
+    expect(
+      readEvidenceLog().find((row) => row.ev === "plugin_load"),
+    ).toMatchObject({
+      capture: "on",
+      capture_triggers: "[idle]",
+      capture_model_policy: "session_only",
+      capture_every_n_turns: "5",
+      capture_extra_inference: "true",
+    });
     const observed = { callID: "c", tool: "read", text: "visible" };
     expect(
       await h.context("reader", { observedResults: [observed] }),

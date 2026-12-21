@@ -173,6 +173,19 @@ export type CaptureHealthState =
 
 export interface CaptureHealth {
   state: CaptureHealthState;
+  ambiguousSetup?: boolean;
+  settings?: {
+    policy:
+      | "explicit"
+      | "session_then_host_default"
+      | "session_then_host_lookup"
+      | "session_only";
+    triggers: string;
+    timeoutMs: number;
+    every: number;
+    onCompact: boolean;
+  };
+  lastNoModel?: string;
   /** Promoted capture rows in the window. */
   rows: number;
   /**
@@ -281,6 +294,13 @@ export function captureHealth(
   const cutoff = new Date(now - days * 86_400_000).toISOString();
   let state: CaptureHealthState = "unknown";
   let newestHeartbeat = "";
+  let newestInstance = "";
+  let ambiguousSetup = false;
+  let newestSequence = 0;
+  let newestHeartbeatLine = "";
+  let settings: CaptureHealth["settings"];
+  let lastNoModel = "";
+  let lastOtherOutcome = "";
   let rows = 0;
   let blocked = 0;
   let passes = 0;
@@ -318,14 +338,64 @@ export function captureHealth(
       // state SOME version named, so it counts.
       const captureValue = String(f.capture ?? "");
       if (captureValue !== "") heartbeatSeen = true;
-      if (ts >= newestHeartbeat) {
+      // Only the writer that owns a counter can order its setups. A tie
+      // across writers stays ambiguous until a strictly newer heartbeat.
+      const instance = String(f.setup_instance ?? "");
+      if (
+        ts === newestHeartbeat &&
+        newestHeartbeatLine &&
+        line !== newestHeartbeatLine &&
+        (!instance || instance !== newestInstance)
+      ) {
+        ambiguousSetup = true;
+        continue;
+      }
+      const raw = Number(f.setup_seq);
+      const sequence = Number.isSafeInteger(raw) && raw > 0 ? raw : 0;
+      if (
+        ts > newestHeartbeat ||
+        (ts === newestHeartbeat &&
+          (sequence > newestSequence ||
+            (sequence === newestSequence && line > newestHeartbeatLine)))
+      ) {
+        if (ts > newestHeartbeat) ambiguousSetup = false;
         newestHeartbeat = ts;
+        newestInstance = instance;
+        newestSequence = sequence;
+        newestHeartbeatLine = line;
         state = (CAPTURE_STATES as readonly string[]).includes(captureValue)
           ? (captureValue as CaptureHealthState)
           : "unknown";
+        // A newer legacy heartbeat must also clear the previous setup's settings.
+        settings = undefined;
+        const policy = f.capture_model_policy;
+        const timeoutMs = Number(f.capture_request_timeout_ms);
+        const every = Number(f.capture_every_n_turns);
+        const triggers = String(f.capture_triggers ?? "");
+        if (
+          state === "on" &&
+          /^\[idle(?:,compaction)?(?:,turn)?\]$/.test(triggers) &&
+          (policy === "explicit" ||
+            policy === "session_then_host_default" ||
+            policy === "session_then_host_lookup" ||
+            policy === "session_only") &&
+          Number.isSafeInteger(timeoutMs) &&
+          timeoutMs > 0 &&
+          Number.isSafeInteger(every) &&
+          every >= 0 &&
+          (f.capture_on_compact === "true" || f.capture_on_compact === "false")
+        )
+          settings = {
+            policy,
+            triggers: triggers.slice(1, -1).split(",").join(", "),
+            timeoutMs,
+            every,
+            onCompact: f.capture_on_compact === "true",
+          };
       }
       continue;
     }
+    if (ev === "capture_cost" && ts > lastOtherOutcome) lastOtherOutcome = ts;
     if (ev === "capture_lag") {
       // Completion receipt: the model call finished whether or not it found
       // candidates. Execution evidence on its own ( F1).
@@ -405,6 +475,11 @@ export function captureHealth(
     }
     if (!ev.startsWith("auto_capture_")) continue;
     if (ts && ts < cutoff) continue;
+    // A missing model explains an arrival without starting or closing a call.
+    if (ev === "auto_capture_refused" && f.reason === "no_model") {
+      if (ts > lastNoModel) lastNoModel = ts;
+      if (ts > lastSkipped) lastSkipped = ts;
+    } else if (ts > lastOtherOutcome) lastOtherOutcome = ts;
     // A deliberate skip accounts for the arrival that preceded it, so its
     // timestamp bounds `arrivedWithoutStart` below. Everything else this
     // tail does (rows, blocked, passes, `lastFired`) is unchanged.
@@ -480,8 +555,17 @@ export function captureHealth(
   // `lastFired` misread this whole line exists to prevent.
   const lastOutcome =
     lastStarted && lastStarted > lastSkipped ? lastStarted : lastSkipped;
+  // Advice describes only the latest decision for this harness. Withhold it
+  // when another outcome or setup could have superseded it in the same ms.
+  const adviseNoModel =
+    lastNoModel > newestHeartbeat &&
+    lastNoModel > (lastStarted ?? "") &&
+    lastNoModel > (lastExecuted ?? "") &&
+    lastNoModel > lastOtherOutcome;
   return {
-    state,
+    state: ambiguousSetup ? "unknown" : state,
+    ...(ambiguousSetup ? { ambiguousSetup } : settings ? { settings } : {}),
+    ...(adviseNoModel ? { lastNoModel } : {}),
     rows,
     blocked,
     passes,
