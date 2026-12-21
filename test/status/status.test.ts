@@ -617,6 +617,143 @@ describe("captureHealth", () => {
     expect(captureHealth([...lines].reverse()).state).toBe("off");
   });
 
+  const setup = (ts: string, policy: string) =>
+    formatLine({
+      ev: "plugin_load",
+      ts,
+      capture: "on",
+      capture_model_policy: policy,
+      capture_triggers: "[idle]",
+      capture_request_timeout_ms: 60000,
+      capture_every_n_turns: 0,
+      capture_on_compact: false,
+    });
+
+  test("only the newest setup can describe a capture policy, and only known policies render", () => {
+    const first = setup("2026-01-01T00:00:00.000Z", "session_only");
+    const later = "2026-01-02T00:00:00.000Z";
+    const report = captureLines(captureHealth([first])).join("\n");
+    expect(report).toContain("session model");
+    expect(report).not.toContain("host default");
+    expect(report).toContain("Eligible triggers (idle)");
+    for (const latest of [hb("on", later), setup(later, "PRIVATE_INPUT")]) {
+      for (const lines of [
+        [first, latest],
+        [latest, first],
+      ]) {
+        const health = captureHealth(lines);
+        expect(health.settings).toBeUndefined();
+        expect(captureLines(health).join("\n")).not.toContain("PRIVATE_INPUT");
+      }
+    }
+  });
+
+  test("same-millisecond setups use numeric sequence within one instance", () => {
+    const ts = new Date().toISOString();
+    const older = hb("on", ts);
+    const newer = hb("off", ts);
+    const sequenced = [
+      older + " setup_instance=a setup_seq=9",
+      newer + " setup_instance=a setup_seq=10",
+    ];
+    expect(captureHealth(sequenced).state).toBe("off");
+    expect(captureHealth([...sequenced].reverse()).state).toBe("off");
+  });
+
+  test("tied setups from different or unidentified instances withhold state and settings", () => {
+    const ts = "2026-01-01T00:00:00.000Z";
+    const on = setup(ts, "explicit");
+    const off = hb("off", ts);
+    const active = on + " setup_instance=a setup_seq=99";
+    const other = off + " setup_instance=b setup_seq=1";
+    const later = hb("on", "2026-01-01T00:00:00.001Z");
+    expect(captureHealth([active, active]).settings?.policy).toBe("explicit");
+    for (const tied of [
+      [active, other],
+      [active, other, on + " setup_instance=a setup_seq=100"],
+      [active, on + " setup_instance=b setup_seq=99"],
+      [active, off],
+      [on + " setup_seq=99", off + " setup_seq=1"],
+      [on, off],
+    ]) {
+      for (const lines of [tied, [...tied].reverse()]) {
+        const health = captureHealth(lines);
+        expect(health.state).toBe("unknown");
+        expect(health.settings).toBeUndefined();
+        expect(captureLines(health).join("\n")).toContain("same timestamp");
+        expect(captureHealth([...lines, later])).toEqual(
+          captureHealth([later]),
+        );
+        expect(captureHealth([later, ...lines])).toEqual(
+          captureHealth([later]),
+        );
+      }
+    }
+  });
+
+  test("a heartbeat tied with a no-model refusal withholds the advice", () => {
+    const ts = new Date().toISOString();
+    const missing = ac("refused", ts) + " reason=no_model";
+    const restart = hb("on", ts);
+    for (const lines of [
+      [restart, missing],
+      [missing, restart],
+    ]) {
+      expect(captureHealth(lines).lastNoModel).toBeUndefined();
+    }
+  });
+
+  test("a later skip or outcome retires no-model advice in either file order", () => {
+    const now = Date.now();
+    const before = new Date(now - 2000).toISOString();
+    const ts = new Date(now - 1000).toISOString();
+    const later = new Date(now).toISOString();
+    const missing = ac("refused", ts) + " reason=no_model";
+    const setup = hb("on", before);
+    const health = captureHealth([setup, missing, ac("seen", later)]);
+    expect(health.lastNoModel).toBe(ts);
+    expect(health.blocked).toBe(1);
+    expect(health.lastFired).toBe(ts);
+    for (const outcome of [
+      ac("skipped", later) + " reason=transcript_too_thin model=demo/ready",
+      ac("refused", later) + " reason=insufficient_host_grant",
+      ac("start", later),
+      ac("finish", later) + " reason=completed",
+      formatLine({ ev: "capture_lag", ts: later, session: "ses_x" }),
+      formatLine({ ev: "capture_cost", ts: later, session: "ses_x" }),
+      ac("skipped", ts) + " reason=transcript_too_thin",
+    ]) {
+      for (const lines of [
+        [setup, missing, outcome],
+        [outcome, missing, setup],
+      ]) {
+        const next = captureHealth(lines);
+        expect(next.lastNoModel).toBeUndefined();
+        expect(captureLines(next).join("\n")).not.toContain("Set captureModel");
+      }
+    }
+  });
+
+  test("a new setup clears stale no-model advice regardless of file order", () => {
+    const now = Date.now();
+    const missing = formatLine({
+      ev: "auto_capture_refused",
+      ts: new Date(now - 1000).toISOString(),
+      reason: "no_model",
+    });
+    const restart = hb("on", new Date(now).toISOString());
+    for (const lines of [
+      [restart, missing],
+      [missing, restart],
+    ]) {
+      const health = captureHealth(lines);
+      expect(health.lastNoModel).toBeUndefined();
+      expect(captureLines(health).join("\n")).not.toContain(
+        "no model available",
+      );
+    }
+  });
+
   test("armed with zero capture rows is inert", () => {
     const h = captureHealth([hb("on", new Date().toISOString())]);
     expect(h.state).toBe("on");

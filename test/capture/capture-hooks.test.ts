@@ -9,9 +9,12 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { resetCaptureCursors } from "../../src/capture/policy.ts";
 import { guarded } from "../../src/core/hooks.ts";
+import { formatLine } from "../../src/core/logfmt/format.ts";
 import { resetState } from "../../src/core/state.ts";
 import { setRepoScope } from "../../src/identity/repokey.ts";
 import { resetCaptureCooldowns, resetSessionModels } from "../../src/index.ts";
+import { captureHealth } from "../../src/status/metrics.ts";
+import { captureLines } from "../../src/status/report.ts";
 import { loadAll } from "../../src/store/files/load.ts";
 import { loadPlugin } from "../harness.ts";
 import { readEvidenceLog as evidence, sleep } from "../helpers/logfmt.ts";
@@ -176,6 +179,8 @@ describe("capture model inheritance", () => {
       (l) => l.ev === "auto_capture_start" && l.sid === "ses-inherit",
     );
     expect(String(start?.model)).toBe("fake/session-model");
+    expect(start?.model_source).toBe("session");
+    expect(start?.default_reason).toBeUndefined();
     await loaded.cleanup();
   });
 
@@ -201,7 +206,45 @@ describe("capture model inheritance", () => {
       (l) => l.ev === "auto_capture_start" && l.sid === "ses-default",
     );
     expect(String(start?.model)).toBe("host/default-model");
+    expect(start?.model_source).toBe("host_default");
+    expect(start?.default_reason).toBe("no_recorded_session_model");
     await loaded.cleanup();
+  });
+
+  test("a sampling lock records core selection even when the session supplies the wire model", async () => {
+    const loaded = await loadCapturePlugin({
+      generateOverrides: {
+        options: { temperature: 0, reasoning_effort: "none" },
+      },
+    });
+    try {
+      await waitFor(() => loaded.capture.events.subscribeCalls === 2);
+      loaded.capture.modelDefault = {
+        providerID: "host",
+        modelID: "default-model",
+      };
+      loaded.capture.context.messages = [
+        { role: "user", content: "x".repeat(300) },
+      ];
+      loaded.capture.generate.response = "[]";
+      loaded.capture.events.push({
+        type: "session.execution.succeeded",
+        data: { sessionID: "ses-lock" },
+      });
+      await waitFor(() => loaded.capture.generate.calls.length === 1);
+      expect(loaded.capture.generate.calls[0]?.model).toBeUndefined();
+      expect(
+        evidence().find((l) => l.ev === "plugin_load")?.capabilities,
+      ).toContain("session.generate");
+      expect(
+        evidence().find((l) => l.ev === "auto_capture_start"),
+      ).toMatchObject({
+        model: "host/default-model",
+        model_source: "host_default",
+      });
+    } finally {
+      await loaded.cleanup();
+    }
   });
 
   test("neither session ref nor host default: skip with reason=no_model, no tokens spent", async () => {
@@ -221,6 +264,13 @@ describe("capture model inheritance", () => {
     );
     expect(loaded.capture.generate.calls.length).toBe(0);
     expect(loaded.capture.context.calls.length).toBe(0);
+    expect(evidence().find((l) => l.reason === "no_model")?.model_source).toBe(
+      "unavailable",
+    );
+    expect(evidence().some((l) => l.ev === "auto_capture_start")).toBe(false);
+    const health = captureHealth(evidence().map(formatLine));
+    expect(health.arrivedWithoutStart).toBe(false);
+    expect(captureLines(health).join("\n")).toContain("no model available");
     await loaded.cleanup();
   });
 
@@ -250,6 +300,10 @@ describe("capture model inheritance", () => {
       providerID: "explicit",
       id: "model",
     });
+    const start = evidence().find((l) => l.ev === "auto_capture_start");
+    expect(start?.model).toBe("explicit/model");
+    expect(start?.model_source).toBe("explicit");
+    expect(start?.default_reason).toBeUndefined();
     await loaded.cleanup();
   });
 
@@ -332,6 +386,10 @@ describe("plugin_load heartbeat", () => {
     const loaded = await loadCapturePlugin({});
     const line = heartbeat();
     expect(line?.capture).toBe("on");
+    expect(line?.capture_model_policy).toBe("session_then_host_default");
+    expect(line?.capture_request_timeout_ms).toBe("60000");
+    expect(line?.capture_every_n_turns).toBe("5");
+    expect(line?.capture_triggers).toBe("[idle,compaction,turn]");
     expect(String(line?.subscribed)).toContain("session.execution.succeeded");
     expect(typeof line?.version).toBe("string");
     // Which COPY is live. Version cannot answer this: a checkout and the
@@ -345,16 +403,74 @@ describe("plugin_load heartbeat", () => {
   test("autoCapture false: capture=off, the one opt-out", async () => {
     const loaded = await loadCapturePlugin({ autoCapture: false });
     expect(heartbeat()?.capture).toBe("off");
+    expect(heartbeat()?.capture_triggers).toBe("[]");
+    expect(heartbeat()?.capture_request_timeout_ms).toBeUndefined();
     await loaded.cleanup();
   });
 
   test("armed with a bad model: capture=invalid_model, not silence", async () => {
+    const warn = spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const loaded = await loadCapturePlugin({
+        captureModel: "PRIVATE_INVALID_MODEL",
+      });
+      await loaded.cleanup();
+      expect(heartbeat()?.capture).toBe("invalid_model");
+      expect(JSON.stringify([warn.mock.calls, heartbeat()])).not.toContain(
+        "PRIVATE_INVALID_MODEL",
+      );
+      expect(JSON.stringify(warn.mock.calls)).toContain("captureModel");
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  test("a setup advertises the active controls once without echoing inputs", async () => {
     const loaded = await loadCapturePlugin({
-      autoCapture: true,
-      captureModel: "no-slash-model",
+      captureModel: "fake/pinned",
+      captureRequestTimeoutMs: 12345,
+      captureEveryNTurns: 0,
+      captureOnCompact: false,
+      unrelated: "PRIVATE_CONFIG",
     });
-    expect(heartbeat()?.capture).toBe("invalid_model");
-    await loaded.cleanup();
+    try {
+      await waitFor(() => loaded.capture.events.subscribeCalls === 2);
+      loaded.capture.context.messages = [
+        { role: "user", content: "PRIVATE_PROMPT".repeat(25) },
+      ];
+      loaded.capture.generate.response = "PRIVATE_ANSWER";
+      for (const sid of ["one", "two"]) {
+        loaded.capture.events.push({
+          type: "session.execution.succeeded",
+          data: { sessionID: sid },
+        });
+      }
+      await waitFor(
+        () =>
+          evidence().filter((l) => l.ev === "auto_capture_finish").length === 2,
+      );
+      const decisions = evidence().filter(
+        (l) => l.ev === "plugin_load" || l.ev === "auto_capture_start",
+      );
+      expect(decisions.filter((l) => l.ev === "plugin_load")).toHaveLength(1);
+      expect(decisions).toHaveLength(3);
+      expect(JSON.stringify(decisions)).not.toContain("PRIVATE_");
+      expect(heartbeat()?.capture_triggers).toBe("[idle]");
+      const lines = captureLines(captureHealth(decisions.map(formatLine))).join(
+        "\n",
+      );
+      for (const phrase of [
+        "extra model call",
+        "autoCapture",
+        "configured captureModel",
+        "captureOnCompact=false",
+        "captureRequestTimeoutMs=12345",
+        "captureEveryNTurns=0",
+      ])
+        expect(lines).toContain(phrase);
+    } finally {
+      await loaded.cleanup();
+    }
   });
 
   test("armed correctly: capture=on with all three capabilities present", async () => {
