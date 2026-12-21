@@ -65,11 +65,8 @@ export function evidenceFileFor(date?: string): string | null {
   return file;
 }
 
-// Credential scrub at the evidence WRITE boundary. Evidence fields routinely
-// carry caller-authored prose (gate reasons, block reasons, review notes) and
-// tool-derived summaries; a recognized credential must not persist in the
-// durable log no matter which line carried it. redactSecrets is a
-// no-op on ordinary text (ids, hashes, paths, counts).
+// Scrub credentials in remaining free-text fields such as review notes.
+// Ordinary tool output and provider messages must be omitted by the caller.
 function scrubFields(fields: Record<string, unknown>): Record<string, unknown> {
   const out: Record<string, unknown> = {};
   for (const [key, value] of Object.entries(fields)) {

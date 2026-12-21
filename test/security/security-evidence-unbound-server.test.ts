@@ -77,7 +77,7 @@ test("new evidence from an unresolved server session is not global to other sess
   });
   const raw = readFileSync(join(evidenceDir(), `${dateStr()}.logfmt`), "utf8");
   expect(raw).toContain("sid=ses-unresolved-a"); // the audit identity it DID name
-  expect(raw).toContain("UNRESOLVED_A_CONFIDENTIAL_RESULT"); // evidence still lands — data, not injected
+  expect(raw).not.toContain("UNRESOLVED_A_CONFIDENTIAL_RESULT");
 
   rememberSessionDir("ses-b", b);
   const res = await p.tools.memory_evidence.execute(
@@ -85,14 +85,14 @@ test("new evidence from an unresolved server session is not global to other sess
     { sessionID: "ses-b", id: "evidence-b" },
   );
   const out = String((res as { content?: string }).content ?? "");
-  expect(out).not.toContain("UNRESOLVED_A_CONFIDENTIAL_RESULT");
+  expect(out).not.toContain("sid=ses-unresolved-a");
   // And A itself still reads its own line — private to the session, not lost.
   const own = await p.tools.memory_evidence.execute(
     { ev: "tool_result" },
     { sessionID: "ses-unresolved-a", id: "evidence-a" },
   );
   expect(String((own as { content?: string }).content ?? "")).toContain(
-    "UNRESOLVED_A_CONFIDENTIAL_RESULT",
+    "sid=ses-unresolved-a",
   );
 });
 
@@ -114,12 +114,12 @@ test("unresolved server-session evidence never borrows another instance's repo s
   const raw = readFileSync(join(evidenceDir(), `${dateStr()}.logfmt`), "utf8");
   expect(raw).toContain("sid=ses-unresolved-a");
   // A's OWN line must not carry B's repo stamp. Scan A's line, not the whole
-  // file: instance B's own boot records (session-less writes) legitimately
-  // stamp B's repository, and they share the day file — the reviewers'
-  // smoking-gun line is the one that carries A's marker.
+  // file: instance B's own boot records legitimately stamp B's repository.
   const aLine = raw
     .split("\n")
-    .find((l) => l.includes("UNRESOLVED_A_WRONG_REPO_RESULT"));
+    .find(
+      (l) => l.includes("ev=tool_result") && l.includes("sid=ses-unresolved-a"),
+    );
   expect(aLine).toBeDefined();
   expect(aLine).not.toContain(`repo=${resolveRepo(b).key}`);
   const res = await pb.tools.memory_evidence.execute(
@@ -127,5 +127,5 @@ test("unresolved server-session evidence never borrows another instance's repo s
     { sessionID: "ses-b", id: "evidence-b" },
   );
   const out = String((res as { content?: string }).content ?? "");
-  expect(out).not.toContain("UNRESOLVED_A_WRONG_REPO_RESULT");
+  expect(out).not.toContain("sid=ses-unresolved-a");
 });

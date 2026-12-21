@@ -19,6 +19,7 @@ import {
 } from "../capture/request.ts";
 import { cmpTs } from "../core/cmp-ts.ts";
 import { evidenceDir } from "../core/config/paths.ts";
+import type { guarded as Guarded } from "../core/hooks.ts";
 import { session, setCurrent } from "../core/state.ts";
 import {
   AUTO_CAPTURE_TAG,
@@ -114,11 +115,7 @@ import {
 interface CaptureDependencies {
   instanceDir: string | undefined;
   gateContext: (sid?: string) => GateContext;
-  guarded: (
-    name: string,
-    fn: () => Promise<void>,
-    reportable?: () => boolean,
-  ) => Promise<void>;
+  guarded: typeof Guarded;
   /**
    * Fix A (FINDINGS 2026-11-08 §4b): called after a guided row is promoted,
    * so every tracked session recomputes its epoch and the NEXT request of
@@ -518,11 +515,6 @@ export function configureAutoCapture(
             pass,
           );
         } catch (error) {
-          // Classify BEFORE the bucket decision: a provider refusal names
-          // its own condition; an error that matches no pattern stays in
-          // capture_threw, and only a classified refusal may suppress.
-          const mirrored =
-            error instanceof CaptureRequestError ? "" : safeErrorMessage(error);
           // Only what the provider call itself threw is a provider refusal:
           // a transcript-read or preparation failure never reached the
           // provider, and blaming its credentials for that would suspend a
@@ -530,7 +522,7 @@ export function configureAutoCapture(
           const refusal =
             !pass.inProviderCall || error instanceof CaptureRequestError
               ? null
-              : classifyProviderRefusal(mirrored);
+              : classifyProviderRefusal(safeErrorMessage(error));
           reason =
             error instanceof CaptureRequestError
               ? error.reason
@@ -538,14 +530,7 @@ export function configureAutoCapture(
           // Include preparation failures, even when generation never started.
           await recordBestEffort(
             "auto_capture_refused",
-            {
-              session: sid,
-              trigger,
-              reason,
-              ...(error instanceof CaptureRequestError
-                ? {}
-                : { error: mirrored }),
-            },
+            { session: sid, trigger, reason },
             true,
             sid,
             gate.evidenceContext,
@@ -564,7 +549,7 @@ export function configureAutoCapture(
           if (!(error instanceof CaptureRequestError)) {
             if (trigger === "compaction") throw error;
             console.warn(
-              `[opencode-self-improvement] auto-capture (${trigger}) hook failed (ignored): ${mirrored}`,
+              `[opencode-self-improvement] auto-capture (${trigger}) hook failed (ignored): ${reason}`,
             );
           }
         } finally {
@@ -1682,31 +1667,17 @@ export function configureAutoCapture(
               );
               opGate = bindCapture(sid);
               await track(runPass(sid, "idle", opGate));
-            } catch (err) {
-              // Teardown is not a capture failure: after cleanup the store may
-              // be gone, and a receipt here would be the ENOENT noise
-              // reports. Admitted-pass failures have already recorded their outcome.
+            } catch {
               if (controller.signal.aborted) return;
-              // The console line is the primary trace and the receipt is the
-              // copy: when the evidence log is the broken channel, the receipt
-              // below cannot land and the underlying failure would vanish with
-              // it — the counter names only the receipt event, not its cause.
-              // ONE rendering feeds both, so the two channels of this one
-              // failure cannot diverge in what they expose.
-              const failure = safeErrorMessage(err);
               console.warn(
-                `[opencode-self-improvement] auto-capture (idle) hook failed (ignored): ${failure}`,
+                "[opencode-self-improvement] auto-capture (idle) hook failed (ignored): capture_threw",
               );
-              // Fail-closed for the SESSION, never silent in the store: the
-              // same silence that hid the 2.2.5 shape break would make a
-              // throwing capture indistinguishable from one that never ran.
               await recordBestEffort(
                 "auto_capture_refused",
                 {
                   session: sid ?? "?",
                   trigger: "idle",
                   reason: "capture_threw",
-                  error: failure,
                 },
                 true,
                 sid,
@@ -1793,8 +1764,11 @@ export function configureAutoCapture(
           // before guarded() starts awaiting.
           const opGate = bindCapture(sid);
           return track(
-            guarded("session.compaction (auto-capture)", () =>
-              runPass(sid, "compaction", opGate, messages),
+            guarded(
+              "session.compaction (auto-capture)",
+              () => runPass(sid, "compaction", opGate, messages),
+              undefined,
+              "capture_failed",
             ),
           );
         };
