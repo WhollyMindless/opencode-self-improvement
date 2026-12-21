@@ -350,16 +350,12 @@ function describeError(err: unknown): string {
   }
 }
 
-// The one rendering every channel of ONE failure shares. The console line and
-// the evidence receipt are the same fact on two channels, so they must not
-// carry different privacy guarantees: neither formats the error itself.
 const MIRRORED_ERROR_MAX = 200;
 
 /**
- * A failure as reportable text: message only, credential-scrubbed, capped. Use
- * it for every output that mirrors an error — console, evidence line, counter —
- * and never hand the original object to a surface, because that carries the
- * stack and every unscrubbed field on it.
+ * Limit permitted diagnostic text to the scrubbed message without the stack.
+ * Ordinary private text survives credential redaction. Classify provider
+ * failures locally and report only the reason code.
  */
 export function safeErrorMessage(err: unknown): string {
   return redactSecrets(describeError(err)).slice(0, MIRRORED_ERROR_MAX);
