@@ -594,35 +594,42 @@ afterEach(async () => {
 });
 
 describe("cross-process seat gate", () => {
-  test("a retry due during the idle pass cannot start a second model call", async () => {
-    const child = spawnChild(root, eventsFile, ctrlDir, {
-      sid: "ses-early-retry",
-      holdMs: 400,
-      timeoutMs: 4000,
-      retries: 1,
-      retryGapMs: 25,
-      deadlineMs: CHILD_DEADLINE_MS,
-    });
-    const children = [child];
-    const readiness = await waitForReady(children, ctrlDir, READY_BUDGET_MS);
-    await releaseChildren(children, ctrlDir);
-    const results = await allSettledOrTimeout(children, RUNNER_BUDGET_MS);
-    const events = readEvents(eventsFile);
-    dumpSeatGateDiagnostics(
-      children,
-      results,
-      events,
-      peakConcurrency(events),
-      readiness,
-    );
-    expect(readiness[0].ready).toBe(true);
-    expect(results[0].code).toBe(0);
-    expect(childSummary(results[0])).toMatchObject({
-      passDone: true,
-      modelCalls: 1,
-    });
-    expect(events.map((event) => event.ev)).toEqual(["start", "end"]);
-  }, 45_000);
+  test.each([
+    { name: "during idle admission", holdMs: 400, timeoutMs: 4000 },
+    { name: "after a request timeout", holdMs: 1000, timeoutMs: 500 },
+  ])(
+    "the child withholds a duplicate retry $name",
+    async ({ holdMs, timeoutMs }) => {
+      const child = spawnChild(root, eventsFile, ctrlDir, {
+        sid: "ses-early-retry",
+        holdMs,
+        timeoutMs,
+        retries: CHILD_RETRIES,
+        retryGapMs: 25,
+        deadlineMs: CHILD_DEADLINE_MS,
+      });
+      const children = [child];
+      const readiness = await waitForReady(children, ctrlDir, READY_BUDGET_MS);
+      await releaseChildren(children, ctrlDir);
+      const results = await allSettledOrTimeout(children, RUNNER_BUDGET_MS);
+      const events = readEvents(eventsFile);
+      dumpSeatGateDiagnostics(
+        children,
+        results,
+        events,
+        peakConcurrency(events),
+        readiness,
+      );
+      expect(readiness[0].ready).toBe(true);
+      expect(results[0].code).toBe(0);
+      expect(childSummary(results[0])).toMatchObject({
+        passDone: true,
+        modelCalls: 1,
+      });
+      expect(events.map((event) => event.ev)).toEqual(["start", "end"]);
+    },
+    45_000,
+  );
 
   test("N=1 keeps three processes on one seat at peak concurrency 1 without dropping a pass", async () => {
     const K = 3;

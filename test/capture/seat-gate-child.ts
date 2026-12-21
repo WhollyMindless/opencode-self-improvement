@@ -327,17 +327,15 @@ const deadline = Date.now() + deadlineMs;
 // Idle and cadence can run concurrently. Keep the first retry on its original
 // schedule, but never send it while the idle pass can still take the seat.
 // Later attempts already serialize through the awaited cadence hook.
-if (!released) {
-  // Never released: nothing to race. Fall through to the summary, which
-  // names the missing release.
-} else if (retries > 0 && capture.onTurnCapture) {
-  for (let i = 0; i < retries && !passDone && Date.now() < deadline; i++) {
+const retry = retries > 0 ? capture.onTurnCapture : undefined;
+if (released && retry) {
+  for (let i = 0; i < retries && !passStarted && Date.now() < deadline; i++) {
     await new Promise((resolve) => setTimeout(resolve, retryGapMs));
     while (!idleSettled && Date.now() < deadline) {
       await new Promise((resolve) => setTimeout(resolve, 25));
     }
-    if (passDone || Date.now() >= deadline) break;
-    await capture.onTurnCapture(sid, {
+    if (passStarted || Date.now() >= deadline) break;
+    await retry(sid, {
       sessionID: sid,
       messageID: `${sid}-receipt-${i}`,
       input: 1,
@@ -346,15 +344,17 @@ if (!released) {
       output: 1,
     });
   }
-} else {
+}
+// A request can time out while the fake model is still running. Once a
+// call starts, wait for its end event instead of retrying an admitted pass.
+if (released && (!retry || passStarted)) {
   while (!passDone && Date.now() < deadline) {
     await new Promise((resolve) => setTimeout(resolve, 25));
   }
 }
 // The settle is condition-driven, not a timer: by the time the loop above
-// exits the pass's epilogue is still landing — the runtime releases the seat
-// claim and writes its terminal receipt after passDone flips — and cleanup's
-// abort/drain must not race it. The poller's claimGoneTs is the observable
+// exits the pass's epilogue may still be releasing the seat and writing its
+// terminal receipt. Cleanup must not race it. The poller's claimGoneTs is the observable
 // proof the release reached the database. When no claim was ever observed
 // (a child the runner never released, or a poller that skipped every
 // sample) there is no epilogue to wait for and the settle is a no-op.
