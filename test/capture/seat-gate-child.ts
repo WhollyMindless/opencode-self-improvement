@@ -72,6 +72,7 @@ const GO_WAIT_CAP_MS = 45_000;
 const CLAIM_GONE_BOUND_MS = 2_000;
 
 let modelCalls = 0;
+let idleSettled = false;
 let passDone = false;
 let passStarted = false;
 let startTs: number | null = null;
@@ -220,6 +221,9 @@ const host = {
     const released = await waitForGo();
     if (!released || signal.aborted) return;
     yield { sessionID: sid };
+    // The runtime requests the next event only after awaiting the idle pass,
+    // including an admission deferral that never reached generateText.
+    idleSettled = true;
     // Park until disposal so the process outlives the pass like a real
     // resident server would; cleanup() aborts this.
     await new Promise<void>((resolve) => {
@@ -320,17 +324,18 @@ readyTs = writeMarker(readyFile);
 const released = await waitForGo();
 const deadline = Date.now() + deadlineMs;
 
-// The turn-end loop awaits each pass inline, so by the time the seat fake has
-// finished and returned, this process's pass is complete or nearly so. When
-// retries are configured, the first pass was the idle trigger's — and its
-// cooldown is not refunded — so the retry loop fires turn-cadence receipts
-// (no time cooldown: the counter is the cadence) until a pass completes.
+// Idle and cadence can run concurrently. Keep the first retry on its original
+// schedule, but never send it while the idle pass can still take the seat.
+// Later attempts already serialize through the awaited cadence hook.
 if (!released) {
   // Never released: nothing to race. Fall through to the summary, which
   // names the missing release.
 } else if (retries > 0 && capture.onTurnCapture) {
   for (let i = 0; i < retries && !passDone && Date.now() < deadline; i++) {
     await new Promise((resolve) => setTimeout(resolve, retryGapMs));
+    while (!idleSettled && Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    }
     if (passDone || Date.now() >= deadline) break;
     await capture.onTurnCapture(sid, {
       sessionID: sid,

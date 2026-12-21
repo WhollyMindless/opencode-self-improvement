@@ -71,16 +71,9 @@ const childScript = join(here, "seat-gate-child.ts");
 //     dumps show), so no single attempt can ride out a stranded claim.
 //     Coverage of the serialized queue AND one worst-case stranding comes
 //     from the retry window below, not from one long wait.
-//   - CHILD_RETRY_GAP_MS (2500) exceeds the attempt's 2000 ms wait budget
-//     with margin: the product's in-flight suppression covers cadence
-//     passes, so a receipt fired inside the idle-triggered first pass's
-//     resolution could admit a second pass from the same child; the gap
-//     keeps receipts after that pass's wait window. The resolution bound
-//     beyond the wait window is the hold (400 ms) plus the release's
-//     bounded retry (500 ms) — wall-clock bounded, while the receipt gap
-//     stretches with load, so the 2500 ms gap outruns the bound at any
-//     load above ~1.2x, and at nominal the queue ends early enough that
-//     the pass resolves inside the gap. Each child's modelCalls stays 1.
+//   - CHILD_RETRY_GAP_MS (2500) spaces out admission attempts. The child
+//     also waits for the idle pass to settle before sending a retry, since
+//     a slow admission can leave the first call running beyond the gap.
 //   - CHILD_DEADLINE_MS (18000) covers the worst-case sibling admission:
 //     a stranded claim reaps at its TTL (~9000 ms from the holder's
 //     release), and the next receipt lands up to one retry cycle later
@@ -601,6 +594,36 @@ afterEach(async () => {
 });
 
 describe("cross-process seat gate", () => {
+  test("a retry due during the idle pass cannot start a second model call", async () => {
+    const child = spawnChild(root, eventsFile, ctrlDir, {
+      sid: "ses-early-retry",
+      holdMs: 400,
+      timeoutMs: 4000,
+      retries: 1,
+      retryGapMs: 25,
+      deadlineMs: CHILD_DEADLINE_MS,
+    });
+    const children = [child];
+    const readiness = await waitForReady(children, ctrlDir, READY_BUDGET_MS);
+    await releaseChildren(children, ctrlDir);
+    const results = await allSettledOrTimeout(children, RUNNER_BUDGET_MS);
+    const events = readEvents(eventsFile);
+    dumpSeatGateDiagnostics(
+      children,
+      results,
+      events,
+      peakConcurrency(events),
+      readiness,
+    );
+    expect(readiness[0].ready).toBe(true);
+    expect(results[0].code).toBe(0);
+    expect(childSummary(results[0])).toMatchObject({
+      passDone: true,
+      modelCalls: 1,
+    });
+    expect(events.map((event) => event.ev)).toEqual(["start", "end"]);
+  }, 45_000);
+
   test("N=1 keeps three processes on one seat at peak concurrency 1 without dropping a pass", async () => {
     const K = 3;
     const children: ChildHandle[] = [];
