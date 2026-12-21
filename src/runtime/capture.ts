@@ -682,6 +682,8 @@ export function configureAutoCapture(
         pass: CapturePass,
       ): Promise<void> {
         const captureGate = gate;
+        // A compaction seed is already frozen when model lookup begins.
+        const seedOrder = seeded.length >= 200 ? ++captureOrder : undefined;
         const binding = sessionBindingToken(sid);
         const bindingChanged = () => {
           if (sessionBindingToken(sid) === binding) return false;
@@ -730,21 +732,14 @@ export function configureAutoCapture(
               sid,
               captureGate.evidenceContext,
             );
-            let timer: ReturnType<typeof setTimeout> | undefined;
-            try {
-              const expired = new Promise<null>((resolve) => {
-                timer = setTimeout(() => resolve(null), seatWaitBudgetMs);
-              });
-              const result = await pass.request.run(() =>
-                Promise.race([active, expired]),
-              );
-              seatWaitBudgetMs -= Math.ceil(performance.now() - started);
-              if (result === null || seatWaitBudgetMs <= 0 || bindingChanged())
-                return;
-              prior = result;
-            } finally {
-              clearTimeout(timer);
-            }
+            const result = await pass.request.waitForAdmission(
+              active,
+              seatWaitBudgetMs,
+            );
+            seatWaitBudgetMs -= Math.ceil(performance.now() - started);
+            if (result === null || seatWaitBudgetMs <= 0 || bindingChanged())
+              return;
+            prior = result;
           }
           const { promise, resolve } = Promise.withResolvers<
             LiveWindow | undefined
@@ -810,7 +805,7 @@ export function configureAutoCapture(
         // the expensive artifact the gate saves — the capture model call —
         // is still saved.
         // Compaction can finish ahead of a live pass, even with a shorter transcript.
-        const order = ++captureOrder;
+        const order = seedOrder ?? ++captureOrder;
         const cursor = captureCursor(sid);
         let transcript = seeded;
         let msgs = seededMsgs;
@@ -827,7 +822,7 @@ export function configureAutoCapture(
         // the offset names a transcript that does not exist, so
         // the window below is the whole context, mined from the beginning.
         let deltaRestart = false;
-        if (transcript.length < 200) {
+        if (seedOrder === undefined) {
           msgs = await pass.request.run(() => readTranscript(sid));
           if (bindingChanged()) return;
           readMsgs = msgs;
@@ -1735,11 +1730,9 @@ export function configureAutoCapture(
           captureGate.evidenceContext,
           modelTag,
         );
-        // the window is consumed. Advance when a capture RAN, whatever it
-        // found — zero candidates is an answer, and re-mining an answered
-        // window every turn is precisely the cost this cursor exists to remove.
-        // A skip returns early and leaves the cursor where it was, so the next
-        // signal-bearing turn still mines everything since the last real pass.
+        // A decoded empty list consumes the window. Leave failed live
+        // windows available to a waiting trigger, including in delta mode.
+        if (pass.live && (!decoded || writeFailed)) return;
         if (sessionBindingToken(sid) !== binding) return;
         if (captureDelta || captureOnSignal) {
           // A window is consumed by the pass that mined it. A seeded payload or
@@ -1758,14 +1751,7 @@ export function configureAutoCapture(
             order,
           );
         }
-        if (
-          !captureDelta &&
-          pass.live &&
-          msgs &&
-          modelTag &&
-          decoded &&
-          !writeFailed
-        ) {
+        if (!captureDelta && pass.live && msgs && modelTag) {
           pass.consumed = {
             turn: turns,
             findings: findingsTotal,

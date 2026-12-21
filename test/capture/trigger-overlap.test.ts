@@ -49,9 +49,17 @@ const extra = {
 
 function fixture(
   options: Record<string, unknown> = {},
-  firstAnswer = "[]",
-  failWrite = false,
-  waiterTimeout?: number,
+  {
+    firstAnswer = "[]",
+    failWrite = false,
+    waiterTimeout,
+    lookup,
+  }: {
+    firstAnswer?: string;
+    failWrite?: boolean;
+    waiterTimeout?: number;
+    lookup?: MemoryCaptureHost["defaultModel"];
+  } = {},
 ) {
   const dir = join(root, "repo");
   mkdirSync(dir);
@@ -86,7 +94,7 @@ function fixture(
       }
       return "[]";
     },
-    defaultModel: () => ({ providerID: "test", id: "capture" }),
+    defaultModel: lookup ?? (() => ({ providerID: "test", id: "capture" })),
   };
   const register = (source: MemoryCaptureHost, settings = options) =>
     configureAutoCapture(source, settings, {
@@ -304,40 +312,45 @@ test("a gate failure recorded while waiting reaches the next prompt", async () =
     await f.cleanup();
   }
 });
-test("a truncated reply leaves the overlap available for retry", async () => {
-  const f = fixture({}, '[{"type":');
-  try {
-    await f.overlap("turn");
-    expect(f.prompts).toHaveLength(2);
-  } finally {
-    await f.cleanup();
-  }
-});
-test("a failed write leaves the overlap available for retry", async () => {
-  const f = fixture(
-    {},
-    JSON.stringify([
+for (const captureDelta of [false, true]) {
+  test(`a truncated reply allows a retry (delta ${captureDelta})`, async () => {
+    const f = fixture({ captureDelta }, { firstAnswer: '[{"type":' });
+    try {
+      await f.overlap("turn");
+      expect(f.prompts).toHaveLength(2);
+    } finally {
+      await f.cleanup();
+    }
+  });
+  test(`a failed write allows a retry (delta ${captureDelta})`, async () => {
+    const f = fixture(
+      { captureDelta },
       {
-        type: "context",
-        scope: "archive",
-        content: "The archive keeps fourteen days of tarballs.",
-        status: "settled",
+        firstAnswer: JSON.stringify([
+          {
+            type: "context",
+            scope: "archive",
+            content: "The archive keeps fourteen days of tarballs.",
+            status: "settled",
+          },
+        ]),
+        failWrite: true,
       },
-    ]),
-    true,
-  );
-  try {
-    await f.overlap("idle");
-    expect(ev(readEvidenceLog(), "auto_capture_refused")[0]?.reason).toContain(
-      "fixture write failure",
     );
-    expect(f.prompts).toHaveLength(2);
-  } finally {
-    await f.cleanup();
-  }
-});
+    try {
+      await f.overlap("idle");
+      expect(
+        ev(readEvidenceLog(), "auto_capture_refused")[0]?.reason,
+      ).toContain("fixture write failure");
+      expect(f.prompts).toHaveLength(2);
+    } finally {
+      await f.cleanup();
+    }
+  });
+}
+
 test("a waiting trigger defers before consuming the whole request timeout", async () => {
-  const f = fixture({}, "[]", false, 500);
+  const f = fixture({}, { waiterTimeout: 500 });
   try {
     f.idle.resolve();
     await f.started.promise;
@@ -365,4 +378,37 @@ test("a move during generation cannot publish the old binding's cursor", async (
     await f.cleanup();
   }
   expect(captureCursor("writer").msgs).toBe(0);
+});
+
+test("a delayed seeded lookup cannot overwrite a newer live cursor", async () => {
+  const looking = Promise.withResolvers<void>();
+  const proceed = Promise.withResolvers<void>();
+  let first = true;
+  const f = fixture(
+    { captureDelta: true, captureSeatLimit: 0 },
+    {
+      lookup: async () => {
+        if (first) {
+          first = false;
+          looking.resolve();
+          await proceed.promise;
+        }
+        return { providerID: "test", id: "capture" };
+      },
+    },
+  );
+  try {
+    const seed = f.compact?.("writer", [...original, extra]);
+    await looking.promise;
+    f.release.resolve();
+    for (let i = 0; i < 5; i++) await f.tick();
+    expect(captureCursor("writer").msgs).toBe(2);
+    proceed.resolve();
+    await seed;
+    expect(f.prompts).toHaveLength(2);
+    expect(captureCursor("writer").msgs).toBe(2);
+  } finally {
+    proceed.resolve();
+    await f.cleanup();
+  }
 });
