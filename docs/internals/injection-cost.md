@@ -10,6 +10,16 @@ Every figure here is bytes on a synthetic workload: not tokens, not a bill.
 The epoch mechanism, the deterministic byte workload behind the injection
 claim, and a provider audit reported by its author.
 
+After compaction, a tool loop can request context several times before the
+next user prompt. The first such request selects a fresh set of open threads.
+Later requests keep that set and its convergence summary through additions
+and verified updates by the same session, including settling a thread.
+Each delivery still checks visibility, edits, removals and certificates.
+Withdrawing a thread does not reveal unrelated additions by another session.
+The next prompt selects from the live store and starts a new epoch. No
+pre-compaction relevance block or session fact carries over, even if a
+pending refresh finishes after compaction.
+
 - **Section-frozen injection.** The whole memory section — standing digest, open-thread frontier, relevance block — is computed once per epoch and delivered byte-identically until something the model actually needs changes. The epoch's authority is the **rendered bytes**, not the store fingerprint: a promoted row that changes nothing visible costs no cache bust.
 - **Writes already in the conversation can keep the prefix stable.** The plugin checks whether the frozen bytes still render after removing the session's own additions. For a successful `memory_update` by the same session, it can also restore the predecessor in that comparison. This applies when the predecessor was in the relevance block and the update leaves the frontier and riding set in place. A new session sees the corrected store. A blocklist entry, redaction, or intervening edit invalidates the update evidence, and prompt changes can still select different rows. Save a memory with the `no-cache-freeze` tag to have its corrections refresh the prefix immediately.
 - **Foreign writes are pulled, not pushed.** The injected block is this session's own view. A row written by another session — a subagent, a sibling worker, the main thread — is not pushed into the prefix; it reaches a session through `memory_recall`, which reads the live store. Moving the prefix for another session's write would re-bill the cache to show a fact the session neither produced nor was isolated to see, and with several subagents on one repo that is a constant stream of busts. Edits to a row already in the block — retirement, redaction, blocklisting — still move the prefix, so a correction is never silently frozen; only post-freeze foreign *additions* are held out. Pinned by `test/inject/cache-stable-block.test.ts` and `test/inject/epoch.test.ts`.

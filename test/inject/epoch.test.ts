@@ -7,7 +7,7 @@
 // capped to a character budget at whole-line boundaries. Hermetic: temp
 // OPENCODE_MEMORY_DIR / OPENCODE_COMMANDS_DIR, nothing touches the real
 // store.
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import {
   appendFileSync,
   mkdirSync,
@@ -17,6 +17,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import * as triggers from "../../src/capture/triggers.ts";
 import {
   afterTool,
   evidenceCalls,
@@ -33,12 +34,14 @@ import {
 import { SESSION_CAP } from "../../src/core/lru.ts";
 import { resetState, setCurrent } from "../../src/core/state.ts";
 import { runWriteGate, type WriteCandidate } from "../../src/gate/gate.ts";
-import { rememberSessionDir } from "../../src/identity/repokey.ts";
+import { rememberSessionDir, resolveRepo } from "../../src/identity/repokey.ts";
 import { capToBudget } from "../../src/inject/budget.ts";
+import { createInjectionEpochs } from "../../src/inject/epochs.ts";
 import { storeVersion } from "../../src/inject/version.ts";
 import { cacheLines } from "../../src/status/report.ts";
 import { readStatus } from "../../src/status/write.ts";
 import { addBlock, removeBlock } from "../../src/store/blocklist.ts";
+import * as storeFiles from "../../src/store/files/load.ts";
 import { loadAll } from "../../src/store/files/load.ts";
 import { snapshotFiles } from "../../src/store/files/snapshots.ts";
 import { markSuperseded } from "../../src/store/files/supersede.ts";
@@ -195,6 +198,7 @@ async function updateDeployment(
   sid: string,
   target: string,
   content: string,
+  status?: "open" | "settled",
 ): Promise<string> {
   const call = `update-${target}`;
   await afterTool(
@@ -202,17 +206,27 @@ async function updateDeployment(
     { output: "1 match" },
   );
   const update = await loaded.tools.memory_update.execute(
-    { type: "pattern", scope: "deploy", query: target, content },
+    { type: "pattern", scope: "deploy", query: target, content, status },
     { sessionID: sid, id: call },
   );
   expect(update.content).toStartWith("Updated pattern in deploy");
   const rows = await loadAll();
   const successor = rows.find((row) => row.content === content);
   if (!successor) throw new Error("Expected a durable replacement");
+  if (status) expect(successor.status).toBe(status);
   expect(rows.find((row) => row.ts === target)?.superseded_by).toBe(
     successor.ts,
   );
   return successor.ts;
+}
+
+function testEpochs(noteHits: () => Promise<void> = async () => {}) {
+  return createInjectionEpochs({
+    budget: 1200,
+    frontierBudget: 3600,
+    measuredTurns: new Map(),
+    noteHits,
+  });
 }
 
 describe("epoch freeze (cache-safe injection)", () => {
@@ -409,6 +423,456 @@ describe("epoch freeze (cache-safe injection)", () => {
     expect(after).not.toContain("azuki");
     expect(after).not.toBe(first);
   });
+
+  test("post-compaction deliveries hold additions and chained updates until a prompt", async () => {
+    const sid = "ses-continued";
+    const loaded = await loadPlugin(liveRoot);
+    const before =
+      "The widget deployment uses the blue release lane for staging.";
+    const after =
+      "The widget deployment uses the green release lane for staging.";
+    const latest =
+      "The widget deployment uses the silver release lane for staging.";
+    const extra = "The warehouse catalog labels are printed on cardstock.";
+    const id = await rememberAs(sid, "pattern", "deploy", before, "open");
+    await deliveredBlock(loaded, sid, "widget deployment");
+    await loaded.sessionHooks.compaction({ sessionID: sid });
+    const frozen = await deliveredSystem(loaded, sid);
+    expect(frozen).toContain(before);
+    expect(frozen).not.toContain("## Relevant durable memory");
+    await rememberAs(sid, "context", "catalog", extra, "open");
+    expect(await deliveredSystem(loaded, sid)).toBe(frozen);
+    const next = await updateDeployment(loaded, sid, id, after);
+    expect(await deliveredSystem(loaded, sid)).toBe(frozen);
+    await updateDeployment(loaded, sid, next, latest);
+    expect(await deliveredSystem(loaded, sid)).toBe(frozen);
+    expect(epochRecomputes(sid).map((e) => e.reason)).toEqual(["first"]);
+    expect(await deliveredBlock(loaded, sid, "widget deployment")).toContain(
+      latest,
+    );
+    const resumed = await deliveredSystem(loaded, sid);
+    expect(resumed).toContain(extra);
+    expect(resumed).not.toContain(before);
+    expect(epochRecomputes(sid).map((e) => e.reason)).toEqual([
+      "first",
+      "first",
+    ]);
+  });
+
+  test.each(["direct", "chained"] as const)(
+    "post-compaction delivery holds a %s settlement until a prompt",
+    async (mode) => {
+      const sid = `ses-settle-${mode}`;
+      rememberSessionDir(sid, liveRoot);
+      const loaded = await loadPlugin(liveRoot);
+      const original = "The widget deployment uses the blue lane for staging.";
+      const settled =
+        "The widget deployment finished on the green staging lane.";
+      let id = seed("pattern", "deploy", original, { status: "open" });
+      await loaded.sessionHooks.compaction({ sessionID: sid });
+      const first = await deliveredSystem(loaded, sid);
+      expect(first).toContain(original);
+      if (mode === "chained")
+        id = await updateDeployment(
+          loaded,
+          sid,
+          id,
+          "The widget deployment is moving to the green staging lane.",
+        );
+      await updateDeployment(loaded, sid, id, settled, "settled");
+      expect(await deliveredSystem(loaded, sid)).toBe(first);
+      expect(await deliveredBlock(loaded, sid, "widget deployment")).toContain(
+        settled,
+      );
+      expect(await deliveredSystem(loaded, sid)).not.toContain(original);
+    },
+  );
+
+  test("post-compaction delivery defers new convergence data until a prompt", async () => {
+    const sid = "ses-compact-convergence";
+    rememberSessionDir(sid, liveRoot);
+    const loaded = await loadPlugin(liveRoot);
+    seed("pattern", "router", "Router cutover", { status: "open" });
+    await loaded.sessionHooks.compaction({ sessionID: sid });
+    const first = await deliveredSystem(loaded, sid);
+    expect(first).toContain("Router cutover");
+    expect(first).not.toContain("Convergence tracking:");
+    mkdirSync(evidenceDir(), { recursive: true });
+    appendFileSync(
+      join(evidenceDir(), "2026-10-03.logfmt"),
+      `${formatLine({
+        ev: "session_convergence",
+        session: "another-session",
+        turns_to_tap: 2,
+      })}\n`,
+    );
+    expect(await deliveredSystem(loaded, sid)).toBe(first);
+    await deliveredBlock(loaded, sid, "router");
+    expect(await deliveredSystem(loaded, sid)).toContain(
+      "Convergence tracking:",
+    );
+  });
+
+  test.each(["empty", "settled"] as const)(
+    "post-compaction delivery preserves the initial digest until a prompt (store: %s)",
+    async (mode) => {
+      const sid = `ses-no-frontier-${mode}`;
+      rememberSessionDir(sid, liveRoot);
+      const loaded = await loadPlugin(liveRoot);
+      if (mode === "settled")
+        seed("pattern", "deploy", "Settled release notes");
+      await loaded.sessionHooks.compaction({ sessionID: sid });
+      const first = await deliveredSystem(loaded, sid);
+      expect(first.includes("## Persistent memory")).toBe(mode === "settled");
+      const extra = "The warehouse catalog labels are printed on cardstock.";
+      await rememberAs(sid, "context", "catalog", extra, "open");
+      expect(await deliveredSystem(loaded, sid)).toBe(first);
+      await deliveredBlock(loaded, sid, "catalog");
+      expect(await deliveredSystem(loaded, sid)).toContain(extra);
+    },
+  );
+
+  test.each(["prompt", "compaction"] as const)(
+    "post-compaction digest interrupted by another %s reloads before pushing",
+    async (mode) => {
+      const sid = `ses-render-${mode}`;
+      rememberSessionDir(sid, liveRoot);
+      const id = seed("pattern", "deploy", "Withdrawn widget deployment", {
+        status: "open",
+        ts: "2026-10-01T00:00:00.000Z",
+      });
+      const sessions = testEpochs();
+      sessions.invalidate(sid);
+      const summary = spyOn(
+        triggers,
+        "recentConvergenceSummary",
+      ).mockImplementationOnce(async () => {
+        await addBlock(id, "withdraw during render");
+        seed("pattern", "deploy", "Current widget deployment", {
+          status: "open",
+        });
+        if (mode === "prompt") await sessions.prompt(sid, "widget deployment");
+        else sessions.invalidate(sid);
+        return "stale summary";
+      });
+      const parts: string[] = [];
+      try {
+        await sessions.deliver(sid, (text) => parts.push(text));
+      } finally {
+        summary.mockRestore();
+      }
+      expect(parts.join()).toContain("Current widget deployment");
+      expect(parts.join()).not.toContain("Withdrawn widget");
+      expect(parts.join()).not.toContain("stale summary");
+      expect(parts.join()).not.toContain("Relevant durable memory");
+    },
+  );
+
+  test.each(["empty", "open", "settled"] as const)(
+    "post-compaction unblock restores preexisting rows only (initially %s)",
+    async (mode) => {
+      const sid = `ses-unblock-${mode}`;
+      rememberSessionDir(sid, liveRoot);
+      const loaded = await loadPlugin(liveRoot);
+      if (mode !== "empty")
+        seed("pattern", "deploy", "Earlier deployment", {
+          status: mode,
+          ts: "2026-10-01T00:00:00.000Z",
+        });
+      const id = seed("pattern", "deploy", "Restored deployment", {
+        status: "open",
+        ts: "2026-10-02T00:00:00.000Z",
+      });
+      await addBlock(id, "hidden at freeze");
+      await loaded.sessionHooks.compaction({ sessionID: sid });
+      const first = await deliveredSystem(loaded, sid);
+      expect(first).not.toContain("Restored deployment");
+      seed("pattern", "deploy", "New deployment", { status: "open" });
+      expect(await deliveredSystem(loaded, sid)).toBe(first);
+      await removeBlock(id);
+      const restored = await deliveredSystem(loaded, sid);
+      expect(restored).toContain("Restored deployment");
+      expect(restored).not.toContain("New deployment");
+      expect(await deliveredSystem(loaded, sid)).toBe(restored);
+    },
+  );
+
+  test.each(["repository switch", "LRU eviction"] as const)(
+    "post-compaction hold ends on %s",
+    async (mode) => {
+      const sid = "ses-reset-hold";
+      rememberSessionDir(sid, liveRoot);
+      const sessions = testEpochs();
+      const digest = async () => {
+        const parts: string[] = [];
+        await sessions.deliver(sid, (text) => parts.push(text));
+        return parts.join("");
+      };
+      seed("pattern", "deploy", "Initial global deployment", {
+        status: "open",
+        ts: "2026-10-01T00:00:00.000Z",
+      });
+      sessions.invalidate(sid);
+      const first = await digest();
+      expect(first).toContain("Initial global deployment");
+      seed("pattern", "deploy", "New global deployment", { status: "open" });
+      expect(await digest()).toBe(first);
+      if (mode === "repository switch") rememberSessionDir(sid, root);
+      else for (let i = 0; i < SESSION_CAP; i++) sessions.touch(`other-${i}`);
+      expect(await digest()).toContain("New global deployment");
+    },
+  );
+
+  test("a held correction cannot restore a private predecessor after a repository switch", async () => {
+    const sid = "ses-private-predecessor";
+    rememberSessionDir(sid, liveRoot);
+    const sessions = testEpochs();
+    const original = "Widget deployment uses the private staging lane.";
+    const replacement = "Widget deployment uses the public staging lane.";
+    const id = seed("pattern", "deploy", original, {
+      repo: resolveRepo(liveRoot).key,
+      ts: "2026-10-01T00:00:00.000Z",
+    });
+    await sessions.prompt(sid, "widget deployment staging lane");
+    const next = seed("pattern", "deploy", replacement);
+    await markSuperseded(id, { superseded_by: next, reason: "update" });
+    const rows = await loadAll();
+    const previous = rows.find((m) => m.ts === id);
+    const successor = rows.find((m) => m.ts === next);
+    if (!previous || !successor) throw new Error("Missing update chain");
+    sessions.noteCorrection(sid, previous, successor);
+    const before: string[] = [];
+    await sessions.deliver(sid, (text) => before.push(text));
+    expect(before.join()).toContain(original);
+    rememberSessionDir(sid, root);
+    const after: string[] = [];
+    await sessions.deliver(sid, (text) => after.push(text));
+    expect(after.join()).not.toContain(original);
+    expect(after.join()).toContain(replacement);
+  });
+
+  test("a refresh discarded during selection never credits the ledger", async () => {
+    const sid = "ses-discard";
+    rememberSessionDir(sid, liveRoot);
+    seed("pattern", "deploy", "Widget deployment", { status: "open" });
+    let credits = 0;
+    const sessions = testEpochs(async () => {
+      credits++;
+    });
+    const summary = spyOn(
+      triggers,
+      "recentConvergenceSummary",
+    ).mockImplementationOnce(async () => {
+      sessions.invalidate(sid);
+      return "";
+    });
+    try {
+      await sessions.prompt(sid, "widget deployment");
+    } finally {
+      summary.mockRestore();
+    }
+    expect(credits).toBe(0);
+    expect(await sessions.buildPayload(sid)).toBeNull();
+  });
+
+  test("post-compaction delivery cannot revive a refresh that lost its prompt", async () => {
+    const sid = "ses-compact-refresh";
+    rememberSessionDir(sid, liveRoot);
+    const id = seed("pattern", "deploy", "Widget deployment", {
+      status: "open",
+    });
+    let adopted = false;
+    const sessions = testEpochs(async () => {
+      adopted = (await sessions.buildPayload(sid)) !== null;
+      sessions.invalidate(sid);
+      await addBlock(id, "withdraw deployment");
+    });
+    sessions.touch(sid);
+    sessions.addSessionFact(sid, "Session-only deployment instructions");
+    await sessions.prompt(sid, "widget deployment");
+    expect(adopted).toBe(true);
+    const parts: string[] = [];
+    await sessions.deliver(sid, (text) => parts.push(text));
+    expect(parts).toEqual([]);
+    expect(epochRecomputes(sid)).toHaveLength(0);
+  });
+
+  test("a prompt during the store read cannot adopt the interrupted snapshot", async () => {
+    const sid = "ses-overlap-load";
+    rememberSessionDir(sid, liveRoot);
+    const content = "Widget deployment uses the staging lane.";
+    const id = seed("pattern", "deploy", content, { status: "open" });
+    const sessions = testEpochs();
+    const prompt = "widget deployment staging lane";
+    await sessions.prompt(sid, prompt);
+    expect((await sessions.buildPayload(sid))?.block).toContain(content);
+
+    const load = storeFiles.loadWithBlocks;
+    const read = spyOn(storeFiles, "loadWithBlocks").mockImplementationOnce(
+      async () => {
+        const snapshot = await load();
+        await addBlock(id, "withdraw before the next prompt");
+        await sessions.prompt(sid, prompt);
+        return snapshot;
+      },
+    );
+    const parts: string[] = [];
+    try {
+      await sessions.deliver(sid, (text) => parts.push(text));
+    } finally {
+      read.mockRestore();
+    }
+    expect(parts).toEqual([]);
+    // A retry can hide stale bytes on the wire while leaving them in the epoch.
+    expect((await sessions.buildPayload(sid))?.block).toBe("");
+  });
+
+  test("a prompt during ledger credit cannot deliver the just-adopted epoch", async () => {
+    const sid = "ses-overlap";
+    rememberSessionDir(sid, liveRoot);
+    const id = seed("pattern", "deploy", "Withdrawn widget deployment", {
+      status: "open",
+    });
+    const second = seed("pattern", "deploy", "Revoked during credit", {
+      status: "open",
+      ts: "2026-10-02T00:00:00.000Z",
+    });
+    seed("pattern", "deploy", "Remaining widget deployment", {
+      status: "open",
+      ts: "2026-10-01T00:00:00.000Z",
+    });
+    let interrupt = false;
+    let pending: Promise<void> | undefined;
+    const sessions = testEpochs(async () => {
+      if (interrupt && !pending) {
+        await addBlock(second, "withdraw during credit");
+        pending = sessions.prompt(sid, "another widget question");
+      }
+    });
+    sessions.touch(sid);
+    await sessions.prompt(sid, "widget deployment");
+    const before: string[] = [];
+    await sessions.deliver(sid, (text) => before.push(text));
+    expect(before.join()).toContain("Withdrawn widget");
+    expect(before.join()).toContain("Revoked during credit");
+    const extra = "The warehouse catalog labels are printed on cardstock.";
+    await rememberAs(
+      "ses-overlap-sibling",
+      "context",
+      "catalog",
+      extra,
+      "open",
+    );
+    await addBlock(id, "withdraw");
+    interrupt = true;
+    const after: string[] = [];
+    await sessions.deliver(sid, (text) => after.push(text));
+    await pending;
+    expect(pending).toBeDefined();
+    expect(after.join()).not.toContain("Withdrawn widget");
+    expect(after.join()).not.toContain("Revoked during credit");
+    expect(after.join()).not.toContain("Relevant durable memory");
+    expect(after.join()).not.toContain(extra);
+    expect(after.join()).toContain("Remaining widget");
+  });
+
+  test("post-compaction withdrawal keeps unrelated sibling additions out", async () => {
+    const sid = "ses-compact-withdraw";
+    rememberSessionDir(sid, liveRoot);
+    const loaded = await loadPlugin(liveRoot);
+    const id = seed("pattern", "deploy", "Widget deployment", {
+      status: "open",
+    });
+    await loaded.sessionHooks.compaction({ sessionID: sid });
+    expect(await deliveredSystem(loaded, sid)).toContain("Widget deployment");
+    const extra = "The warehouse catalog labels are printed on cardstock.";
+    await rememberAs(
+      "ses-compact-sibling",
+      "context",
+      "catalog",
+      extra,
+      "open",
+    );
+    expect(await deliveredSystem(loaded, sid)).not.toContain(extra);
+    await addBlock(id, "withdraw deployment");
+    expect(await deliveredSystem(loaded, sid)).toBe("");
+    await deliveredBlock(loaded, sid, "catalog");
+    expect(await deliveredSystem(loaded, sid)).toContain(extra);
+  });
+
+  test("post-compaction delivery keeps the standing header when the only row reopens", async () => {
+    const sid = "ses-compact-reopen";
+    rememberSessionDir(sid, liveRoot);
+    const loaded = await loadPlugin(liveRoot);
+    const id = seed("pattern", "deploy", "The widget deployment is complete.");
+    await loaded.sessionHooks.compaction({ sessionID: sid });
+    const before = await deliveredSystem(loaded, sid);
+    expect(before).toContain("## Persistent memory");
+    const updated = "The widget deployment needs a second staging check.";
+    await updateDeployment(loaded, sid, id, updated, "open");
+    expect(await deliveredSystem(loaded, sid)).toBe(before);
+    await deliveredBlock(loaded, sid, "widget deployment");
+    expect(await deliveredSystem(loaded, sid)).toContain(updated);
+  });
+
+  test("post-compaction delivery withdraws an edited or removed open row immediately", async () => {
+    const sid = "ses-edit";
+    rememberSessionDir(sid, liveRoot);
+    const id = seed("pattern", "deploy", "Original release notes", {
+      status: "open",
+    });
+    const loaded = await loadPlugin(liveRoot);
+    await loaded.sessionHooks.compaction({ sessionID: sid });
+    expect(await deliveredSystem(loaded, sid)).toContain(
+      "Original release notes",
+    );
+    rewriteContent(id, "Edited release notes");
+    const edited = await deliveredSystem(loaded, sid);
+    expect(edited).toContain("Edited release notes");
+    expect(edited).not.toContain("Original release notes");
+    await addBlock(id, "withdraw");
+    expect(await deliveredSystem(loaded, sid)).not.toContain(
+      "Edited release notes",
+    );
+  });
+
+  test.each(["redaction", "block", "foreign", "opt-out", "recompact"] as const)(
+    "post-compaction delivery honors %s before another prompt",
+    async (mode) => {
+      const sid = `ses-withdraw-${mode}`;
+      rememberSessionDir(sid, liveRoot);
+      const original =
+        "The widget deployment uses the blue release lane for staging.";
+      const updated =
+        "The widget deployment uses the green release lane for staging.";
+      const id = seed("pattern", "deploy", original, {
+        status: "open",
+        ...(mode === "opt-out" ? { tags: "no-cache-freeze" } : {}),
+      });
+      const loaded = await loadPlugin(liveRoot);
+      await deliveredBlock(loaded, sid, "widget deployment");
+      await loaded.sessionHooks.compaction({ sessionID: sid });
+      const first = await deliveredSystem(loaded, sid);
+      expect(first).toContain(original);
+      const next = await updateDeployment(
+        loaded,
+        mode === "foreign" ? "ses-other" : sid,
+        id,
+        updated,
+      );
+      if (mode !== "foreign" && mode !== "opt-out")
+        expect(await deliveredSystem(loaded, sid)).toBe(first);
+      if (mode === "redaction") rewriteContent(next, "Redacted deployment");
+      if (mode === "block") await addBlock(id, "withdraw");
+      if (mode === "recompact")
+        await loaded.sessionHooks.compaction({ sessionID: sid });
+      const current = await deliveredSystem(loaded, sid);
+      expect(current).not.toContain(original);
+      expect(current).toContain(
+        mode === "redaction" ? "Redacted deployment" : updated,
+      );
+    },
+  );
 
   test("case 4: budget cap — block <= budget chars, whole lines only, extras dropped", async () => {
     const budget = 400;
