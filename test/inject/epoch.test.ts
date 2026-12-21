@@ -41,6 +41,7 @@ import { storeVersion } from "../../src/inject/version.ts";
 import { cacheLines } from "../../src/status/report.ts";
 import { readStatus } from "../../src/status/write.ts";
 import { addBlock, removeBlock } from "../../src/store/blocklist.ts";
+import * as storeFiles from "../../src/store/files/load.ts";
 import { loadAll } from "../../src/store/files/load.ts";
 import { snapshotFiles } from "../../src/store/files/snapshots.ts";
 import { markSuperseded } from "../../src/store/files/supersede.ts";
@@ -696,11 +697,45 @@ describe("epoch freeze (cache-safe injection)", () => {
     expect(epochRecomputes(sid)).toHaveLength(0);
   });
 
-  test("a prompt interrupting a withdrawal cannot deliver the blocked epoch", async () => {
+  test("a prompt during the store read cannot adopt the interrupted snapshot", async () => {
+    const sid = "ses-overlap-load";
+    rememberSessionDir(sid, liveRoot);
+    const content = "Widget deployment uses the staging lane.";
+    const id = seed("pattern", "deploy", content, { status: "open" });
+    const sessions = testEpochs();
+    const prompt = "widget deployment staging lane";
+    await sessions.prompt(sid, prompt);
+    expect((await sessions.buildPayload(sid))?.block).toContain(content);
+
+    const load = storeFiles.loadWithBlocks;
+    const read = spyOn(storeFiles, "loadWithBlocks").mockImplementationOnce(
+      async () => {
+        const snapshot = await load();
+        await addBlock(id, "withdraw before the next prompt");
+        await sessions.prompt(sid, prompt);
+        return snapshot;
+      },
+    );
+    const parts: string[] = [];
+    try {
+      await sessions.deliver(sid, (text) => parts.push(text));
+    } finally {
+      read.mockRestore();
+    }
+    expect(parts).toEqual([]);
+    // A retry can hide stale bytes on the wire while leaving them in the epoch.
+    expect((await sessions.buildPayload(sid))?.block).toBe("");
+  });
+
+  test("a prompt during ledger credit cannot deliver the just-adopted epoch", async () => {
     const sid = "ses-overlap";
     rememberSessionDir(sid, liveRoot);
     const id = seed("pattern", "deploy", "Withdrawn widget deployment", {
       status: "open",
+    });
+    const second = seed("pattern", "deploy", "Revoked during credit", {
+      status: "open",
+      ts: "2026-10-02T00:00:00.000Z",
     });
     seed("pattern", "deploy", "Remaining widget deployment", {
       status: "open",
@@ -709,14 +744,17 @@ describe("epoch freeze (cache-safe injection)", () => {
     let interrupt = false;
     let pending: Promise<void> | undefined;
     const sessions = testEpochs(async () => {
-      if (interrupt && !pending)
+      if (interrupt && !pending) {
+        await addBlock(second, "withdraw during credit");
         pending = sessions.prompt(sid, "another widget question");
+      }
     });
     sessions.touch(sid);
     await sessions.prompt(sid, "widget deployment");
     const before: string[] = [];
     await sessions.deliver(sid, (text) => before.push(text));
     expect(before.join()).toContain("Withdrawn widget");
+    expect(before.join()).toContain("Revoked during credit");
     const extra = "The warehouse catalog labels are printed on cardstock.";
     await rememberAs(
       "ses-overlap-sibling",
@@ -732,6 +770,8 @@ describe("epoch freeze (cache-safe injection)", () => {
     await pending;
     expect(pending).toBeDefined();
     expect(after.join()).not.toContain("Withdrawn widget");
+    expect(after.join()).not.toContain("Revoked during credit");
+    expect(after.join()).not.toContain("Relevant durable memory");
     expect(after.join()).not.toContain(extra);
     expect(after.join()).toContain("Remaining widget");
   });
