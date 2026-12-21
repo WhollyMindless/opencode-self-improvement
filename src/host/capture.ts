@@ -104,6 +104,8 @@ export interface MemoryCaptureHost {
      */
     options?: CaptureGenerateOptions;
   }) => Promise<string>;
+  /** Diagnostic only. A lookup can return the session's bound model instead of a host default. */
+  readonly defaultModelSource?: "session" | "host_default";
   /** Token-free lookup; some hosts resolve their configured default asynchronously. */
   defaultModel?: (
     sessionID?: string,
