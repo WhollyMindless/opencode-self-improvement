@@ -217,6 +217,18 @@ type TurnCadenceEntry = {
 
 const turnCadenceState = new Map<string, TurnCadenceEntry>();
 
+// Idle and cadence read the same live session, even across registrations.
+// Keep only active passes. A later, non-overlapping trigger remains independent.
+type LiveWindow = {
+  binding: object | undefined;
+  turn: number;
+  model: string;
+  calls: number;
+  messages: CaptureTranscript;
+  policy: string;
+};
+const liveCaptures = new Map<string, Promise<LiveWindow | undefined>>();
+
 function turnCadenceEntry(sid: string): TurnCadenceEntry {
   let entry = turnCadenceState.get(sid);
   if (!entry) {
@@ -457,6 +469,13 @@ export function configureAutoCapture(
           ? source
           : "host_resolved";
       settings = { requestTimeoutMs, captureEveryNTurns, lookupSource };
+      const windowPolicy = JSON.stringify([
+        captureDelta,
+        captureOnSignal,
+        captureMax,
+        guidedRules,
+        captureGenerateOptions,
+      ]);
       const inFlight = new Set<Promise<unknown>>();
       let turnEndSeen = 0;
       let passesStarted = 0;
@@ -487,6 +506,8 @@ export function configureAutoCapture(
          * path, including a throw, so a claim is never stranded on a pass
          * that ended. */
         seatClaim?: string;
+        live?: PromiseWithResolvers<LiveWindow | undefined>;
+        consumed?: LiveWindow;
       };
       async function runPass(
         sid: string,
@@ -584,6 +605,10 @@ export function configureAutoCapture(
           }
         } finally {
           pass.request.finish();
+          if (pass.live) {
+            liveCaptures.delete(sid);
+            pass.live.resolve(pass.consumed);
+          }
           if (pass.seatClaim !== undefined) {
             // Release the seat claim on EVERY exit path — completion, skip,
             // throw — so a finished pass never costs the seat a TTL window.
@@ -669,14 +694,27 @@ export function configureAutoCapture(
         const captureReader = captureGate.reader ?? readerFromSid(sid);
         // Completion advances only to the turn this pass describes, even when
         // default-model lookup or generation allows later turns to arrive.
-        const turnAtStart = session(sid).turns;
+        const { turns: turnAtStart, callsTotal } = session(sid);
         // resolve the model BEFORE any skip so every capture evidence
         // line below can carry model= (cost attributable to a named model —
         // the real answer to the cost-surprise concern that justified the
         // required captureModel). Resolution itself is token-free.
-        // Freeze the source with the selection. The session may change while
-        // the host resolves its default or the pass waits for a seat.
+        // Freeze the inherited model before waiting on another pass.
         const inherited = modelRef ? null : sessionModel(sid);
+        // Wait before reading the cursor or taking a seat. Cancellation and
+        // timeout belong to this waiter and cannot release another pass.
+        // Compaction owns a separate, pre-replacement transcript.
+        let prior: LiveWindow | undefined;
+        if (trigger !== "compaction") {
+          for (;;) {
+            const active = liveCaptures.get(sid);
+            if (!active) break;
+            prior = await pass.request.run(() => active);
+            if (bindingChanged()) return;
+          }
+          pass.live = Promise.withResolvers<LiveWindow | undefined>();
+          liveCaptures.set(sid, pass.live.promise);
+        }
         const model =
           modelRef ??
           inherited ??
@@ -812,6 +850,36 @@ export function configureAutoCapture(
             captureGate.evidenceContext,
           );
           return; // too thin to mine reliably
+        }
+        if (
+          // A delta can repeat earlier words in genuinely new slots.
+          // Its cursor already removes everything successfully consumed.
+          !captureDelta &&
+          prior &&
+          prior.calls === callsTotal &&
+          prior.binding === binding &&
+          prior.turn === turnAtStart &&
+          prior.model === modelTag &&
+          prior.policy === windowPolicy &&
+          msgs &&
+          prior.messages.length === msgs.length &&
+          prior.messages.every(
+            (m, i) => m.role === msgs[i].role && m.text === msgs[i].text,
+          )
+        ) {
+          await recordBestEffort(
+            "auto_capture_skipped",
+            {
+              session: sid,
+              trigger,
+              reason: "overlapping_capture",
+              model: modelTag,
+            },
+            true,
+            sid,
+            captureGate.evidenceContext,
+          );
+          return;
         }
         // The cross-process seat gate. Every decision above is in-process:
         // this pass can still wait for a seat the OTHER processes of this
@@ -1648,6 +1716,16 @@ export function configureAutoCapture(
             turnAtStart,
             prefixFingerprint(readMsgs, total),
           );
+        }
+        if (!captureDelta && pass.live && msgs && modelTag) {
+          pass.consumed = {
+            binding,
+            turn: turnAtStart,
+            calls: callsTotal,
+            model: modelTag,
+            messages: msgs,
+            policy: windowPolicy,
+          };
         }
       }
 
