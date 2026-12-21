@@ -357,6 +357,10 @@ function captureStateLines(c: CaptureHealth): string[] {
       ];
     }
     default:
+      if (c.ambiguousSetup)
+        return [
+          "  auto-capture: unknown — multiple setups share the same timestamp and cannot be ordered",
+        ];
       // A heartbeat whose capture value this build does not recognize lands
       // here too (an old copy reading a newer plugin's state, or the
       // reverse). Only a window with no heartbeat that NAMED a state — absent

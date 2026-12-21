@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { parseModelRef } from "../capture/candidates.ts";
 import { injectBudget } from "../core/config/budgets.ts";
@@ -9,6 +10,7 @@ import { loadAll } from "../store/files/load.ts";
 import { record } from "../telemetry/record.ts";
 import type { configureAutoCapture } from "./capture.ts";
 
+const setupInstance = randomUUID();
 let setupSequence = 0;
 
 /** Report configured capture state without coupling it to a host's API shape. */
@@ -105,6 +107,7 @@ export async function recordStartup(
         subscribed: `[${capture.subscribedEvents.join(",")}]`,
         inject_budget: injectBudget(),
         store_rows: (await loadAll()).length,
+        setup_instance: setupInstance,
         setup_seq: ++setupSequence,
       },
       false,

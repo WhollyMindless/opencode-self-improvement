@@ -173,6 +173,7 @@ export type CaptureHealthState =
 
 export interface CaptureHealth {
   state: CaptureHealthState;
+  ambiguousSetup?: boolean;
   settings?: {
     policy:
       | "explicit"
@@ -293,6 +294,8 @@ export function captureHealth(
   const cutoff = new Date(now - days * 86_400_000).toISOString();
   let state: CaptureHealthState = "unknown";
   let newestHeartbeat = "";
+  let newestInstance = "";
+  let ambiguousSetup = false;
   let newestSequence = 0;
   let newestHeartbeatLine = "";
   let settings: CaptureHealth["settings"];
@@ -335,8 +338,18 @@ export function captureHealth(
       // state SOME version named, so it counts.
       const captureValue = String(f.capture ?? "");
       if (captureValue !== "") heartbeatSeen = true;
-      // The sequence orders same-millisecond setups within one process.
-      // Legacy or colliding sequences use a stable tie-break across files.
+      // Only the writer that owns a counter can order its setups. A tie
+      // across writers stays ambiguous until a strictly newer heartbeat.
+      const instance = String(f.setup_instance ?? "");
+      if (
+        ts === newestHeartbeat &&
+        newestHeartbeatLine &&
+        line !== newestHeartbeatLine &&
+        (!instance || instance !== newestInstance)
+      ) {
+        ambiguousSetup = true;
+        continue;
+      }
       const raw = Number(f.setup_seq);
       const sequence = Number.isSafeInteger(raw) && raw > 0 ? raw : 0;
       if (
@@ -345,7 +358,9 @@ export function captureHealth(
           (sequence > newestSequence ||
             (sequence === newestSequence && line > newestHeartbeatLine)))
       ) {
+        if (ts > newestHeartbeat) ambiguousSetup = false;
         newestHeartbeat = ts;
+        newestInstance = instance;
         newestSequence = sequence;
         newestHeartbeatLine = line;
         state = (CAPTURE_STATES as readonly string[]).includes(captureValue)
@@ -548,8 +563,8 @@ export function captureHealth(
     lastNoModel > (lastExecuted ?? "") &&
     lastNoModel > lastOtherOutcome;
   return {
-    state,
-    ...(settings ? { settings } : {}),
+    state: ambiguousSetup ? "unknown" : state,
+    ...(ambiguousSetup ? { ambiguousSetup } : settings ? { settings } : {}),
     ...(adviseNoModel ? { lastNoModel } : {}),
     rows,
     blocked,

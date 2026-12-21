@@ -43,6 +43,9 @@ Automatic capture can make an extra model call. Set `autoCapture` to
 `false` to disable it. Run `memory_status` to check the last reported
 selection policy, compaction switch, turn cadence and request timeout.
 The `plugin_load` event lists the eligible triggers once at setup.
+If the latest setups share a timestamp, `setup_seq` orders them only
+within the same `setup_instance`. When the order is unclear across
+instances or older logs, status reports `unknown` and omits the settings.
 
 Each `auto_capture_start` records the `model` selected by the engine and
 its `model_source` (`explicit`, `session` or `host_default`). When the

@@ -96,6 +96,8 @@ test("startup describes the exact capture port configured after registration", a
     await second.start();
     const loads = readEvidenceLog().filter((row) => row.ev === "plugin_load");
     expect(loads).toHaveLength(2);
+    expect(load?.setup_instance).toMatch(/^[a-f0-9-]{36}$/);
+    expect(loads[1]?.setup_instance).toBe(load?.setup_instance);
     expect(Number(loads[1]?.setup_seq)).toBeGreaterThan(
       Number(load?.setup_seq),
     );

@@ -617,18 +617,19 @@ describe("captureHealth", () => {
     expect(captureHealth([...lines].reverse()).state).toBe("off");
   });
 
+  const setup = (ts: string, policy: string) =>
+    formatLine({
+      ev: "plugin_load",
+      ts,
+      capture: "on",
+      capture_model_policy: policy,
+      capture_triggers: "[idle]",
+      capture_request_timeout_ms: 60000,
+      capture_every_n_turns: 0,
+      capture_on_compact: false,
+    });
+
   test("only the newest setup can describe a capture policy, and only known policies render", () => {
-    const setup = (ts: string, policy: string) =>
-      formatLine({
-        ev: "plugin_load",
-        ts,
-        capture: "on",
-        capture_model_policy: policy,
-        capture_triggers: "[idle]",
-        capture_request_timeout_ms: 60000,
-        capture_every_n_turns: 0,
-        capture_on_compact: false,
-      });
     const first = setup("2026-01-01T00:00:00.000Z", "session_only");
     const later = "2026-01-02T00:00:00.000Z";
     const report = captureLines(captureHealth([first])).join("\n");
@@ -647,16 +648,47 @@ describe("captureHealth", () => {
     }
   });
 
-  test("same-millisecond setups use numeric sequence and break legacy ties consistently", () => {
+  test("same-millisecond setups use numeric sequence within one instance", () => {
     const ts = new Date().toISOString();
     const older = hb("on", ts);
     const newer = hb("off", ts);
-    const sequenced = [older + " setup_seq=9", newer + " setup_seq=10"];
+    const sequenced = [
+      older + " setup_instance=a setup_seq=9",
+      newer + " setup_instance=a setup_seq=10",
+    ];
     expect(captureHealth(sequenced).state).toBe("off");
     expect(captureHealth([...sequenced].reverse()).state).toBe("off");
-    expect(captureHealth([older, newer])).toEqual(
-      captureHealth([newer, older]),
-    );
+  });
+
+  test("tied setups from different or unidentified instances withhold state and settings", () => {
+    const ts = "2026-01-01T00:00:00.000Z";
+    const on = setup(ts, "explicit");
+    const off = hb("off", ts);
+    const active = on + " setup_instance=a setup_seq=99";
+    const other = off + " setup_instance=b setup_seq=1";
+    const later = hb("on", "2026-01-01T00:00:00.001Z");
+    expect(captureHealth([active, active]).settings?.policy).toBe("explicit");
+    for (const tied of [
+      [active, other],
+      [active, other, on + " setup_instance=a setup_seq=100"],
+      [active, on + " setup_instance=b setup_seq=99"],
+      [active, off],
+      [on + " setup_seq=99", off + " setup_seq=1"],
+      [on, off],
+    ]) {
+      for (const lines of [tied, [...tied].reverse()]) {
+        const health = captureHealth(lines);
+        expect(health.state).toBe("unknown");
+        expect(health.settings).toBeUndefined();
+        expect(captureLines(health).join("\n")).toContain("same timestamp");
+        expect(captureHealth([...lines, later])).toEqual(
+          captureHealth([later]),
+        );
+        expect(captureHealth([later, ...lines])).toEqual(
+          captureHealth([later]),
+        );
+      }
+    }
   });
 
   test("a heartbeat tied with a no-model refusal withholds the advice", () => {
