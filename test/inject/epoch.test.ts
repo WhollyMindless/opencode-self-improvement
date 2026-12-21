@@ -7,7 +7,7 @@
 // capped to a character budget at whole-line boundaries. Hermetic: temp
 // OPENCODE_MEMORY_DIR / OPENCODE_COMMANDS_DIR, nothing touches the real
 // store.
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import {
   appendFileSync,
   mkdirSync,
@@ -17,6 +17,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import * as triggers from "../../src/capture/triggers.ts";
 import {
   afterTool,
   evidenceCalls,
@@ -33,7 +34,7 @@ import {
 import { SESSION_CAP } from "../../src/core/lru.ts";
 import { resetState, setCurrent } from "../../src/core/state.ts";
 import { runWriteGate, type WriteCandidate } from "../../src/gate/gate.ts";
-import { rememberSessionDir } from "../../src/identity/repokey.ts";
+import { rememberSessionDir, resolveRepo } from "../../src/identity/repokey.ts";
 import { capToBudget } from "../../src/inject/budget.ts";
 import { createInjectionEpochs } from "../../src/inject/epochs.ts";
 import { storeVersion } from "../../src/inject/version.ts";
@@ -216,6 +217,15 @@ async function updateDeployment(
     successor.ts,
   );
   return successor.ts;
+}
+
+function testEpochs(noteHits: () => Promise<void> = async () => {}) {
+  return createInjectionEpochs({
+    budget: 1200,
+    frontierBudget: 3600,
+    measuredTurns: new Map(),
+    noteHits,
+  });
 }
 
 describe("epoch freeze (cache-safe injection)", () => {
@@ -521,25 +531,165 @@ describe("epoch freeze (cache-safe injection)", () => {
     },
   );
 
+  test.each(["prompt", "compaction"] as const)(
+    "post-compaction digest interrupted by another %s reloads before pushing",
+    async (mode) => {
+      const sid = `ses-render-${mode}`;
+      rememberSessionDir(sid, liveRoot);
+      const id = seed("pattern", "deploy", "Withdrawn widget deployment", {
+        status: "open",
+        ts: "2026-10-01T00:00:00.000Z",
+      });
+      const sessions = testEpochs();
+      sessions.invalidate(sid);
+      const summary = spyOn(
+        triggers,
+        "recentConvergenceSummary",
+      ).mockImplementationOnce(async () => {
+        await addBlock(id, "withdraw during render");
+        seed("pattern", "deploy", "Current widget deployment", {
+          status: "open",
+        });
+        if (mode === "prompt") await sessions.prompt(sid, "widget deployment");
+        else sessions.invalidate(sid);
+        return "stale summary";
+      });
+      const parts: string[] = [];
+      try {
+        await sessions.deliver(sid, (text) => parts.push(text));
+      } finally {
+        summary.mockRestore();
+      }
+      expect(parts.join()).toContain("Current widget deployment");
+      expect(parts.join()).not.toContain("Withdrawn widget");
+      expect(parts.join()).not.toContain("stale summary");
+      expect(parts.join()).not.toContain("Relevant durable memory");
+    },
+  );
+
+  test.each(["empty", "open", "settled"] as const)(
+    "post-compaction unblock restores preexisting rows only (initially %s)",
+    async (mode) => {
+      const sid = `ses-unblock-${mode}`;
+      rememberSessionDir(sid, liveRoot);
+      const loaded = await loadPlugin(liveRoot);
+      if (mode !== "empty")
+        seed("pattern", "deploy", "Earlier deployment", {
+          status: mode,
+          ts: "2026-10-01T00:00:00.000Z",
+        });
+      const id = seed("pattern", "deploy", "Restored deployment", {
+        status: "open",
+        ts: "2026-10-02T00:00:00.000Z",
+      });
+      await addBlock(id, "hidden at freeze");
+      await loaded.sessionHooks.compaction({ sessionID: sid });
+      const first = await deliveredSystem(loaded, sid);
+      expect(first).not.toContain("Restored deployment");
+      seed("pattern", "deploy", "New deployment", { status: "open" });
+      expect(await deliveredSystem(loaded, sid)).toBe(first);
+      await removeBlock(id);
+      const restored = await deliveredSystem(loaded, sid);
+      expect(restored).toContain("Restored deployment");
+      expect(restored).not.toContain("New deployment");
+      expect(await deliveredSystem(loaded, sid)).toBe(restored);
+    },
+  );
+
+  test.each(["repository switch", "LRU eviction"] as const)(
+    "post-compaction hold ends on %s",
+    async (mode) => {
+      const sid = "ses-reset-hold";
+      rememberSessionDir(sid, liveRoot);
+      const sessions = testEpochs();
+      const digest = async () => {
+        const parts: string[] = [];
+        await sessions.deliver(sid, (text) => parts.push(text));
+        return parts.join("");
+      };
+      seed("pattern", "deploy", "Initial global deployment", {
+        status: "open",
+        ts: "2026-10-01T00:00:00.000Z",
+      });
+      sessions.invalidate(sid);
+      const first = await digest();
+      expect(first).toContain("Initial global deployment");
+      seed("pattern", "deploy", "New global deployment", { status: "open" });
+      expect(await digest()).toBe(first);
+      if (mode === "repository switch") rememberSessionDir(sid, root);
+      else for (let i = 0; i < SESSION_CAP; i++) sessions.touch(`other-${i}`);
+      expect(await digest()).toContain("New global deployment");
+    },
+  );
+
+  test("a held correction cannot restore a private predecessor after a repository switch", async () => {
+    const sid = "ses-private-predecessor";
+    rememberSessionDir(sid, liveRoot);
+    const sessions = testEpochs();
+    const original = "Widget deployment uses the private staging lane.";
+    const replacement = "Widget deployment uses the public staging lane.";
+    const id = seed("pattern", "deploy", original, {
+      repo: resolveRepo(liveRoot).key,
+      ts: "2026-10-01T00:00:00.000Z",
+    });
+    await sessions.prompt(sid, "widget deployment staging lane");
+    const next = seed("pattern", "deploy", replacement);
+    await markSuperseded(id, { superseded_by: next, reason: "update" });
+    const rows = await loadAll();
+    const previous = rows.find((m) => m.ts === id);
+    const successor = rows.find((m) => m.ts === next);
+    if (!previous || !successor) throw new Error("Missing update chain");
+    sessions.noteCorrection(sid, previous, successor);
+    const before: string[] = [];
+    await sessions.deliver(sid, (text) => before.push(text));
+    expect(before.join()).toContain(original);
+    rememberSessionDir(sid, root);
+    const after: string[] = [];
+    await sessions.deliver(sid, (text) => after.push(text));
+    expect(after.join()).not.toContain(original);
+    expect(after.join()).toContain(replacement);
+  });
+
+  test("a refresh discarded during selection never credits the ledger", async () => {
+    const sid = "ses-discard";
+    rememberSessionDir(sid, liveRoot);
+    seed("pattern", "deploy", "Widget deployment", { status: "open" });
+    let credits = 0;
+    const sessions = testEpochs(async () => {
+      credits++;
+    });
+    const summary = spyOn(
+      triggers,
+      "recentConvergenceSummary",
+    ).mockImplementationOnce(async () => {
+      sessions.invalidate(sid);
+      return "";
+    });
+    try {
+      await sessions.prompt(sid, "widget deployment");
+    } finally {
+      summary.mockRestore();
+    }
+    expect(credits).toBe(0);
+    expect(await sessions.buildPayload(sid)).toBeNull();
+  });
+
   test("post-compaction delivery cannot revive a refresh that lost its prompt", async () => {
     const sid = "ses-compact-refresh";
     rememberSessionDir(sid, liveRoot);
     const id = seed("pattern", "deploy", "Widget deployment", {
       status: "open",
     });
-    const sessions = createInjectionEpochs({
-      budget: 1200,
-      frontierBudget: 3600,
-      measuredTurns: new Map(),
-      // Compact after selection but before the pending epoch is committed.
-      noteHits: async () => {
-        sessions.invalidate(sid);
-        await addBlock(id, "withdraw deployment");
-      },
+    let adopted = false;
+    const sessions = testEpochs(async () => {
+      adopted = (await sessions.buildPayload(sid)) !== null;
+      sessions.invalidate(sid);
+      await addBlock(id, "withdraw deployment");
     });
     sessions.touch(sid);
     sessions.addSessionFact(sid, "Session-only deployment instructions");
     await sessions.prompt(sid, "widget deployment");
+    expect(adopted).toBe(true);
     const parts: string[] = [];
     await sessions.deliver(sid, (text) => parts.push(text));
     expect(parts).toEqual([]);
@@ -558,14 +708,9 @@ describe("epoch freeze (cache-safe injection)", () => {
     });
     let interrupt = false;
     let pending: Promise<void> | undefined;
-    const sessions = createInjectionEpochs({
-      budget: 1200,
-      frontierBudget: 3600,
-      measuredTurns: new Map(),
-      noteHits: async () => {
-        if (interrupt && !pending)
-          pending = sessions.prompt(sid, "another widget question");
-      },
+    const sessions = testEpochs(async () => {
+      if (interrupt && !pending)
+        pending = sessions.prompt(sid, "another widget question");
     });
     sessions.touch(sid);
     await sessions.prompt(sid, "widget deployment");

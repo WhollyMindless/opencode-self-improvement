@@ -13,8 +13,11 @@ import {
 } from "../status/payload.ts";
 import { summarizeStore } from "../status/store-summary.ts";
 import { writeStatus } from "../status/write.ts";
-import { blockedTs } from "../store/blocklist.ts";
-import { loadAll, malformedCount } from "../store/files/load.ts";
+import {
+  loadAll,
+  loadWithBlocks,
+  malformedCount,
+} from "../store/files/load.ts";
 import type { Memory } from "../store/model/memory.ts";
 import { isInjectable } from "../store/model/predicates.ts";
 import { isVisibleTo, readerFromSid } from "../store/model/visibility.ts";
@@ -129,9 +132,10 @@ function restoreCorrections(
   return { predecessors, tips };
 }
 
-function newestRowId(store: Memory[]): string {
+function newestRowId(store: Memory[], blocked: ReadonlySet<string>): string {
   let newest = "";
   for (const row of store) if (row.ts > newest) newest = row.ts;
+  for (const ts of blocked) if (ts > newest) newest = ts;
   return newest;
 }
 
@@ -372,9 +376,9 @@ export function createInjectionEpochs({
   // session's repo into this one's system prompt.
   const loadInjectionRows = async (sid?: string) => {
     const reader = readerFromSid(sid);
-    const store = await loadAll();
+    const { rows: store, blocked } = await loadWithBlocks();
     const mems = store.filter((m) => isInjectable(m) && isVisibleTo(m, reader));
-    return { mems, store, reader };
+    return { mems, store, reader, blocked };
   };
   // The volatile facts section, rendered byte-deterministically from
   // insertion order, plus the generation rendered — stamped onto the epoch so
@@ -553,7 +557,8 @@ export function createInjectionEpochs({
     const obsolete = () => latestPrompt.get(sid) !== turn;
     const prompt = turn.text;
     const evidenceContext = captureEvidenceContext(sid);
-    const { mems, store, reader } = rows ?? (await loadInjectionRows(sid));
+    const { mems, store, reader, blocked } =
+      rows ?? (await loadInjectionRows(sid));
     const version = await storeVersion(mems);
     if (obsolete()) return;
     const cached = epoch.get(sid);
@@ -796,13 +801,8 @@ export function createInjectionEpochs({
         mems.filter((m) => !foreignPureAdds.has(m.ts)),
         prompt,
       );
-      if (obsolete()) return;
     }
-    // Use ledger: the rows that actually rode the block, credited with
-    // the terms the prompt and those rows shared (never the prompt itself).
-    // Only once the build is ADOPTED — a discarded rebuild must not credit
-    // rows that were already offered under the frozen epoch.
-    await noteHits(sid, built.rode, prompt);
+    if (obsolete()) return;
     const at = new Date().toISOString();
     // The freeze line for the foreign-adds check: the newest row that existed at
     // this freeze, never moving backwards. A later append is bumped past it, so
@@ -812,10 +812,7 @@ export function createInjectionEpochs({
     // blocked at the freeze would sit above the line and its un-blocking would
     // read as a new foreign write and freeze the restored row out. And the max
     // with the previous line stops the boundary regressing when the store shrinks.
-    const blocked = await blockedTs();
-    if (obsolete()) return;
-    let storeHighWater = newestRowId(store);
-    for (const b of blocked) if (b > storeHighWater) storeHighWater = b;
+    const storeHighWater = newestRowId(store, blocked);
     const frozenStoreAt =
       cached && cached.frozenStoreAt > storeHighWater
         ? cached.frozenStoreAt
@@ -847,6 +844,10 @@ export function createInjectionEpochs({
       reason,
       refs: built.refs,
     });
+    // No yield between adopting the checked build and starting its credit.
+    // A prompt can interrupt the write, but cannot discard a credited build.
+    await noteHits(sid, built.rode, prompt);
+    if (obsolete()) return;
     await record(
       "epoch_recompute",
       {
@@ -911,13 +912,16 @@ export function createInjectionEpochs({
   function digestRows(
     sid: string,
     window: { hold?: DigestHold },
-    { mems, store, reader }: Awaited<ReturnType<typeof loadInjectionRows>>,
+    {
+      mems,
+      store,
+      reader,
+      blocked,
+    }: Awaited<ReturnType<typeof loadInjectionRows>>,
   ): Memory[] {
     const repo = reader.kind === "repo" ? reader.scope.path : undefined;
     const held = window.hold?.repo === repo ? window.hold : undefined;
     if (held) {
-      if (held.empty) return [];
-      if (!held.ridingRows.size) return mems;
       // Re-read each anchor from visible rows. Only a verified chain of
       // this session's updates can stand in for a retired anchor.
       const { corrections, ridingRows } = held;
@@ -928,18 +932,28 @@ export function createInjectionEpochs({
         (m) => m.status === "open" && ridingRows.has(m.ts),
       );
       if (restored) open.push(...restored.predecessors.values());
-      // A nonempty frontier already implies the standing header. Settled
-      // rows contribute no other text to the digest.
       if (
         open.length === ridingRows.size &&
         new Set(open.map((m) => m.ts)).size === ridingRows.size
-      )
-        return open;
+      ) {
+        // A pre-freeze row can regain visibility without being a new write.
+        // Let it compete for a slot alongside the validated anchors.
+        for (const row of mems) {
+          if (row.ts > held.frozenStoreAt || ridingRows.has(row.ts)) continue;
+          held.empty = false;
+          if (row.status === "open") open.push(row);
+        }
+        if (!open.length) return held.empty ? [] : mems;
+        if (open.length === ridingRows.size) return open;
+        const frontier = frontierRows(open);
+        held.ridingRows = new Set(frontier.map((m) => m.ts));
+        return frontier;
+      }
       mems = withoutForeignAdditions(sid, mems, store, held.frozenStoreAt);
     }
     window.hold = {
       repo,
-      frozenStoreAt: held?.frozenStoreAt ?? newestRowId(store),
+      frozenStoreAt: held?.frozenStoreAt ?? newestRowId(store, blocked),
       empty: mems.length === 0,
       ridingRows: new Set(frontierRows(mems).map((m) => m.ts)),
       corrections: new Map(),
@@ -953,34 +967,35 @@ export function createInjectionEpochs({
     sid: string | undefined,
     push: (text: string) => void,
   ): Promise<void> => {
-    const turn = sid === undefined ? undefined : latestPrompt.get(sid);
     const boundary =
       sid === undefined ? undefined : epoch.get(sid)?.frozenStoreAt;
-    let window = sid ? postCompact.get(sid) : undefined;
-    let rows = await loadInjectionRows(sid);
-    if (sid !== undefined && turn && latestPrompt.get(sid) === turn)
-      await refreshEpoch(sid, rows);
-    // A newer prompt can interrupt a withdrawal while the old epoch still
-    // exists. Deliver a fresh digest only, never that unvalidated epoch.
-    const interrupted = sid !== undefined && latestPrompt.get(sid) !== turn;
-    if (interrupted) {
-      window = postCompact.get(sid);
-      rows = await loadInjectionRows(sid);
-      if (!window && boundary !== undefined)
+    let ep: ReturnType<typeof epoch.get>;
+    // After an interruption only a fresh digest can ride. A second
+    // compaction replaces the window even when there is still no prompt.
+    for (let attempt = 0; ; attempt++) {
+      const turn = sid === undefined ? undefined : latestPrompt.get(sid);
+      const window = sid === undefined ? undefined : postCompact.get(sid);
+      const interrupted = () =>
+        sid !== undefined &&
+        (latestPrompt.get(sid) !== turn || postCompact.get(sid) !== window);
+      const rows = await loadInjectionRows(sid);
+      if (interrupted()) continue;
+      if (attempt === 0 && sid !== undefined && turn) {
+        await refreshEpoch(sid, rows);
+        if (interrupted()) continue;
+        ep = epoch.get(sid);
+        if (ep) {
+          for (const text of ep.parts) push(text);
+          break;
+        }
+      }
+      if (attempt > 0 && sid !== undefined && !window && boundary !== undefined)
         rows.mems = withoutForeignAdditions(
           sid,
           rows.mems,
           rows.store,
           boundary,
         );
-    }
-    // Deliver the frozen core followed by the relevance block on the system
-    // channel. Without a tracked epoch, build the digest for this request.
-    const ep =
-      sid !== undefined && !interrupted && turn ? epoch.get(sid) : undefined;
-    if (ep) {
-      for (const text of ep.parts) push(text);
-    } else {
       const parts: string[] = [];
       const mems = window && sid ? digestRows(sid, window, rows) : rows.mems;
       await systemDigest(
@@ -992,7 +1007,9 @@ export function createInjectionEpochs({
           frontierBudget: openBudget,
         },
       );
+      if (interrupted()) continue;
       for (const text of parts) push(text);
+      break;
     }
     // This epoch's relevance-ranked memory, also on the system channel —
     // the UI never renders system parts, unlike appended prompt text.
