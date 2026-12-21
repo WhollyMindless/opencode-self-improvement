@@ -20,6 +20,8 @@ import { findingKey } from "./triggers.ts";
  * captured starts at 0 and mines the whole context, which is correct.
  */
 interface Cursor {
+  /** Later successful passes take precedence over late completions. */
+  order?: number;
   /** Message count at the last completed capture. */
   msgs: number;
   /** Turn index at that capture; the signal window is turns after this. */
@@ -87,12 +89,14 @@ export function advanceCaptureCursor(
   msgs: number,
   turn: number,
   fp?: string,
+  order?: number,
 ): void {
+  if (order !== undefined && (cursors.get(sid)?.order ?? 0) > order) return;
   if (cursors.size >= MAX_CURSORS && !cursors.has(sid)) {
     const oldest = cursors.keys().next().value;
     if (oldest !== undefined) cursors.delete(oldest);
   }
-  cursors.set(sid, { msgs, turn, fp });
+  cursors.set(sid, { msgs, turn, fp, order });
 }
 
 export function resetCaptureCursors(): void {

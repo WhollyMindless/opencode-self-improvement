@@ -220,14 +220,18 @@ const turnCadenceState = new Map<string, TurnCadenceEntry>();
 // Idle and cadence read the same live session, even across registrations.
 // Keep only active passes. A later, non-overlapping trigger remains independent.
 type LiveWindow = {
-  binding: object | undefined;
+  findings: number;
   turn: number;
   model: string;
   calls: number;
   messages: CaptureTranscript;
   policy: string;
 };
-const liveCaptures = new Map<string, Promise<LiveWindow | undefined>>();
+const liveCaptures = new Map<
+  object | string,
+  Promise<LiveWindow | undefined>
+>();
+let captureOrder = 0;
 
 function turnCadenceEntry(sid: string): TurnCadenceEntry {
   let entry = turnCadenceState.get(sid);
@@ -506,7 +510,7 @@ export function configureAutoCapture(
          * path, including a throw, so a claim is never stranded on a pass
          * that ended. */
         seatClaim?: string;
-        live?: PromiseWithResolvers<LiveWindow | undefined>;
+        live?: { key: object | string; resolve: (result?: LiveWindow) => void };
         consumed?: LiveWindow;
       };
       async function runPass(
@@ -605,15 +609,14 @@ export function configureAutoCapture(
           }
         } finally {
           pass.request.finish();
-          if (pass.live) {
-            liveCaptures.delete(sid);
-            pass.live.resolve(pass.consumed);
-          }
-          if (pass.seatClaim !== undefined) {
-            // Release the seat claim on EVERY exit path — completion, skip,
-            // throw — so a finished pass never costs the seat a TTL window.
-            // Best-effort inside: a refused release expires on its own.
-            await releaseSeatClaim(pass.seatClaim);
+          try {
+            if (pass.seatClaim !== undefined)
+              await releaseSeatClaim(pass.seatClaim);
+          } finally {
+            if (pass.live) {
+              liveCaptures.delete(pass.live.key);
+              pass.live.resolve(pass.consumed);
+            }
           }
           if (pass.started)
             await recordBestEffort(
@@ -694,7 +697,7 @@ export function configureAutoCapture(
         const captureReader = captureGate.reader ?? readerFromSid(sid);
         // Completion advances only to the turn this pass describes, even when
         // default-model lookup or generation allows later turns to arrive.
-        const { turns: turnAtStart, callsTotal } = session(sid);
+        const turnAtStart = session(sid).turns;
         // resolve the model BEFORE any skip so every capture evidence
         // line below can carry model= (cost attributable to a named model —
         // the real answer to the cost-surprise concern that justified the
@@ -704,16 +707,50 @@ export function configureAutoCapture(
         // Wait before reading the cursor or taking a seat. Cancellation and
         // timeout belong to this waiter and cannot release another pass.
         // Compaction owns a separate, pre-replacement transcript.
+        let seatWaitBudgetMs = Math.floor(
+          requestTimeoutMs * SEAT_ADMISSION_WAIT_FRACTION,
+        );
         let prior: LiveWindow | undefined;
         if (trigger !== "compaction") {
+          const key = binding ?? sid;
           for (;;) {
-            const active = liveCaptures.get(sid);
+            const active = liveCaptures.get(key);
             if (!active) break;
-            prior = await pass.request.run(() => active);
-            if (bindingChanged()) return;
+            const started = performance.now();
+            recordSyncBestEffort(
+              "auto_capture_deferred",
+              {
+                session: sid,
+                trigger,
+                reason: "session_busy",
+                wait_budget_ms: seatWaitBudgetMs,
+                wait_ms: seatWaitBudgetMs,
+              },
+              true,
+              sid,
+              captureGate.evidenceContext,
+            );
+            let timer: ReturnType<typeof setTimeout> | undefined;
+            try {
+              const expired = new Promise<null>((resolve) => {
+                timer = setTimeout(() => resolve(null), seatWaitBudgetMs);
+              });
+              const result = await pass.request.run(() =>
+                Promise.race([active, expired]),
+              );
+              seatWaitBudgetMs -= Math.ceil(performance.now() - started);
+              if (result === null || seatWaitBudgetMs <= 0 || bindingChanged())
+                return;
+              prior = result;
+            } finally {
+              clearTimeout(timer);
+            }
           }
-          pass.live = Promise.withResolvers<LiveWindow | undefined>();
-          liveCaptures.set(sid, pass.live.promise);
+          const { promise, resolve } = Promise.withResolvers<
+            LiveWindow | undefined
+          >();
+          pass.live = { key, resolve };
+          liveCaptures.set(key, promise);
         }
         const model =
           modelRef ??
@@ -772,6 +809,8 @@ export function configureAutoCapture(
         // detecting it needs the messages. The read is a local host call;
         // the expensive artifact the gate saves — the capture model call —
         // is still saved.
+        // Compaction can finish ahead of a live pass, even with a shorter transcript.
+        const order = ++captureOrder;
         const cursor = captureCursor(sid);
         let transcript = seeded;
         let msgs = seededMsgs;
@@ -856,9 +895,9 @@ export function configureAutoCapture(
           // Its cursor already removes everything successfully consumed.
           !captureDelta &&
           prior &&
-          prior.calls === callsTotal &&
-          prior.binding === binding &&
-          prior.turn === turnAtStart &&
+          prior.calls === session(sid).callsTotal &&
+          prior.findings === session(sid).findingsTotal &&
+          prior.turn === session(sid).turns &&
           prior.model === modelTag &&
           prior.policy === windowPolicy &&
           msgs &&
@@ -900,9 +939,6 @@ export function configureAutoCapture(
         // no-model skip above guarantees a resolved model, and the key does
         // not read it.
         if (captureSeatLimit > 0) {
-          const seatWaitBudgetMs = Math.floor(
-            requestTimeoutMs * SEAT_ADMISSION_WAIT_FRACTION,
-          );
           const admission = await admitCaptureSeat({
             seatKey: GLOBAL_SEAT_KEY,
             limit: captureSeatLimit,
@@ -1006,6 +1042,7 @@ export function configureAutoCapture(
         // not `[]`, means "this caller does not know about lessons" and leaves
         // the prompt byte-identical to before; an empty array is a statement
         // that nothing failed, and the prompt says so.
+        const { callsTotal, findingsTotal, turns } = session(sid);
         const attested = attestedGateFailures(session(sid), cursor.turn).map(
           (f) =>
             // Ledger args are raw tool input. A failing
@@ -1162,6 +1199,7 @@ export function configureAutoCapture(
         // scanner whether a span closed — a closed span is not an answer
         // (`Draft [analysis].` closes and decodes to nothing).
         let { candidates, decoded } = parseCandidatesDecoded(text, captureMax);
+        let writeFailed = false;
         // Deterministic guided pre-pass (POC, FINDINGS 2026-11-08 §4, option
         // `captureGuidedRules`): the user's own lines decide what is guided —
         // the model phrases it but cannot veto it, and a quote the user never
@@ -1559,6 +1597,7 @@ export function configureAutoCapture(
               { ...captureGate, durable },
             );
           } catch (err) {
+            writeFailed = true;
             // A refused write must not disappear into the hook's fail-soft
             // wrapper. Preserve any earlier gate retirements in the receipt.
             await recordBestEffort(
@@ -1701,6 +1740,7 @@ export function configureAutoCapture(
         // window every turn is precisely the cost this cursor exists to remove.
         // A skip returns early and leaves the cursor where it was, so the next
         // signal-bearing turn still mines everything since the last real pass.
+        if (sessionBindingToken(sid) !== binding) return;
         if (captureDelta || captureOnSignal) {
           // A window is consumed by the pass that mined it. A seeded payload or
           // a replaced transcript IS the whole window, so the cursor becomes its
@@ -1715,12 +1755,20 @@ export function configureAutoCapture(
             total,
             turnAtStart,
             prefixFingerprint(readMsgs, total),
+            order,
           );
         }
-        if (!captureDelta && pass.live && msgs && modelTag) {
+        if (
+          !captureDelta &&
+          pass.live &&
+          msgs &&
+          modelTag &&
+          decoded &&
+          !writeFailed
+        ) {
           pass.consumed = {
-            binding,
-            turn: turnAtStart,
+            turn: turns,
+            findings: findingsTotal,
             calls: callsTotal,
             model: modelTag,
             messages: msgs,

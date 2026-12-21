@@ -7,7 +7,8 @@ import {
   resetCaptureCursors,
 } from "../../src/capture/policy.ts";
 import { guarded } from "../../src/core/hooks.ts";
-import { resetState } from "../../src/core/state.ts";
+import { rememberSessionDir } from "../../src/identity/repokey.ts";
+import { resetState, session } from "../../src/core/state.ts";
 import type {
   CaptureTranscript,
   MemoryCaptureHost,
@@ -46,7 +47,12 @@ const extra = {
   text: "Another requirement. ".repeat(20),
 } as const;
 
-function fixture(options: Record<string, unknown> = {}) {
+function fixture(
+  options: Record<string, unknown> = {},
+  firstAnswer = "[]",
+  failWrite = false,
+  waiterTimeout?: number,
+) {
   const dir = join(root, "repo");
   mkdirSync(dir);
   const identity = createSessionContext(
@@ -76,27 +82,41 @@ function fixture(options: Record<string, unknown> = {}) {
       if (prompts.length === 1) {
         started.resolve();
         await release.promise;
+        return firstAnswer;
       }
       return "[]";
     },
     defaultModel: () => ({ providerID: "test", id: "capture" }),
   };
-  const register = (source: MemoryCaptureHost) =>
-    configureAutoCapture(source, options, {
+  const register = (source: MemoryCaptureHost, settings = options) =>
+    configureAutoCapture(source, settings, {
       instanceDir: dir,
       guarded,
       gateContext(sid) {
         if (++bound === 2) both.resolve();
-        return identity.gateContext(sid);
+        const gate = identity.gateContext(sid);
+        if (failWrite && bound === 1)
+          Object.defineProperty(gate, "evidenceCalls", {
+            enumerable: true,
+            get() {
+              throw new Error("fixture write failure");
+            },
+          });
+        return gate;
       },
     });
   const a = register(host);
   const cancellation = new AbortController();
-  const b = register({
-    ...host,
-    cancellation: cancellation.signal,
-    async *turnEndEvents() {},
-  });
+  const b = register(
+    {
+      ...host,
+      cancellation: cancellation.signal,
+      async *turnEndEvents() {},
+    },
+    waiterTimeout
+      ? { ...options, captureRequestTimeoutMs: waiterTimeout }
+      : options,
+  );
   let id = 0;
   function tick(sid = "writer") {
     return b.onTurnCapture?.(sid, {
@@ -112,6 +132,7 @@ function fixture(options: Record<string, unknown> = {}) {
     first: "idle" | "turn",
     next = original,
     fail = false,
+    duringWait?: () => void,
   ) {
     for (let i = 0; i < 4; i++) await tick();
     let turn: Promise<void> | undefined;
@@ -123,6 +144,7 @@ function fixture(options: Record<string, unknown> = {}) {
     else idle.resolve();
     // Both triggers have frozen their gate contexts before the first answer.
     await both.promise;
+    duringWait?.();
     if (fail) release.reject(new Error("transient fixture failure"));
     else release.resolve();
     await Promise.all([turn, idleDone.promise]);
@@ -248,13 +270,99 @@ test("cancelling a waiting registration leaves the owner running", async () => {
 });
 
 test("seeded compaction does not wait for a live transcript pass", async () => {
-  const f = fixture({ captureSeatLimit: 0 });
+  const f = fixture({ captureSeatLimit: 0, captureDelta: true });
   try {
     f.idle.resolve();
     await f.started.promise;
-    await f.compact?.("writer", [extra, original[1]]);
+    await f.compact?.("writer", [...original, extra]);
+    expect(captureCursor("writer").msgs).toBe(3);
     expect(f.prompts[1]).toContain("Another requirement");
   } finally {
     await f.cleanup();
   }
+
+  expect(captureCursor("writer").msgs).toBe(3);
+});
+test("a gate failure recorded while waiting reaches the next prompt", async () => {
+  const f = fixture();
+  try {
+    await f.overlap("idle", original, false, () => {
+      const state = session("writer");
+      state.callsTotal++;
+      state.calls.push({
+        call: "new-check",
+        tool: "bash",
+        summary: "failed",
+        ts: new Date().toISOString(),
+        status: "FAIL",
+        gateCheck: true,
+        cmd: "bun test overlap-example",
+      });
+    });
+    expect(f.prompts[1]).toContain("overlap-example");
+  } finally {
+    await f.cleanup();
+  }
+});
+test("a truncated reply leaves the overlap available for retry", async () => {
+  const f = fixture({}, '[{"type":');
+  try {
+    await f.overlap("turn");
+    expect(f.prompts).toHaveLength(2);
+  } finally {
+    await f.cleanup();
+  }
+});
+test("a failed write leaves the overlap available for retry", async () => {
+  const f = fixture(
+    {},
+    JSON.stringify([
+      {
+        type: "context",
+        scope: "archive",
+        content: "The archive keeps fourteen days of tarballs.",
+        status: "settled",
+      },
+    ]),
+    true,
+  );
+  try {
+    await f.overlap("idle");
+    expect(ev(readEvidenceLog(), "auto_capture_refused")[0]?.reason).toContain(
+      "fixture write failure",
+    );
+    expect(f.prompts).toHaveLength(2);
+  } finally {
+    await f.cleanup();
+  }
+});
+test("a waiting trigger defers before consuming the whole request timeout", async () => {
+  const f = fixture({}, "[]", false, 500);
+  try {
+    f.idle.resolve();
+    await f.started.promise;
+    for (let i = 0; i < 5; i++) await f.tick();
+    const lines = readEvidenceLog();
+    expect(ev(lines, "auto_capture_deferred")[0]).toMatchObject({
+      reason: "session_busy",
+      wait_budget_ms: "250",
+    });
+    expect(ev(lines, "auto_capture_refused")).toHaveLength(0);
+    expect(f.prompts).toHaveLength(1);
+  } finally {
+    await f.cleanup();
+  }
+});
+test("a move during generation cannot publish the old binding's cursor", async () => {
+  const f = fixture({ captureDelta: true });
+  try {
+    f.idle.resolve();
+    await f.started.promise;
+    const moved = join(root, "moved");
+    mkdirSync(moved);
+    rememberSessionDir("writer", moved);
+  } finally {
+    await f.cleanup();
+  }
+  expect(captureCursor("writer").msgs).toBe(0);
 });
