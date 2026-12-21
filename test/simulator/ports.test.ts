@@ -1,6 +1,8 @@
 import { expect, spyOn, test } from "bun:test";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
+import { formatLine, parseLine } from "../../src/core/logfmt/format.ts";
+import { captureHealth, captureLagLines } from "../../src/status/metrics.ts";
 import { withTempStore } from "../helpers/temp-store.ts";
 import { readEvidenceLog } from "../helpers/logfmt.ts";
 import { runScenario } from "./scenario.ts";
@@ -103,6 +105,46 @@ test("startup describes the exact capture port configured after registration", a
     );
   });
 });
+
+test("fresh processes have distinct setup IDs and cannot order tied heartbeats", async () => {
+  const script = join(import.meta.dir, "startup-heartbeat.ts");
+  for (const mode of ["on", "off"]) {
+    const child = Bun.spawn([process.execPath, script, store.root, mode], {
+      env: { ...process.env },
+      stderr: "inherit",
+      stdout: "ignore",
+      timeout: 10000,
+    });
+    expect(await child.exited).toBe(0);
+  }
+
+  // Include yesterday in case the two startups straddle UTC midnight.
+  const loads = (await captureLagLines(2))
+    .map(parseLine)
+    .filter((row) => row?.ev === "plugin_load");
+  expect(loads).toHaveLength(2);
+  const on = loads.find((row) => row?.capture === "on");
+  const off = loads.find((row) => row?.capture === "off");
+  expect(on?.setup_instance).toBeString();
+  expect(off?.setup_instance).toBeString();
+  expect(on?.setup_instance).not.toBe(off?.setup_instance);
+
+  const ts = "2026-01-01T00:00:00.000Z";
+  const active = formatLine({ ...on, ts });
+  const disabled = formatLine({ ...off, ts });
+  const enabled = captureHealth([active]);
+  expect(enabled.state).toBe("on");
+  expect(enabled.settings).toBeDefined();
+  expect(captureHealth([disabled]).state).toBe("off");
+  for (const lines of [
+    [active, disabled],
+    [disabled, active],
+  ]) {
+    const health = captureHealth(lines);
+    expect(health.state).toBe("unknown");
+    expect(health.settings).toBeUndefined();
+  }
+}, 30000);
 
 test("capability profiles expose absent ports and suppress unavailable delivery", async () => {
   await runScenario("degraded host", async (s) => {
