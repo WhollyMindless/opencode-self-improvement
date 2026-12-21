@@ -412,3 +412,18 @@ test("a delayed seeded lookup cannot overwrite a newer live cursor", async () =>
     await f.cleanup();
   }
 });
+
+test.each(["", "Nothing worth saving.", "[]"])(
+  "sequential delta triggers consume a %j reply once",
+  async (firstAnswer) => {
+    const f = fixture({ captureDelta: true }, { firstAnswer });
+    try {
+      f.release.resolve();
+      for (let i = 0; i < 15; i++) await f.tick();
+      expect(f.prompts).toHaveLength(1);
+      expect(captureCursor("writer").msgs).toBe(2);
+    } finally {
+      await f.cleanup();
+    }
+  },
+);

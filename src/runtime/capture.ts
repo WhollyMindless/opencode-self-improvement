@@ -227,10 +227,12 @@ type LiveWindow = {
   messages: CaptureTranscript;
   policy: string;
 };
-const liveCaptures = new Map<
-  object | string,
-  Promise<LiveWindow | undefined>
->();
+type LiveCapture = {
+  key: object | string;
+  done: PromiseWithResolvers<LiveWindow | undefined>;
+  waiters: number;
+};
+const liveCaptures = new Map<object | string, LiveCapture>();
 let captureOrder = 0;
 
 function turnCadenceEntry(sid: string): TurnCadenceEntry {
@@ -510,7 +512,7 @@ export function configureAutoCapture(
          * path, including a throw, so a claim is never stranded on a pass
          * that ended. */
         seatClaim?: string;
-        live?: { key: object | string; resolve: (result?: LiveWindow) => void };
+        live?: LiveCapture;
         consumed?: LiveWindow;
       };
       async function runPass(
@@ -615,7 +617,7 @@ export function configureAutoCapture(
           } finally {
             if (pass.live) {
               liveCaptures.delete(pass.live.key);
-              pass.live.resolve(pass.consumed);
+              pass.live.done.resolve(pass.consumed);
             }
           }
           if (pass.started)
@@ -732,20 +734,26 @@ export function configureAutoCapture(
               sid,
               captureGate.evidenceContext,
             );
-            const result = await pass.request.waitForAdmission(
-              active,
-              seatWaitBudgetMs,
-            );
-            seatWaitBudgetMs -= Math.ceil(performance.now() - started);
-            if (result === null || seatWaitBudgetMs <= 0 || bindingChanged())
-              return;
-            prior = result;
+            active.waiters++;
+            try {
+              const result = await pass.request.waitForAdmission(
+                active.done.promise,
+                seatWaitBudgetMs,
+              );
+              seatWaitBudgetMs -= Math.ceil(performance.now() - started);
+              if (result === null || seatWaitBudgetMs <= 0 || bindingChanged())
+                return;
+              prior = result;
+            } finally {
+              active.waiters--;
+            }
           }
-          const { promise, resolve } = Promise.withResolvers<
-            LiveWindow | undefined
-          >();
-          pass.live = { key, resolve };
-          liveCaptures.set(key, promise);
+          pass.live = {
+            key,
+            done: Promise.withResolvers<LiveWindow | undefined>(),
+            waiters: 0,
+          };
+          liveCaptures.set(key, pass.live);
         }
         const model =
           modelRef ??
@@ -1730,9 +1738,10 @@ export function configureAutoCapture(
           captureGate.evidenceContext,
           modelTag,
         );
-        // A decoded empty list consumes the window. Leave failed live
-        // windows available to a waiting trigger, including in delta mode.
-        if (pass.live && (!decoded || writeFailed)) return;
+        // Only an already waiting trigger can retry an unusable answer.
+        // Otherwise even a model that always returns prose consumes its window.
+        const handled = decoded && !writeFailed;
+        if (pass.live?.waiters && !handled) return;
         if (sessionBindingToken(sid) !== binding) return;
         if (captureDelta || captureOnSignal) {
           // A window is consumed by the pass that mined it. A seeded payload or
@@ -1751,7 +1760,7 @@ export function configureAutoCapture(
             order,
           );
         }
-        if (!captureDelta && pass.live && msgs && modelTag) {
+        if (handled && !captureDelta && pass.live && msgs && modelTag) {
           pass.consumed = {
             turn: turns,
             findings: findingsTotal,
