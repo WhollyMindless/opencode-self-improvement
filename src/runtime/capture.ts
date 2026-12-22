@@ -834,7 +834,7 @@ export function configureAutoCapture(
         // Compaction may have already captured a failure that arrived
         // after the live prompt. Use both prompt boundaries for this waiter.
         const newerSeed =
-          overlap && (latest.order ?? 0) > overlap.order ? latest : undefined;
+          prior && (latest.order ?? 0) > prior.order ? latest : undefined;
         const sinceCalls =
           overlap && Math.max(overlap.calls, newerSeed?.calls ?? 0);
         let transcript = seeded;
@@ -932,14 +932,19 @@ export function configureAutoCapture(
         // Compare the unsliced transcript. A newer compaction can
         // change the shared cursor without changing either live read.
         const sameRead =
-          overlap &&
+          prior &&
           readMsgs &&
-          overlap.messages.length === readMsgs.length &&
-          overlap.messages.every(
+          prior.messages.length === readMsgs.length &&
+          prior.messages.every(
             (m, i) =>
               m.role === readMsgs[i].role && m.text === readMsgs[i].text,
           );
-        if (sameRead && !freshEvidence && overlap.turn === session(sid).turns) {
+        if (
+          overlap &&
+          sameRead &&
+          !freshEvidence &&
+          overlap.turn === session(sid).turns
+        ) {
           pass.consumed = overlap;
           await recordBestEffort(
             "auto_capture_skipped",
@@ -1781,14 +1786,14 @@ export function configureAutoCapture(
         if (pass.live?.waiters && !handled) return;
         if (sessionBindingToken(sid) !== binding) return;
         if (captureDelta || captureOnSignal) {
-          // An evidence-only retry has no new live text to replace a
-          // newer seed. A changed live read can still legitimately shrink.
+          // A different model can need its own pass over unchanged text.
+          // Only a changed live read can replace a newer seed's prefix.
           const preserve = sameRead ? newerSeed : undefined;
           const total = preserve?.msgs ?? readMsgs?.length ?? cursor.msgs;
           advanceCaptureCursor(
             sid,
             total,
-            turnAtStart,
+            Math.max(turnAtStart, preserve?.turn ?? 0),
             preserve ? preserve.fp : prefixFingerprint(readMsgs, total),
             order,
             handled ? callsTotal : undefined,

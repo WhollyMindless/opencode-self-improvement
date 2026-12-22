@@ -475,6 +475,59 @@ test("late evidence on the same live text preserves the compaction prefix", asyn
   }
 });
 
+test("compaction during the waiter's model lookup keeps the newer turn", async () => {
+  const looking = Promise.withResolvers<void>();
+  const proceed = Promise.withResolvers<void>();
+  let lookups = 0;
+  const f = fixture(
+    { captureDelta: true, captureSeatLimit: 0 },
+    {
+      lookup: async () => {
+        if (++lookups === 2) {
+          looking.resolve();
+          await proceed.promise;
+        }
+        return { providerID: "test", id: "capture" };
+      },
+    },
+  );
+  try {
+    markTurn("writer");
+    const pair = f.overlap("turn");
+    await looking.promise;
+    markTurn("writer");
+    await f.compact?.("writer", [...original, extra]);
+    await failedCheck();
+    proceed.resolve();
+    await pair;
+    expect(f.prompts[2]).toContain("overlap-probe");
+    expect(captureCursor("writer")).toMatchObject({ msgs: 3, turn: 2 });
+  } finally {
+    proceed.resolve();
+    await f.cleanup();
+  }
+});
+
+test("a different model keeps its own pass without undoing a newer compaction", async () => {
+  const settings = { captureDelta: true, captureSeatLimit: 0 };
+  const f = fixture(
+    { ...settings, captureModel: "test/A" },
+    {
+      cadenceOptions: { ...settings, captureModel: "test/B" },
+    },
+  );
+  try {
+    await f.overlap("turn", original, false, async () => {
+      await f.compact?.("writer", [...original, extra]);
+    });
+    expect(f.prompts).toHaveLength(3);
+    expect(f.prompts[2]).toContain("First requirement");
+    expect(captureCursor("writer").msgs).toBe(3);
+  } finally {
+    await f.cleanup();
+  }
+});
+
 test("without tracked turns the owner cannot exhaust the waiter's evidence cap", async () => {
   const f = fixture({ captureDelta: true, captureOnSignal: true });
   try {
