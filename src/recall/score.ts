@@ -2,7 +2,7 @@
 import { type Memory } from "../store/model/memory.ts";
 import { isInjectable } from "../store/model/predicates.ts";
 import { cmpTs } from "../core/cmp-ts.ts";
-import { fileQuery, fileMatchRank } from "./file-match.ts";
+import { compareMatches, fileQuery, fileMatch } from "./file-match.ts";
 import { type UseSignals, useBoost } from "./relevant.ts";
 
 /**
@@ -122,16 +122,19 @@ export const LONG_QUERY_TOKENS = 3;
  * keyword). Identifiers sharing any token — the same concept spelled two ways
  * in one query — merge into one group.
  */
-function queryConcepts(term: string): string[][] {
-  const groups: string[][] = [];
+function queryConcepts(term: string): Set<string>[] {
+  const groups: Set<string>[] = [];
+  const first = new Map<string, number>();
   for (const id of term.match(IDENTIFIER) ?? []) {
     const toks = words(id).filter((t) => !QUERY_STOPWORDS.has(t));
     if (!toks.length) continue;
-    let hit = -1;
-    for (let g = 0; g < groups.length && hit === -1; g++)
-      if (toks.some((t) => groups[g]!.includes(t))) hit = g;
-    if (hit === -1) groups.push([...new Set(toks)]);
-    else groups[hit] = [...new Set([...groups[hit]!, ...toks])];
+    let hit = groups.length;
+    for (const t of toks) hit = Math.min(hit, first.get(t) ?? hit);
+    if (hit === groups.length) groups.push(new Set());
+    for (const t of toks) {
+      groups[hit]!.add(t);
+      first.set(t, hit);
+    }
   }
   return groups;
 }
@@ -144,21 +147,25 @@ export function scoreMemories(
 ): Memory[] {
   const live = mems.filter(isInjectable);
   const concepts = queryConcepts(term);
-  const files = fileQuery(term);
-  if (!concepts.length && !files.paths.length) return [];
+  const files = fileQuery(term, live);
+  if (
+    !concepts.length &&
+    (!files.paths.size || QUERY_STOPWORDS.has(files.whole))
+  )
+    return [];
   const needShared = concepts.length >= LONG_QUERY_TOKENS ? 2 : 1;
   const hays = live.map((m) => new Set(words(proseHaystack(m))));
-  // A file match contributes one concept. A long query needs independent
-  // agreement outside the path, even if the row mentions a directory name.
-  const outside = files.paths.length ? queryConcepts(files.rest) : [];
-  const shortFileQuery =
-    files.paths.length + outside.length < LONG_QUERY_TOKENS;
-  const otherWords = outside.flat();
   const df = new Map<string, number>();
   for (const h of hays) for (const t of h) df.set(t, (df.get(t) ?? 0) + 1);
   const n = live.length || 1;
   return live
     .map((m, i) => {
+      const { rank, token } = fileMatch(files, m.files);
+      // Count the matched path once, including repeated stems and the
+      // segments of Windows paths. Other dotted terms remain prose evidence.
+      const pathWords = rank ? new Set(words(token)) : undefined;
+      let outside = 0;
+      let corroborated = false;
       let shared = 0;
       let score = 0;
       for (const c of concepts) {
@@ -167,26 +174,31 @@ export function scoreMemories(
         // agreements, so a row cannot out-rank another by spelling the same
         // identifier in more granularities.
         let best = 0;
-        for (const w of c)
+        let inPath = false;
+        for (const w of c) {
+          if (pathWords?.has(w)) inPath = true;
           if (hays[i]!.has(w)) {
             const d = df.get(w) ?? 0;
             best = Math.max(best, Math.log(1 + (n - d + 0.5) / (d + 0.5)));
           }
+        }
+        if (!inPath) {
+          outside++;
+          if (best > 0) corroborated = true;
+        }
         if (best > 0) {
           shared++;
           score += best;
         }
       }
-      const rank = fileMatchRank(files.paths, m.files);
       const fileHit =
-        rank > 0 && (shortFileQuery || otherWords.some((w) => hays[i].has(w)));
+        rank > 0 && (outside + 1 < LONG_QUERY_TOKENS || corroborated);
       return { m, shared, score, rank, fileHit };
     })
     .filter((s) => s.fileHit || s.shared >= needShared)
     .sort(
       (a, b) =>
-        b.rank - a.rank ||
-        b.score - a.score ||
+        compareMatches(a, b) ||
         openRank(b.m) - openRank(a.m) ||
         useBoost(b.m, use) - useBoost(a.m, use) ||
         cmpTs(use?.get(b.m.ts)?.last ?? "", use?.get(a.m.ts)?.last ?? "") ||

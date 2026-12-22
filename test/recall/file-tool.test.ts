@@ -88,6 +88,60 @@ test("registered recall preserves brackets in an exact file key", async () => {
   expect(await recall(["pages/[id].tsx"], "pages/[id].tsx")).toContain(content);
 });
 
+test("registered recall recognizes a mention and a whole path with spaces", async () => {
+  expect(await recall(["src/pricing.ts"], "@src/pricing.ts")).toContain(
+    content,
+  );
+  expect(
+    await recall(
+      ["C:/Work Projects/repo/src/pricing.ts"],
+      "C:\\Work Projects\\repo\\src\\pricing.ts",
+    ),
+  ).toContain(content);
+});
+
+test("a basename fallback cannot displace a strong prose answer", async () => {
+  const answer = "database migration timeout retry uses advisory locks";
+  const rows = ["server", "email", "notify", "manage", "data"].map((dir) => ({
+    files: [`apps/${dir}/index.ts`],
+    content: `decoy ${dir}`,
+  }));
+  const result = await recallRows(
+    [...rows, { content: answer }],
+    "why does database migration timeout retry fail in index.ts",
+  );
+  expect(result).toContain(answer);
+});
+
+test("deduplication keeps an exact path over a newer basename copy", async () => {
+  const stem =
+    "database migration timeout retry uses advisory locks during overnight maintenance";
+  const result = await recallRows(
+    [
+      { files: ["apps/web/index.ts"], content: `${stem} primary` },
+      { files: ["index.ts"], content: `${stem} secondary` },
+    ],
+    "apps/web/index.ts",
+  );
+  expect(result).toContain("primary");
+  expect(result).not.toContain("secondary");
+});
+
+test("deduplication still prefers the newest copy for the same file", async () => {
+  const stem =
+    "database migration timeout retry uses advisory locks during overnight maintenance";
+  const files = ["apps/web/index.ts"];
+  const result = await recallRows(
+    [
+      { files, content: `${stem} primary` },
+      { files, content: `${stem} secondary` },
+    ],
+    files[0],
+  );
+  expect(result).toContain("secondary");
+  expect(result).not.toContain("primary");
+});
+
 test("a dotted term does not raise the prose gate or count twice", async () => {
   const limit = "CI memory limit is 4GB";
   expect(await recallRows([{ content: limit }], "Node.js memory")).toContain(

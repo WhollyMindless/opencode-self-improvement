@@ -17,7 +17,7 @@ import type { Memory } from "../store/model/memory.ts";
 import { RecallArgs, validated } from "./schema.ts";
 import { firstFrontierTap, markFrontierTap } from "../capture/triggers.ts";
 import { dedupeThreshold, dedupeWindowGrouped } from "../recall/dedupe.ts";
-import { fileQuery, fileMatchRank } from "../recall/file-match.ts";
+import { compareMatches, fileQuery, fileMatch } from "../recall/file-match.ts";
 import { ambiguousLine } from "../recall/ambiguous.ts";
 import { modelFacingRows } from "../recall/select.ts";
 import { isVerifiedRender, VERIFIED_CAVEAT_BODY } from "../recall/verify.ts";
@@ -61,14 +61,16 @@ export const register: ToolRegister = (editor, deps) => {
         if (args.scope)
           results = results.filter((m) => m.scope.includes(args.scope!));
         if (args.type) results = results.filter((m) => m.type === args.type);
+        const filePriority = new Map<Memory, number>();
         if (args.query) {
           const gate = gateEnabled();
-          const { paths } = fileQuery(args.query);
+          const files = fileQuery(args.query, results);
           const concepts = gate ? queryConcepts(args.query) : [];
           const aliases = exactAliasMatches(args.query, concepts, results);
           results = results
             .map((m) => {
-              const rank = fileMatchRank(paths, m.files);
+              const { rank } = fileMatch(files, m.files);
+              if (rank > 1) filePriority.set(m, rank);
               return {
                 m,
                 rank,
@@ -87,7 +89,7 @@ export const register: ToolRegister = (editor, deps) => {
                   x.rank > 0 ||
                   admitsRow(x.m, concepts)),
             )
-            .sort((a, b) => b.rank - a.rank || b.score - a.score)
+            .sort(compareMatches)
             .map((x) => x.m);
         }
         // the default window was 20. A live audit joined 1,090 recall
@@ -110,7 +112,13 @@ export const register: ToolRegister = (editor, deps) => {
         // AMBIGUOUS line says so; OPENCODE_MEMORY_AMBIGUOUS=0 collapses those too.
         const dedupeAt = dedupeThreshold();
         const grouped = args.query
-          ? dedupeWindowGrouped(results, limit, dedupeAt)
+          ? dedupeWindowGrouped(
+              results,
+              limit,
+              dedupeAt,
+              undefined,
+              filePriority,
+            )
           : { rows: results.slice(-limit), groups: [] };
         const limited = grouped.rows;
         if (!limited.length) return { content: "No matching memories" };

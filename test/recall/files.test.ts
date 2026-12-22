@@ -18,7 +18,7 @@ import {
   rowConcepts,
   sharedConcepts,
 } from "../../src/recall/gate.ts";
-import { fileMatchRank, fileQuery } from "../../src/recall/file-match.ts";
+import { fileMatch, fileQuery } from "../../src/recall/file-match.ts";
 import { scoreMemories } from "../../src/recall/score.ts";
 import { appendMemory } from "../../src/store/files/append.ts";
 import { loadAll } from "../../src/store/files/load.ts";
@@ -168,9 +168,8 @@ describe("file-keyed surfacing", () => {
   ]) {
     test(`file lookup preserves ${path} without adding a prose concept`, () => {
       const row = fileRow([path]);
-      const { paths } = fileQuery(path);
-      expect(paths).toEqual([path]);
-      expect(fileMatchRank(paths, row.files)).toBeGreaterThan(0);
+      const query = fileQuery(`open ${path}`, [row]);
+      expect(fileMatch(query, row.files).token).toBe(path);
       expect(sharedConcepts(row, queryConcepts(path), rowConcepts(row))).toBe(
         0,
       );
@@ -188,6 +187,71 @@ describe("file-keyed surfacing", () => {
   test("pull scoring reaches a bare basename from a longer path", () => {
     const row = fileRow(["pricing.ts"]);
     expect(scoreMemories("/repo/src/pricing.ts", [row], 1)).toEqual([row]);
+  });
+
+  test("path evidence counts once and leaves dotted prose available", () => {
+    const row = fileRow(["src/pricing.ts"]);
+    const node = { ...row, content: "Node.js 22 is required" };
+    const stem = { ...row, content: "pricing only" };
+    expect(scoreMemories("explain src/pricing.ts Node.js", [node], 1)).toEqual([
+      node,
+    ]);
+    expect(
+      scoreMemories("explain src/pricing.ts pricing rules", [stem], 1),
+    ).toEqual([]);
+    expect(scoreMemories("src/pricing.ts ".repeat(3), [row], 1)).toEqual([row]);
+    expect(scoreMemories("the", [fileRow(["docs/the"])], 1)).toEqual([]);
+  });
+
+  test("a weak filename match cannot crowd out a strong prose answer", () => {
+    const answer = {
+      ...fileRow([]),
+      content: "database migration timeout retry uses advisory locks",
+    };
+    for (const key of ["apps/server/index.ts", "index.ts"]) {
+      const other = { ...fileRow([key]), content: "export accounts" };
+      expect(
+        scoreMemories(
+          "export database migration timeout retry index.ts",
+          [other, answer],
+          1,
+        ),
+      ).toEqual([answer]);
+    }
+  });
+
+  test("punctuation and spaces cannot promote part of a path to an exact hit", () => {
+    for (const [term, key, fragment] of [
+      ["open src/foo#bar.ts", "src/foo#bar.ts", "bar.ts"],
+      ["open app/(group)/page.tsx", "app/(group)/page.tsx", "app"],
+      ['read "my docs/notes.md"', "my docs/notes.md", "docs/notes.md"],
+      ["src/hello world.ts", "src/hello world.ts", "world.ts"],
+      ["@types/widget.ts", "@types/widget.ts", "types/widget.ts"],
+    ]) {
+      const row = fileRow([key]);
+      const other = fileRow([fragment]);
+      expect(scoreMemories(term, [other, row], 3)).toEqual([row]);
+    }
+  });
+
+  test("whole file arguments and path mentions preserve the intended key", () => {
+    for (const [query, key] of [
+      ["@src/pricing.ts", "src/pricing.ts"],
+      ["@types/widget.ts", "@types/widget.ts"],
+      ["src/pricing.ts...", "src/pricing.ts"],
+      ["src/recall/", "src/recall"],
+      ["read ./Dockerfile", "Dockerfile"],
+      ["C:\\\\repo\\\\src\\\\pricing.ts", "C:/repo/src/pricing.ts"],
+      ["file:///C:/repo/src/pricing.ts", "C:/repo/src/pricing.ts"],
+      ["app/(group)/page.tsx", "app/(group)/page.tsx"],
+      [
+        "C:\\Work Projects\\repo\\src\\pricing.ts",
+        "C:/Work Projects/repo/src/pricing.ts",
+      ],
+    ]) {
+      const row = fileRow([key]);
+      expect(scoreMemories(query, [row], 1)).toEqual([row]);
+    }
   });
 
   test("pull scoring normalizes Windows file keys", () => {
@@ -252,6 +316,7 @@ describe("file-keyed surfacing", () => {
     const row = fileRow(["project/build"]);
     expect(scoreMemories("build/other.ts", [row], 1)).toEqual([]);
     expect(scoreMemories("build failed", [row], 1)).toEqual([]);
+    expect(scoreMemories("failed build.", [row], 1)).toEqual([]);
     expect(scoreMemories("project/build", [row], 1)).toEqual([row]);
   });
 });
