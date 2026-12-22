@@ -22,6 +22,8 @@ import { findingKey } from "./triggers.ts";
 interface Cursor {
   /** Later successful passes take precedence over late completions. */
   order?: number;
+  /** Lifetime count when the successful pass built its prompt. */
+  calls?: number;
   /** Message count at the last completed capture. */
   msgs: number;
   /** Turn index at that capture; the signal window is turns after this. */
@@ -90,13 +92,14 @@ export function advanceCaptureCursor(
   turn: number,
   fp?: string,
   order?: number,
+  calls?: number,
 ): void {
   if (order !== undefined && (cursors.get(sid)?.order ?? 0) > order) return;
   if (cursors.size >= MAX_CURSORS && !cursors.has(sid)) {
     const oldest = cursors.keys().next().value;
     if (oldest !== undefined) cursors.delete(oldest);
   }
-  cursors.set(sid, { msgs, turn, fp, order });
+  cursors.set(sid, { msgs, turn, fp, order, calls });
 }
 
 export function resetCaptureCursors(): void {

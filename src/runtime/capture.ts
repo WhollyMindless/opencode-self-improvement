@@ -831,7 +831,12 @@ export function configureAutoCapture(
           prior && !overlap && latest.order === prior.order
             ? prior.cursor
             : latest;
-        const sinceCalls = overlap?.calls;
+        // Compaction may have already captured a failure that arrived
+        // after the live prompt. Use both prompt boundaries for this waiter.
+        const newerSeed =
+          overlap && (latest.order ?? 0) > overlap.order ? latest : undefined;
+        const sinceCalls =
+          overlap && Math.max(overlap.calls, newerSeed?.calls ?? 0);
         let transcript = seeded;
         let msgs = seededMsgs;
         // The array AS READ, before any delta slice: the cursor's fingerprint
@@ -887,12 +892,14 @@ export function configureAutoCapture(
           }
         }
         const freshEvidence =
-          overlap && hasLateCaptureEvidence(session(sid), overlap.calls);
+          sinceCalls !== undefined &&
+          hasLateCaptureEvidence(session(sid), sinceCalls);
         // Late tool evidence may have no new text. Reuse context only
         // after the signal check so old guidance cannot trigger a pass.
         if (
           captureDelta &&
           !deltaRestart &&
+          overlap &&
           freshEvidence &&
           transcript.length < 200
         ) {
@@ -922,19 +929,17 @@ export function configureAutoCapture(
           );
           return; // too thin to mine reliably
         }
-        if (
-          // Compare the unsliced transcript. A newer compaction can
-          // change the shared cursor without changing either live read.
+        // Compare the unsliced transcript. A newer compaction can
+        // change the shared cursor without changing either live read.
+        const sameRead =
           overlap &&
-          !freshEvidence &&
-          overlap.turn === session(sid).turns &&
           readMsgs &&
           overlap.messages.length === readMsgs.length &&
           overlap.messages.every(
             (m, i) =>
               m.role === readMsgs[i].role && m.text === readMsgs[i].text,
-          )
-        ) {
+          );
+        if (sameRead && !freshEvidence && overlap.turn === session(sid).turns) {
           pass.consumed = overlap;
           await recordBestEffort(
             "auto_capture_skipped",
@@ -1776,14 +1781,17 @@ export function configureAutoCapture(
         if (pass.live?.waiters && !handled) return;
         if (sessionBindingToken(sid) !== binding) return;
         if (captureDelta || captureOnSignal) {
-          // Count the source array once, even when context was reused.
-          const total = readMsgs?.length ?? cursor.msgs;
+          // An evidence-only retry has no new live text to replace a
+          // newer seed. A changed live read can still legitimately shrink.
+          const preserve = sameRead ? newerSeed : undefined;
+          const total = preserve?.msgs ?? readMsgs?.length ?? cursor.msgs;
           advanceCaptureCursor(
             sid,
             total,
             turnAtStart,
-            prefixFingerprint(readMsgs, total),
+            preserve ? preserve.fp : prefixFingerprint(readMsgs, total),
             order,
+            handled ? callsTotal : undefined,
           );
         }
         if (handled && pass.live && readMsgs && modelTag) {

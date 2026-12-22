@@ -171,6 +171,9 @@ function fixture(
   }
   return {
     prompts,
+    setMessages(next: CaptureTranscript) {
+      messages = next;
+    },
     overlap,
     tick,
     idle,
@@ -423,7 +426,29 @@ test("a newer compaction cursor cannot make idle replay cadence", async () => {
   }
 });
 
-test("a failure after compaction still reaches the live waiter", async () => {
+for (const before of [true, false]) {
+  test(`a failure ${before ? "before" : "after"} compaction is delivered once`, async () => {
+    const f = fixture({
+      captureDelta: true,
+      captureOnSignal: true,
+      captureSeatLimit: 0,
+    });
+    try {
+      markTurn("writer");
+      await f.overlap("turn", original, false, async () => {
+        if (before) await failedCheck();
+        await f.compact?.("writer", original);
+        if (!before) await failedCheck();
+      });
+      expect(f.prompts).toHaveLength(before ? 2 : 3);
+      expect(f.prompts[before ? 1 : 2]).toContain("overlap-probe");
+    } finally {
+      await f.cleanup();
+    }
+  });
+}
+
+test("late evidence on the same live text preserves the compaction prefix", async () => {
   const f = fixture({
     captureDelta: true,
     captureOnSignal: true,
@@ -431,12 +456,20 @@ test("a failure after compaction still reaches the live waiter", async () => {
   });
   try {
     markTurn("writer");
+    const seed = [...original, extra];
     await f.overlap("turn", original, false, async () => {
-      await f.compact?.("writer", original);
+      await f.compact?.("writer", seed);
       await failedCheck();
     });
-    expect(f.prompts).toHaveLength(3);
     expect(f.prompts[2]).toContain("overlap-probe");
+    expect(captureCursor("writer").msgs).toBe(3);
+    f.setMessages(seed);
+    for (let i = 0; i < 5; i++) await f.tick();
+    expect(f.prompts).toHaveLength(3);
+    f.setMessages([extra]);
+    for (let i = 0; i < 5; i++) await f.tick();
+    expect(f.prompts).toHaveLength(4);
+    expect(captureCursor("writer").msgs).toBe(1);
   } finally {
     await f.cleanup();
   }
