@@ -1,20 +1,5 @@
-// Pull-delivery gate: what a PASSIVE seat actually receives.
-//
-// Every e2e scenario before this one drove a model that called memory tools, so
-// they proved the plugin's READ path, not its DELIVERY path. A seat that never
-// calls one (measured 2026-11-19: three evo/gptoss sessions made 1 memory_recall
-// total against ~2000 for Qwen) lives entirely on the push channels: the
-// stable system prefix, user-channel relevance, and the after-tool contextual
-// pull. This scenario pins all three, with a script that cannot call a memory tool.
-//
-// The rows are keyed apart on purpose:
-//   INJECT row — matches the user prompt, so the epoch can score it.
-//   PULL row   — keyed to a token that appears ONLY inside the file the seat
-//                reads. The prompt never mentions it, so the epoch cannot inject
-//                it: only a pull, fired by the read, can deliver it.
-//   PULL2 row  — keyed to the file's BODY, with a meaningless path, so even the
-//                arguments-only query cannot reach it. Proves the widened pull
-//                on a real host rather than in bench/runners/pull-precision.ts.
+// Passive-seat delivery: relevance uses the user channel, tool output supplies
+// pulls, and system bytes stay stable.
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -100,6 +85,9 @@ describe("Feature: a seat that never calls a memory tool still receives memory",
     const systemPrefixes = reqs.map((body) => {
       const sys = (body.messages as any[]).filter((m) => m.role === "system");
       expect(sys.length).toBe(1);
+      for (const message of sys) {
+        expect(String(message.content)).not.toInclude(INJECT_MARKER);
+      }
       return sys[0]?.content;
     });
     expect(new Set(systemPrefixes).size).toBe(1);
