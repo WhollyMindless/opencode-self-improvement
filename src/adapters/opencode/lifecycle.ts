@@ -17,9 +17,11 @@ import {
 } from "./delivery.ts";
 import { sessionIdentityEvent, sessionUsageEvent } from "./observations.ts";
 import {
+  compactDeliveries,
   injectMetadataRelevance,
   latestPromptText,
   metadataTransport,
+  type RelevanceDeliveries,
   setPromptRelevance,
 } from "./relevance.ts";
 import { decodeTranscript } from "./transcript.ts";
@@ -47,10 +49,12 @@ export function createOpenCodeLifecycle(
   ctx: PluginCtx,
   entries = parseCaptureOptions(ctx.options),
 ): MemoryLifecycleHost {
-  const deliveredRelevance = new Map<string, string>();
   return {
     async register(handlers) {
       const controller = new AbortController();
+      const deliveredRelevance: RelevanceDeliveries = new Map();
+      const pending = new Set<ContextEvent>();
+      const compacting = new Map<string, number>();
       const hooks: Array<{ dispose?: () => Promise<void> | void }> = [];
       let cleanup: Promise<void> | undefined;
       const registration = {
@@ -108,13 +112,21 @@ export function createOpenCodeLifecycle(
               metadataTransport: metadataTransport(raw?.messages),
               promptText: latestPromptText(raw?.messages),
             };
-            await handlers.context(event);
+            // A context overlapping compaction cannot repopulate old history.
+            const sid = event.sessionID;
+            if (sid && !compacting.has(sid)) pending.add(event);
+            try {
+              await handlers.context(event);
+            } finally {
+              if (!pending.delete(event)) event.relevance = undefined;
+            }
             injectMetadataRelevance(
               raw?.messages,
               event.relevance,
               event.sessionID,
               deliveredRelevance,
-              event.revalidateRelevance === true,
+              event.isRelevanceLive,
+              event.resumedFromPrompt,
             );
           }),
         );
@@ -129,14 +141,29 @@ export function createOpenCodeLifecycle(
           }),
         );
         keep(
-          await ctx.session?.hook("compaction", (raw: any) => {
+          await ctx.session?.hook("compaction", async (raw: any) => {
             if (controller.signal.aborted) return;
             const append = appendSystem(raw);
-            return handlers.compact({
-              sessionID: string(raw?.sessionID),
-              transcript: decodeTranscript(raw?.messages),
-              appendSystem: append,
-            });
+            const sessionID = string(raw?.sessionID);
+            compactDeliveries(deliveredRelevance, sessionID);
+            if (sessionID) {
+              for (const event of pending)
+                if (event.sessionID === sessionID) pending.delete(event);
+              compacting.set(sessionID, (compacting.get(sessionID) ?? 0) + 1);
+            }
+            try {
+              await handlers.compact({
+                sessionID,
+                transcript: decodeTranscript(raw?.messages),
+                appendSystem: append,
+              });
+            } finally {
+              if (sessionID) {
+                const left = (compacting.get(sessionID) ?? 1) - 1;
+                if (left) compacting.set(sessionID, left);
+                else compacting.delete(sessionID);
+              }
+            }
           }),
         );
       } catch (error) {

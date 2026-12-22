@@ -4,7 +4,11 @@
 import { callsFor } from "../capture/triggers.ts";
 import { SESSION_CAP, SessionLru } from "../core/lru.ts";
 import { authoredFor } from "../core/state.ts";
-import { isUserGuided, selectRelevant } from "../recall/relevant.ts";
+import {
+  durableHeaders,
+  isUserGuided,
+  selectRelevant,
+} from "../recall/relevant.ts";
 import {
   emptyStats,
   type Measured,
@@ -35,6 +39,7 @@ import {
   type MemoryRefs,
 } from "./attribution.ts";
 import { frontierRows, systemDigest } from "./digest.ts";
+import { formatMemory } from "./format.ts";
 import { storeVersion } from "./version.ts";
 
 interface InjectionEpochOptions {
@@ -988,19 +993,42 @@ export function createInjectionEpochs({
     return mems;
   }
 
+  // Earlier relevance may be repeated only while every line still stands: a
+  // visible stored row, a live session fact, or a line of the current block.
+  // Once a checked row leaves the current block, drop its historical copy.
+  // This can shorten the cached prefix, but avoids rerunning checks on tools.
+  const relevanceCheck = (sid: string | undefined, rows: Memory[]) => {
+    let live: Set<string> | undefined;
+    return (text: string): boolean => {
+      if (sid === undefined || postCompact.has(sid)) return false;
+      live ??= new Set([
+        "",
+        ...durableHeaders(),
+        // Externally verified rows can change verdict without a store edit.
+        ...rows
+          .filter((row) => !row.verify && !(row.ref && row.claim && row.klass))
+          .map(formatMemory),
+        ...renderFacts(sid).section.split("\n"),
+        ...(epoch.get(sid)?.block ?? "").split("\n"),
+      ]);
+      return text.split("\n").every((line) => live?.has(line));
+    };
+  };
+
   // Push each part in the original order. Accounting follows delivery so a
   // throwing host callback leaves request accounting unchanged.
   const deliver = async (
     sid: string | undefined,
     push: (text: string) => void,
     includeKnowledge = true,
-  ): Promise<void> => {
+  ): Promise<(text: string) => boolean> => {
     const channel = includeKnowledge ? "system" : "user";
     const previousChannel = sid ? knowledgeChannels.get(sid) : undefined;
     if (sid) knowledgeChannels.set(sid, channel);
     const boundary =
       sid === undefined ? undefined : epoch.get(sid)?.frozenStoreAt;
     let ep: ReturnType<typeof epoch.get>;
+    let visible: Memory[] = [];
     // After an interruption only a fresh digest can ride. A second
     // compaction replaces the window even when there is still no prompt.
     for (let attempt = 0; ; attempt++) {
@@ -1010,6 +1038,7 @@ export function createInjectionEpochs({
         sid !== undefined &&
         (latestPrompt.get(sid) !== turn || postCompact.get(sid) !== window);
       const rows = await loadInjectionRows(sid);
+      visible = rows.mems;
       if (interrupted()) continue;
       if (attempt === 0 && sid !== undefined && turn) {
         await refreshEpoch(sid, rows, !includeKnowledge);
@@ -1058,6 +1087,7 @@ export function createInjectionEpochs({
       else if (ep) st.abstained++;
     }
     if (sid && previousChannel !== channel) await flushStatus(sid);
+    return relevanceCheck(sid, visible);
   };
 
   return {
@@ -1068,11 +1098,14 @@ export function createInjectionEpochs({
       latestPrompt.set(sid, { text });
       await refreshEpoch(sid);
     },
-    async resume(sid: string, text: string): Promise<boolean> {
-      if (latestPrompt.has(sid) || postCompact.has(sid)) return false;
-      latestPrompt.set(sid, { text });
+    async resume(sid: string, text: string) {
+      if (latestPrompt.has(sid) || postCompact.has(sid)) return;
+      const turn = { text };
+      latestPrompt.set(sid, turn);
       await refreshEpoch(sid);
-      return true;
+      // A queued prompt can take over while the context hook awaits delivery.
+      return () =>
+        latestPrompt.get(sid) === turn && epoch.get(sid)?.prompt === text;
     },
     relevance(sid: string | undefined): string {
       return (
