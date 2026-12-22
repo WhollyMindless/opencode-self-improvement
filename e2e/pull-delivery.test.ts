@@ -3,9 +3,9 @@
 // Every e2e scenario before this one drove a model that called memory tools, so
 // they proved the plugin's READ path, not its DELIVERY path. A seat that never
 // calls one (measured 2026-11-19: three evo/gptoss sessions made 1 memory_recall
-// total against ~2000 for Qwen) lives entirely on the two push channels: the
-// system-prompt epoch block and the after-tool contextual pull. This scenario
-// pins both, with a script that cannot call a memory tool.
+// total against ~2000 for Qwen) lives entirely on the push channels: the
+// stable system prefix, user-channel relevance, and the after-tool contextual
+// pull. This scenario pins all three, with a script that cannot call a memory tool.
 //
 // The rows are keyed apart on purpose:
 //   INJECT row — matches the user prompt, so the epoch can score it.
@@ -49,7 +49,7 @@ async function agentRequests() {
 }
 
 describe("Feature: a seat that never calls a memory tool still receives memory", () => {
-  test("Scenario: the epoch block rides the system prompt, and the pull rides the tool result", async () => {
+  test("Scenario: relevance rides the user prompt without moving the system prefix, and the pull rides the tool result", async () => {
     const g = makeGuest(fake, REPO);
     guests.push(g);
     writeFileSync(
@@ -96,11 +96,16 @@ describe("Feature: a seat that never calls a memory tool still receives memory",
     const reqs = await agentRequests();
     expect(reqs.length).toBeGreaterThanOrEqual(2);
 
-    // Channel 1: the frozen epoch block, on the system prompt, every request.
-    for (const body of reqs) {
+    // Channel 1: stable system bytes stay frozen while relevance rides the user.
+    const systemPrefixes = reqs.map((body) => {
       const sys = (body.messages as any[]).filter((m) => m.role === "system");
       expect(sys.length).toBe(1);
-      expect(String(sys[0]?.content)).toInclude(INJECT_MARKER);
+      return sys[0]?.content;
+    });
+    expect(new Set(systemPrefixes).size).toBe(1);
+    for (const body of reqs) {
+      const user = (body.messages as any[]).filter((m) => m.role === "user");
+      expect(JSON.stringify(user)).toInclude(INJECT_MARKER);
     }
 
     // Channel 2: the pull, appended to the tool result the model reads back.

@@ -163,7 +163,7 @@ describe("use ledger end-to-end", () => {
       const messages = requests.at(-1)?.messages ?? [];
       const expected = "- [2026-11-19] learning/fixtures: " + kept;
       for (const [role, source] of [
-        ["system", "inject"],
+        ["user", "inject"],
         ["tool", "pull"],
       ]) {
         const lines = messages
