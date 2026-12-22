@@ -48,6 +48,11 @@ test("registered recall finds a bare basename file key", async () => {
   expect(await recall(["pricing.ts"], "pricing.ts")).toContain(content);
 });
 
+test("a stopword needs a qualified path to match a file", async () => {
+  expect(await recall(["docs/the"], "the")).toContain("No matching memories");
+  expect(await recall(["docs/the"], "docs/the")).toContain(content);
+});
+
 test("registered recall recognizes paths in commands, links and diagnostics", async () => {
   for (const query of [
     "run `bun test src/pricing.ts`",

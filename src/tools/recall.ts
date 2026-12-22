@@ -18,6 +18,7 @@ import { RecallArgs, validated } from "./schema.ts";
 import { firstFrontierTap, markFrontierTap } from "../capture/triggers.ts";
 import { dedupeThreshold, dedupeWindowGrouped } from "../recall/dedupe.ts";
 import { matchOrder, fileQuery, fileMatch } from "../recall/file-match.ts";
+import { QUERY_STOPWORDS } from "../recall/score.ts";
 import { ambiguousLine } from "../recall/ambiguous.ts";
 import { modelFacingRows } from "../recall/select.ts";
 import { isVerifiedRender, VERIFIED_CAVEAT_BODY } from "../recall/verify.ts";
@@ -65,11 +66,12 @@ export const register: ToolRegister = (editor, deps) => {
         if (args.query) {
           const gate = gateEnabled();
           const files = fileQuery(args.query, results);
+          const allowFile = !gate || !QUERY_STOPWORDS.has(files.whole);
           const concepts = gate ? queryConcepts(args.query) : [];
           const aliases = exactAliasMatches(args.query, concepts, results);
           const hits = results
             .map((m) => {
-              const { rank } = fileMatch(files, m.files);
+              const rank = allowFile ? fileMatch(files, m.files).rank : 0;
               if (rank) filePriority.set(m, rank);
               return {
                 m,
