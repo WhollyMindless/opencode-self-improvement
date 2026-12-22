@@ -220,6 +220,24 @@ describe("file-keyed surfacing", () => {
     }
   });
 
+  test("a shared relative path breaks ties without defeating a stronger prose match", () => {
+    const answer = {
+      ...fileRow([]),
+      content: "database migration timeout retry uses advisory locks",
+    };
+    const rows = ["api", "web", "shop"].map((dir) => ({
+      ...fileRow([`apps/${dir}/src/index.ts`]),
+      content: `export ${dir}`,
+    }));
+    expect(
+      scoreMemories(
+        "export database migration timeout retry src/index.ts",
+        [...rows, answer],
+        1,
+      ),
+    ).toEqual([answer]);
+  });
+
   test("punctuation and spaces cannot promote part of a path to an exact hit", () => {
     for (const [term, key, fragment] of [
       ["open src/foo#bar.ts", "src/foo#bar.ts", "bar.ts"],
@@ -236,6 +254,9 @@ describe("file-keyed surfacing", () => {
 
   test("whole file arguments and path mentions preserve the intended key", () => {
     for (const [query, key] of [
+      ["[src/pricing.ts](src/pricing.ts)", "src/pricing.ts"],
+      ["src/pricing.ts#L42", "src/pricing.ts"],
+      ['fix "src/pricing.ts:42"', "src/pricing.ts"],
       ["@src/pricing.ts", "src/pricing.ts"],
       ["@types/widget.ts", "@types/widget.ts"],
       ["src/pricing.ts...", "src/pricing.ts"],
@@ -261,6 +282,41 @@ describe("file-keyed surfacing", () => {
       row,
     ]);
     expect(scoreMemories("D:/repo/src/pricing.ts", [row], 1)).toEqual([]);
+  });
+
+  test("two distinct qualified keys corroborate each other in a long prompt", () => {
+    const row = fileRow(["src/pricing.ts", "lib/cache.go"]);
+    const one = fileRow(["src/pricing.ts"]);
+    expect(
+      scoreMemories(
+        "inspect src/pricing.ts lib/cache.go tomorrow",
+        [one, row],
+        3,
+      ),
+    ).toEqual([row]);
+    expect(
+      scoreMemories(
+        "inspect ./src/pricing.ts src/pricing.ts tomorrow",
+        [row],
+        3,
+      ),
+    ).toEqual([]);
+  });
+
+  test("a file URI retains the POSIX root and a recursive glob reaches qualified keys", () => {
+    const row = fileRow(["/repo/src/pricing.ts"]);
+    expect(scoreMemories("file:///repo/src/pricing.ts", [row], 1)).toEqual([
+      row,
+    ]);
+    expect(scoreMemories("**/pricing.ts", [row], 1)).toEqual([row]);
+  });
+
+  test("mixed queries prefer the literal package path over its mention fallback", () => {
+    const literal = fileRow(["@types/widget.ts"]);
+    const other = fileRow(["types/widget.ts"]);
+    expect(scoreMemories("read @types/widget.ts", [other, literal], 1)).toEqual(
+      [literal],
+    );
   });
 
   test("a complete relative path beats a basename and preserves Unicode", () => {

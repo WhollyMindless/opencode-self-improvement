@@ -3,11 +3,15 @@ import type { Memory } from "../store/model/memory.ts";
 // Keep path punctuation out of prose. Quotes can delimit a single path
 // containing spaces, and parentheses inside a path name route groups.
 const PATH =
-  /(?<!\S)(["'`])([^"'`\r\n]+)\1|(?:file:\/\/\/)?(?:[a-z]:(?=[\\/]))?[\p{L}\p{N}_.\\/+$@#()[\]-]+/giu;
+  /(?<!\S)(["'`])([^"'`\r\n]+)\1|(?:file:\/\/\/|\*\*[\\/])?(?:[a-z]:(?=[\\/]))?[\p{L}\p{N}_.\\/+$@#()[\]-]+/giu;
+
+const REFERENCE =
+  /(?:file:\/\/\/|\*\*[\\/])?(?:[a-z]:(?=[\\/]))?[\p{L}\p{N}_.\\/+$@[\]-]+/giu;
 
 function normalize(path: string): string {
   const normalized = path
     .replace(/^file:\/\/\/(?=[a-z]:)/i, "")
+    .replace(/^file:\/\/(?=\/)/i, "")
     .replace(/[\\/]+/g, "/")
     .replace(/^(?:\.\/)+/, "")
     .toLowerCase();
@@ -23,7 +27,10 @@ function basename(path: string) {
 
 export function fileQuery(query: string, rows: readonly Memory[]) {
   const trimmed = query.trim();
-  const whole = normalize(trimmed);
+  let whole = normalize(trimmed);
+  const literal = new Set<string>();
+  for (const row of rows)
+    for (const file of row.files ?? []) literal.add(normalize(file));
   const paths = new Map<string, Map<string, string>>();
   function add(path: string, raw: string) {
     if (path.length < 3) return;
@@ -31,21 +38,31 @@ export function fileQuery(query: string, rows: readonly Memory[]) {
     if (!paths.has(name)) paths.set(name, new Map());
     paths.get(name)?.set(path, raw);
   }
-  // If the entire argument names a stored key, splitting it could turn
-  // "my notes.md" into a different file called "notes.md".
-  if (
-    /[\s@]/.test(trimmed) &&
-    rows.some((m) => m.files?.some((f) => normalize(f) === whole))
-  ) {
+  // Keep stored keys intact before interpreting quotes as shell commands,
+  // parentheses as diagnostics, or a leading @ as a file mention.
+  if (literal.has(whole)) {
     add(whole, trimmed);
   } else {
     for (const [match, , quoted] of trimmed.matchAll(PATH)) {
-      const raw = quoted ?? match.replace(/^\(|\)$/g, "");
-      const path = normalize(raw);
-      if (match !== trimmed && !/[\\/]/.test(raw) && !path.includes("."))
-        continue;
-      add(path, raw);
-      if (path.startsWith("@")) add(path.slice(1), raw);
+      const raw = quoted ?? match;
+      const tokens = literal.has(normalize(raw))
+        ? [raw]
+        : (raw.match(REFERENCE) ?? []);
+      for (const token of tokens) {
+        let path = normalize(token);
+        const sole = match === trimmed && tokens.length === 1;
+        if (
+          !sole &&
+          !/[\\/]/.test(token) &&
+          !path.includes(".") &&
+          !path.startsWith("@")
+        )
+          continue;
+        if (path.startsWith("@") && !literal.has(path)) path = path.slice(1);
+        if (sole) whole = path;
+        if (path.startsWith("**/")) path = path.slice(3);
+        add(path, token);
+      }
     }
   }
   return { whole, paths, trimmed };
@@ -59,32 +76,48 @@ export function fileMatch(
 ) {
   let rank = 0;
   let token = "";
+  let exact = "";
+  let multiple = false;
   for (const file of files ?? []) {
     const key = normalize(file);
     if (key.length < 3) continue;
-    if (key === query.whole) return { rank: 4, token: query.trimmed };
+    if (key === query.whole)
+      return { rank: 4, token: query.trimmed, multiple: false };
     for (const [path, raw] of query.paths.get(basename(key)) ?? []) {
       const [short, long] =
         key.length < path.length ? [key, path] : [path, key];
       if (key !== path && !long.endsWith(`/${short}`)) continue;
       const strength = !short.includes("/") ? 1 : key === path ? 3 : 2;
+      if (strength === 3) {
+        if (exact && exact !== key) multiple = true;
+        exact = key;
+      }
       if (strength > rank) {
         rank = strength;
         token = raw;
       }
     }
   }
-  return { rank, token };
+  return { rank, token, multiple };
 }
 
-// In a mixed query a bare name only breaks ties between prose answers.
-export function compareMatches(
-  a: { rank: number; score: number },
-  b: typeof a,
-) {
-  return (
-    Math.max(1, b.rank) - Math.max(1, a.rank) ||
-    b.score - a.score ||
-    b.rank - a.rank
-  );
+type Match = { rank: number; score: number };
+
+// A mixed query can name a file shared by many rows. Only an unambiguous
+// best file hit gets priority over prose. Pure lookups keep path ordering.
+export function matchOrder(query: ReturnType<typeof fileQuery>, hits: Match[]) {
+  const pure = query.paths.get(basename(query.whole))?.has(query.whole);
+  let best = 1;
+  let count = 0;
+  for (const { rank } of hits) {
+    if (rank > best) {
+      best = rank;
+      count = 0;
+    }
+    if (rank === best) count++;
+  }
+  const priority = (rank: number) =>
+    pure || (rank === best && count === 1) ? Math.max(rank, 1) : 1;
+  return (a: Match, b: Match) =>
+    priority(b.rank) - priority(a.rank) || b.score - a.score || b.rank - a.rank;
 }

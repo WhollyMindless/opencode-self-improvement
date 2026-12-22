@@ -2,7 +2,7 @@
 // AFTER ranking.
 //
 // Skip a candidate whose content-token Jaccard against an already-kept row of
-// the same scope reaches the threshold. Within a file priority the newest
+// the same scope reaches the threshold. By default the newest
 // copy wins because stale cursors and superseded snapshots can look alike.
 // ON by default at 0.8; OPENCODE_MEMORY_DEDUP=0 returns
 // the plain top-limit slice, byte-identical to no pass. A value below 0.5 or
@@ -209,8 +209,8 @@ export interface GroupedWindow {
 /**
  * Keep at most `limit` rows from `ranked`, in ranking order, skipping a row
  * when it is a near-copy (same scope, content-token Jaccard >= `threshold`) of
- * a row already kept. A specific file match keeps its slot against a weaker
- * match. At equal priority the newer snapshot wins (§17). Rows
+ * a row already kept. A specific path beats a basename fallback. Otherwise
+ * the newer snapshot wins, including corrections with no file key. Rows
  * under `MIN_CONTENT` content tokens, pairs that disagree on a negation word,
  * and pairs whose numeric literals differ are never suppressed. `threshold <= 0`
  * returns the plain top-`limit` slice, so the flag-off path costs nothing and
@@ -260,9 +260,13 @@ export function dedupeWindowGrouped(
     }
     return p;
   };
-  const compare = (a: Memory, b: Memory) =>
-    (filePriority?.get(a) ?? 0) - (filePriority?.get(b) ?? 0) ||
-    cmpTs(a.ts, b.ts);
+  const compare = (a: Memory, b: Memory) => {
+    const left = filePriority?.get(a);
+    const right = filePriority?.get(b);
+    if (left && right && (left === 1 || right === 1) && left !== right)
+      return left - right;
+    return cmpTs(a.ts, b.ts);
+  };
   const kept: number[] = [];
   for (let i = 0; i < ranked.length && kept.length < limit; i++) {
     if (tokensOf(i).size < MIN_CONTENT) {

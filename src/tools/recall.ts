@@ -17,7 +17,7 @@ import type { Memory } from "../store/model/memory.ts";
 import { RecallArgs, validated } from "./schema.ts";
 import { firstFrontierTap, markFrontierTap } from "../capture/triggers.ts";
 import { dedupeThreshold, dedupeWindowGrouped } from "../recall/dedupe.ts";
-import { compareMatches, fileQuery, fileMatch } from "../recall/file-match.ts";
+import { matchOrder, fileQuery, fileMatch } from "../recall/file-match.ts";
 import { ambiguousLine } from "../recall/ambiguous.ts";
 import { modelFacingRows } from "../recall/select.ts";
 import { isVerifiedRender, VERIFIED_CAVEAT_BODY } from "../recall/verify.ts";
@@ -67,10 +67,10 @@ export const register: ToolRegister = (editor, deps) => {
           const files = fileQuery(args.query, results);
           const concepts = gate ? queryConcepts(args.query) : [];
           const aliases = exactAliasMatches(args.query, concepts, results);
-          results = results
+          const hits = results
             .map((m) => {
               const { rank } = fileMatch(files, m.files);
-              if (rank > 1) filePriority.set(m, rank);
+              if (rank) filePriority.set(m, rank);
               return {
                 m,
                 rank,
@@ -88,9 +88,8 @@ export const register: ToolRegister = (editor, deps) => {
                   aliases.has(x.m) ||
                   x.rank > 0 ||
                   admitsRow(x.m, concepts)),
-            )
-            .sort(compareMatches)
-            .map((x) => x.m);
+            );
+          results = hits.sort(matchOrder(files, hits)).map((x) => x.m);
         }
         // the default window was 20. A live audit joined 1,090 recall
         // events to their session transcripts: rank-1 rows go on to be

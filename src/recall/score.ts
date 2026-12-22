@@ -2,7 +2,7 @@
 import { type Memory } from "../store/model/memory.ts";
 import { isInjectable } from "../store/model/predicates.ts";
 import { cmpTs } from "../core/cmp-ts.ts";
-import { compareMatches, fileQuery, fileMatch } from "./file-match.ts";
+import { matchOrder, fileQuery, fileMatch } from "./file-match.ts";
 import { type UseSignals, useBoost } from "./relevant.ts";
 
 /**
@@ -144,6 +144,7 @@ export function scoreMemories(
   mems: Memory[],
   limit: number,
   use?: UseSignals,
+  combined?: readonly Memory[],
 ): Memory[] {
   const live = mems.filter(isInjectable);
   const concepts = queryConcepts(term);
@@ -158,14 +159,14 @@ export function scoreMemories(
   const df = new Map<string, number>();
   for (const h of hays) for (const t of h) df.set(t, (df.get(t) ?? 0) + 1);
   const n = live.length || 1;
-  return live
+  const hits = live
     .map((m, i) => {
-      const { rank, token } = fileMatch(files, m.files);
+      const { rank, token, multiple } = fileMatch(files, m.files);
       // Count the matched path once, including repeated stems and the
       // segments of Windows paths. Other dotted terms remain prose evidence.
       const pathWords = rank ? new Set(words(token)) : undefined;
       let outside = 0;
-      let corroborated = false;
+      let corroborated = multiple;
       let shared = 0;
       let score = 0;
       for (const c of concepts) {
@@ -193,12 +194,25 @@ export function scoreMemories(
       }
       const fileHit =
         rank > 0 && (outside + 1 < LONG_QUERY_TOKENS || corroborated);
-      return { m, shared, score, rank, fileHit };
+      // A tool result can resolve a tie between basename-only argument
+      // hits before the pull window is cut. Exact and prose hits keep priority.
+      const position = rank === 1 && !score ? (combined?.indexOf(m) ?? -1) : -1;
+      return {
+        m,
+        shared,
+        score,
+        rank,
+        fileHit,
+        position: position < 0 ? Number.MAX_SAFE_INTEGER : position,
+      };
     })
-    .filter((s) => s.fileHit || s.shared >= needShared)
+    .filter((s) => s.fileHit || s.shared >= needShared);
+  const compareMatches = matchOrder(files, hits);
+  return hits
     .sort(
       (a, b) =>
         compareMatches(a, b) ||
+        a.position - b.position ||
         openRank(b.m) - openRank(a.m) ||
         useBoost(b.m, use) - useBoost(a.m, use) ||
         cmpTs(use?.get(b.m.ts)?.last ?? "", use?.get(a.m.ts)?.last ?? "") ||

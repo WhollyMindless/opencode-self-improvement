@@ -48,6 +48,62 @@ test("registered recall finds a bare basename file key", async () => {
   expect(await recall(["pricing.ts"], "pricing.ts")).toContain(content);
 });
 
+test("registered recall recognizes paths in commands, links and diagnostics", async () => {
+  for (const query of [
+    "run `bun test src/pricing.ts`",
+    "fix it (see src/pricing.ts).",
+    "[src/pricing.ts](src/pricing.ts)",
+    "src/pricing.ts#L42",
+    "src/pricing.ts(42,5): error TS2322",
+    'fix "src/pricing.ts:42"',
+  ])
+    expect(await recall(["src/pricing.ts"], query)).toContain(content);
+});
+
+test("ambiguous file hits leave room for the prose answer in mixed queries", async () => {
+  const answer = "database migration timeout retry uses advisory locks";
+  for (const same of [true, false]) {
+    const rows = ["server", "email", "notify", "manage", "data"].map((dir) => ({
+      files: [same ? "src/index.ts" : `apps/${dir}/src/index.ts`],
+      content: `decoy ${dir}`,
+    }));
+    expect(
+      await recallRows(
+        [...rows, { content: answer }],
+        "why does database migration timeout retry fail in src/index.ts",
+      ),
+    ).toContain(answer);
+  }
+});
+
+test("a correction can use an absolute path or just mention the file in prose", async () => {
+  const stem =
+    "src/pricing.ts computes currency values using the standard rounding helper named";
+  for (const files of [["C:/repo/src/pricing.ts"], undefined]) {
+    const result = await recallRows(
+      [
+        { files: ["src/pricing.ts"], content: `${stem} legacyround` },
+        { files, content: `${stem} centsround` },
+      ],
+      "src/pricing.ts",
+    );
+    expect(result).toContain("centsround");
+    expect(result).not.toContain("legacyround");
+  }
+});
+
+test("quotes and mentions keep the exact file in the default window", async () => {
+  const rows = ["server", "email", "notify", "manage", "data"].map((dir) => ({
+    files: [`apps/${dir}/index.ts`],
+    content: `decoy ${dir}`,
+  }));
+  for (const query of ['"index.ts"', "@index.ts"]) {
+    expect(
+      await recallRows([...rows, { files: ["index.ts"], content }], query),
+    ).toContain(content);
+  }
+});
+
 test("registered recall scores a longer path against a file key", async () => {
   expect(await recall(["src/pricing.ts"], "/repo/src/pricing.ts")).toContain(
     content,
