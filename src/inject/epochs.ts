@@ -198,8 +198,8 @@ export function createInjectionEpochs({
   // frontier + convergence), the prompt-dependent relevance block rendered
   // beside it, and the store fingerprint both were rendered from. The core is
   // the byte key; the block is compared as its own target, so the reason an
-  // epoch moved says which half moved. Both halves ride the same system
-  // delivery.
+  // epoch moved says which half moved. The stable core uses the system channel;
+  // the relevance block uses that channel only when deliver includes it.
   // Recomputed on the first prompt of a tracked session, when injectable rows
   // change, or when a new prompt re-scores the block (see the
   // prompt/context/compaction hooks).
@@ -209,6 +209,7 @@ export function createInjectionEpochs({
   // own additions and qualifying updates — see refreshEpoch. The
   // shared LRU below may evict the whole session state; a later prompt starts
   // it fresh.
+  const knowledgeChannels = new Map<string, "system" | "user">();
   const epoch = new Map<
     string,
     {
@@ -323,6 +324,7 @@ export function createInjectionEpochs({
     epoch.delete(sid);
     postCompact.delete(sid);
     latestPrompt.delete(sid);
+    knowledgeChannels.delete(sid);
     sessionStats.delete(sid);
     measuredTurns.delete(sid);
     sessionFacts.delete(sid);
@@ -352,10 +354,11 @@ export function createInjectionEpochs({
       recomputes: epochRecomputes,
       block: ep.block,
       blockChars: ep.block.length,
-      // Every memory byte actually riding the system prompt: the stable core
-      // plus the turn tail (the relevance block).
+      // Only bytes on the system channel belong in sectionChars. The relevance
+      // block still counts in stats when the adapter delivers it as user content.
       sectionChars:
-        ep.parts.reduce((n, part) => n + part.length, 0) + ep.block.length,
+        ep.parts.reduce((n, part) => n + part.length, 0) +
+        (knowledgeChannels.get(sid) === "user" ? 0 : ep.block.length),
       budget,
       store: summarizeStore(all, led, malformedCount()).counts,
       stats: statsFor(sid),
@@ -408,7 +411,7 @@ export function createInjectionEpochs({
   // would actually see and never by a proxy (issue). The relevance block is
   // deliberately NOT in the key: it is compared as its own target, so a
   // selection-set change is accounted as a prompt move rather than as a store
-  // move. Both halves are pushed, so both are delivered bytes.
+  // move. The block is delivered on whichever channel `deliver` selects.
   const buildMemorySection = async (
     sid: string | undefined,
     mems: Memory[],
@@ -521,6 +524,8 @@ export function createInjectionEpochs({
     built: Awaited<ReturnType<typeof buildMemorySection>>,
     evidenceContext: EvidenceContext | undefined,
   ): Promise<void> => {
+    const current = epoch.get(sid);
+    if (current) current.reason = "prompt_reveal";
     const at = new Date().toISOString();
     await record(
       "epoch_recompute",
@@ -968,6 +973,9 @@ export function createInjectionEpochs({
     push: (text: string) => void,
     includeKnowledge = true,
   ): Promise<void> => {
+    const channel = includeKnowledge ? "system" : "user";
+    const previousChannel = sid ? knowledgeChannels.get(sid) : undefined;
+    if (sid) knowledgeChannels.set(sid, channel);
     const boundary =
       sid === undefined ? undefined : epoch.get(sid)?.frozenStoreAt;
     let ep: ReturnType<typeof epoch.get>;
@@ -1012,13 +1020,14 @@ export function createInjectionEpochs({
       for (const text of parts) push(text);
       break;
     }
-    // This epoch's relevance-ranked memory, also on the system channel —
-    // the UI never renders system parts, unlike appended prompt text.
+    // The relevance block rides system only when includeKnowledge is true;
+    // metadataTransport hosts receive the same block through user content.
     const knowledge = ep?.block;
     if (includeKnowledge && knowledge) push(knowledge);
     // Count AT THE INJECTION DECISION so badge/panel numbers match exactly
-    // what rode this request (a later abort still rode the bytes — known
-    // and documented). Abstained = the epoch exists but its block is empty.
+    // what rode this request on either channel (a later abort still rode the
+    // bytes — known and documented). Abstained = the epoch exists but its block
+    // is empty.
     if (typeof sid === "string") {
       const st = statsFor(sid);
       st.requests++;
@@ -1026,6 +1035,7 @@ export function createInjectionEpochs({
       if (knowledge) st.cumChars += knowledge.length;
       else if (ep) st.abstained++;
     }
+    if (sid && previousChannel !== channel) await flushStatus(sid);
   };
 
   return {
@@ -1036,14 +1046,20 @@ export function createInjectionEpochs({
       latestPrompt.set(sid, { text });
       await refreshEpoch(sid);
     },
-    async resume(sid: string, text: string): Promise<void> {
-      if (latestPrompt.has(sid) || postCompact.has(sid)) return;
+    async resume(sid: string, text: string): Promise<boolean> {
+      if (latestPrompt.has(sid) || postCompact.has(sid)) return false;
       latestPrompt.set(sid, { text });
       await refreshEpoch(sid);
+      return true;
     },
     relevance(sid: string | undefined): string {
       return (
         (typeof sid === "string" ? epoch.get(sid)?.block : undefined) ?? ""
+      );
+    },
+    shouldRevalidateRelevance(sid: string | undefined): boolean {
+      return (
+        typeof sid === "string" && epoch.get(sid)?.reason === "store_changed"
       );
     },
     // Fix A (FINDINGS 2026-11-08 §4b): a guided row promoted AFTER a session
@@ -1080,6 +1096,7 @@ export function createInjectionEpochs({
     invalidate(sid: string): void {
       epoch.delete(sid);
       latestPrompt.delete(sid);
+      knowledgeChannels.delete(sid);
       if (sid && sid !== "?") {
         sessions.touch(sid);
         postCompact.set(sid, {});

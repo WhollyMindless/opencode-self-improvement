@@ -105,7 +105,6 @@ export function createOpenCodeLifecycle(
               model: modelRef(raw?.model),
               observedResults: observedToolResults(raw?.messages),
               appendSystem: appendSystem(raw),
-              messages: raw?.messages,
               metadataTransport: metadataTransport(raw?.messages),
               promptText: latestPromptText(raw?.messages),
             };
@@ -115,6 +114,7 @@ export function createOpenCodeLifecycle(
               event.relevance,
               event.sessionID,
               deliveredRelevance,
+              event.revalidateRelevance === true,
             );
           }),
         );

@@ -28,12 +28,12 @@ export interface ContextEvent {
   observedResults: readonly ObservedToolResult[];
   /** Absent when this host cannot accept system context. */
   appendSystem?: (text: string) => void;
-  /** Request messages used by hosts that can carry relevance in user metadata. */
-  messages?: readonly unknown[];
   /** Whether a message carries OCSI relevance admission metadata. */
   metadataTransport?: boolean;
   /** Current relevance after this request's epoch refresh. */
   relevance?: string;
+  /** Whether persisted relevance must be checked against a rebuilt epoch. */
+  revalidateRelevance?: boolean;
   /** Latest admitted user prompt, used to rebuild state after a reload. */
   promptText?: string;
 }

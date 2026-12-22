@@ -58,8 +58,12 @@ function userMessage(
   text: string,
   metadata?: Record<string, unknown>,
 ): TestMessage {
+  const messageID =
+    typeof metadata?.ocsiRelevanceMessageID === "string"
+      ? metadata.ocsiRelevanceMessageID
+      : `message-${++messageN}`;
   return {
-    id: `message-${++messageN}`,
+    id: messageID,
     role: "user",
     content: [{ type: "text", text }],
     ...(metadata ? { metadata } : {}),
@@ -73,7 +77,12 @@ function textOf(message: TestMessage): string {
 }
 
 async function admit(loaded: Loaded, sid: string, text: string) {
-  const event = { sessionID: sid, prompt: { text }, metadata: {} };
+  const event = {
+    sessionID: sid,
+    messageID: `prompt-${++messageN}`,
+    prompt: { text },
+    metadata: {},
+  };
   await hook(loaded, "prompt")(event);
   return event;
 }
@@ -152,12 +161,20 @@ describe("prompt cache transport", () => {
     const originalSynthetic = JSON.stringify(synthetic);
 
     await context(loaded, sid, messages);
+    const originalAdmitted = JSON.stringify(messages[0]);
     await context(loaded, sid, messages);
 
-    expect(messages).toHaveLength(2);
-    expect(messages[0]?.content).toHaveLength(2);
-    expect(textOf(messages[0])).toContain(ROW_A);
+    expect(messages).toHaveLength(3);
+    expect(messages[0]?.content).toHaveLength(1);
+    expect(JSON.stringify(messages[0])).toBe(originalAdmitted);
     expect(JSON.stringify(messages[1])).toBe(originalSynthetic);
+    const updates = messages.filter(
+      (entry) =>
+        entry.id === "ocsi-relevance-update" &&
+        entry.metadata?.ocsiRelevanceUpdate === true,
+    );
+    expect(updates).toHaveLength(1);
+    expect(textOf(updates[0])).toContain(ROW_A);
   });
 
   test("user-authored relevance markers are not stripped", async () => {
@@ -171,11 +188,13 @@ describe("prompt cache transport", () => {
     const messages = [message];
 
     await context(loaded, sid, messages);
+    const originalAdmitted = JSON.stringify(messages[0]);
     await context(loaded, sid, messages);
 
-    expect(messages[0]?.content[0]?.text).toBe(collision);
+    expect(messages[0]?.content[0]).toEqual({ type: "text", text: collision });
     expect(messages[0]?.content).toHaveLength(2);
     expect(textOf(messages[0])).toContain(ROW_A);
+    expect(JSON.stringify(messages[0])).toBe(originalAdmitted);
   });
 
   test("mid-turn relevance changes append one update without rewriting history", async () => {

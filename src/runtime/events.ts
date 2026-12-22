@@ -283,12 +283,13 @@ export async function registerHooks(
         // already bound firmly in production, so no host lookup belongs in
         // this hot path.
         if (typeof sid === "string") bindSessionProvisional(sid, instanceDir);
+        let resumed = false;
         if (
           event.metadataTransport &&
           typeof sid === "string" &&
           event.promptText !== undefined
         )
-          await sessions.resume(sid, event.promptText);
+          resumed = await sessions.resume(sid, event.promptText);
         if (event.appendSystem || event.metadataTransport)
           await sessions.deliver(
             sid,
@@ -296,6 +297,8 @@ export async function registerHooks(
             !event.metadataTransport,
           );
         event.relevance = sessions.relevance(sid);
+        event.revalidateRelevance =
+          resumed || sessions.shouldRevalidateRelevance(sid);
       });
     },
 
