@@ -1,13 +1,13 @@
 // Recall scoring: the matcher over the store.
-import { loadAll } from "../store/files/load.ts";
 import { type Memory } from "../store/model/memory.ts";
 import { isInjectable } from "../store/model/predicates.ts";
 import { cmpTs } from "../core/cmp-ts.ts";
+import { fileQuery, fileMatchRank } from "./file-match.ts";
 import { type UseSignals, useBoost } from "./relevant.ts";
 
 /**
  * The matcher's tokenizer. Each identifier (a maximal run of letters, digits,
- * `_`, `.`, `-`, `/`, `\\`, `+`, `[`, `]`) emits TWO granularities: the whole identifier
+ * `_`, `.`, `-`, `/`) emits TWO granularities: the whole identifier
  * lower-cased, and its segments split at camelCase boundaries and separators.
  *
  * Both are load-bearing. The whole form preserves the exact identifier match:
@@ -22,7 +22,7 @@ import { type UseSignals, useBoost } from "./relevant.ts";
  *
  * History and measurements: docs/adr/0003.
  */
-const IDENTIFIER = /[A-Za-z0-9_.\\/+\[\]-]+/g;
+const IDENTIFIER = /[A-Za-z0-9_.\-/]+/g;
 
 export function words(text: string): string[] {
   const out: string[] = [];
@@ -122,53 +122,10 @@ export const LONG_QUERY_TOKENS = 3;
  * keyword). Identifiers sharing any token — the same concept spelled two ways
  * in one query — merge into one group.
  */
-// The file-key channel is distinct from prose-token matching. A path matches
-// by its BOUNDARY SUFFIXES, whole form first: segments alone are what let a
-// query touching src/other.ts share `src` and `ts` with rows keyed to
-// src/alpha.ts and fill a slot on a directory coincidence, while suffixes
-// keep the basename reach — a row keyed "pricing.ts" surfaces from any path
-// ending /pricing.ts — without a directory match ever counting.
-export function pathTokens(p: string): string[] {
-  const norm = p
-    .replace(/\\/g, "/")
-    .replace(/^[./-]+|[./-]+$/g, "")
-    .toLowerCase();
-  if (!norm) return [];
-  const parts = norm.split("/");
-  const out: string[] = [];
-  for (let i = 0; i < parts.length; i++) {
-    const suffix = parts.slice(i).join("/");
-    if (suffix.length > 2) out.push(suffix);
-  }
-  return out;
-}
-
-export function isPathLike(id: string): boolean {
-  return id.includes("/") || id.includes("\\") || id.includes(".");
-}
-
-export function fileKeyMatches(
-  query: string,
-  files: readonly string[],
-): boolean {
-  const rowTokens = new Set(files.flatMap((file) => pathTokens(file)));
-  const ids = query.match(IDENTIFIER) ?? [];
-  for (const id of ids) {
-    if (!isPathLike(id) && ids.length !== 1) continue;
-    if (pathTokens(id).some((token) => rowTokens.has(token))) return true;
-  }
-  return false;
-}
-
 function queryConcepts(term: string): string[][] {
   const groups: string[][] = [];
   for (const id of term.match(IDENTIFIER) ?? []) {
-    // A path identifier carries the prose tokens AS WELL AS its boundary
-    // suffixes: prose matching is untouched, and the suffixes are what let a
-    // row keyed to a bare basename surface under a longer query path.
-    const toks = isPathLike(id)
-      ? [...words(id), ...pathTokens(id)].filter((t) => !QUERY_STOPWORDS.has(t))
-      : words(id).filter((t) => !QUERY_STOPWORDS.has(t));
+    const toks = words(id).filter((t) => !QUERY_STOPWORDS.has(t));
     if (!toks.length) continue;
     let hit = -1;
     for (let g = 0; g < groups.length && hit === -1; g++)
@@ -187,13 +144,16 @@ export function scoreMemories(
 ): Memory[] {
   const live = mems.filter(isInjectable);
   const concepts = queryConcepts(term);
-  if (!concepts.length) return [];
+  const files = fileQuery(term);
+  if (!concepts.length && !files.paths.length) return [];
   const needShared = concepts.length >= LONG_QUERY_TOKENS ? 2 : 1;
-  const hays = live.map((m) => {
-    const tokens = new Set(words(proseHaystack(m)));
-    for (const f of m.files ?? []) for (const t of pathTokens(f)) tokens.add(t);
-    return tokens;
-  });
+  const hays = live.map((m) => new Set(words(proseHaystack(m))));
+  // A file match contributes one concept. A long query needs independent
+  // agreement outside the path, even if the row mentions a directory name.
+  const outside = files.paths.length ? queryConcepts(files.rest) : [];
+  const shortFileQuery =
+    files.paths.length + outside.length < LONG_QUERY_TOKENS;
+  const otherWords = outside.flat();
   const df = new Map<string, number>();
   for (const h of hays) for (const t of h) df.set(t, (df.get(t) ?? 0) + 1);
   const n = live.length || 1;
@@ -217,11 +177,15 @@ export function scoreMemories(
           score += best;
         }
       }
-      return { m, shared, score };
+      const rank = fileMatchRank(files.paths, m.files);
+      const fileHit =
+        rank > 0 && (shortFileQuery || otherWords.some((w) => hays[i].has(w)));
+      return { m, shared, score, rank, fileHit };
     })
-    .filter((s) => s.shared >= needShared)
+    .filter((s) => s.fileHit || s.shared >= needShared)
     .sort(
       (a, b) =>
+        b.rank - a.rank ||
         b.score - a.score ||
         openRank(b.m) - openRank(a.m) ||
         useBoost(b.m, use) - useBoost(a.m, use) ||
@@ -235,7 +199,7 @@ export function scoreMemories(
 // What a row is matched against. Kept in one place so the bench's arms and
 // production can never disagree about the indexed fields. The scoring
 // tokenizer gives the files part its OWN channel (whole-path tokens only —
-// see pathToken); haystack() stays the full indexed string for consumers
+// see file-match.ts). haystack() stays the full indexed string for consumers
 // that measure the fields themselves.
 export function proseHaystack(m: Memory): string {
   return `${m.scope} ${m.type} ${m.content}${m.kw?.length ? ` ${m.kw.join(" ")}` : ""}`;

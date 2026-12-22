@@ -12,7 +12,7 @@ import { removeStoreAsync } from "../helpers/remove-store.ts";
 const content = "unrelated prose with no shared vocabulary";
 
 async function recallRows(
-  rows: Array<{ files: string[]; content: string }>,
+  rows: Array<{ files?: string[]; content: string }>,
   query: string,
 ): Promise<string> {
   const root = mkdtempSync(join(tmpdir(), "osi-file-tool-"));
@@ -86,4 +86,43 @@ test("registered recall preserves punctuation in an exact file key", async () =>
 
 test("registered recall preserves brackets in an exact file key", async () => {
   expect(await recall(["pages/[id].tsx"], "pages/[id].tsx")).toContain(content);
+});
+
+test("a dotted term does not raise the prose gate or count twice", async () => {
+  const limit = "CI memory limit is 4GB";
+  expect(await recallRows([{ content: limit }], "Node.js memory")).toContain(
+    limit,
+  );
+  expect(
+    await recallRows(
+      [{ content: "Node.js 22 is required" }],
+      "configure Node.js logging levels",
+    ),
+  ).toContain("No matching memories");
+});
+
+test("five unrelated index files cannot crowd out an exact lookup", async () => {
+  const rows = ["server", "email", "notify", "manage", "data"].map((dir) => ({
+    files: [`apps/${dir}/index.ts`],
+    content: `decoy ${dir}`,
+  }));
+  const path = "apps/web/index.ts";
+  const result = await recallRows([...rows, { files: [path], content }], path);
+  expect(result).toContain(content);
+  expect(result).not.toContain("decoy");
+});
+
+test("exact file matches precede basename and incidental prose matches", async () => {
+  const result = await recallRows(
+    [
+      { files: ["pricing.ts"], content: "fallback entry" },
+      { content: "Plan the pricing rollout and refactor next month" },
+      { files: ["src/pricing.ts"], content },
+    ],
+    "src/pricing.ts refactor the pricing rollout",
+  );
+  expect(result).toContain(content);
+  for (const other of ["fallback entry", "Plan the pricing"]) {
+    expect(result.indexOf(other)).toBeGreaterThan(result.indexOf(content));
+  }
 });

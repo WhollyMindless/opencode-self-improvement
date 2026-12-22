@@ -17,14 +17,14 @@ import type { Memory } from "../store/model/memory.ts";
 import { RecallArgs, validated } from "./schema.ts";
 import { firstFrontierTap, markFrontierTap } from "../capture/triggers.ts";
 import { dedupeThreshold, dedupeWindowGrouped } from "../recall/dedupe.ts";
-import { fileKeyMatches } from "../recall/score.ts";
+import { fileQuery, fileMatchRank } from "../recall/file-match.ts";
 import { ambiguousLine } from "../recall/ambiguous.ts";
 import { modelFacingRows } from "../recall/select.ts";
 import { isVerifiedRender, VERIFIED_CAVEAT_BODY } from "../recall/verify.ts";
 
 function scoreMemory(m: Memory, q: string): number {
   // Prose uses the injection scorer's indexed fields; file keys use the
-  // normalized fileKeyMatches channel below.
+  // normalized file match below.
   const hay = recallHaystack(m);
   let score = 0;
   for (const w of q.toLowerCase().split(/\s+/).filter(Boolean)) {
@@ -63,18 +63,19 @@ export const register: ToolRegister = (editor, deps) => {
         if (args.type) results = results.filter((m) => m.type === args.type);
         if (args.query) {
           const gate = gateEnabled();
+          const { paths } = fileQuery(args.query);
           const concepts = gate ? queryConcepts(args.query) : [];
           const aliases = exactAliasMatches(args.query, concepts, results);
           results = results
             .map((m) => {
-              const fileMatch = fileKeyMatches(args.query!, m.files ?? []);
+              const rank = fileMatchRank(paths, m.files);
               return {
                 m,
-                fileMatch,
+                rank,
                 score: Math.max(
                   scoreMemory(m, args.query!),
                   aliases.has(m) ? 1 : 0,
-                  fileMatch ? 1 : 0,
+                  rank ? 1 : 0,
                 ),
               };
             })
@@ -83,10 +84,10 @@ export const register: ToolRegister = (editor, deps) => {
                 x.score > 0 &&
                 (!gate ||
                   aliases.has(x.m) ||
-                  x.fileMatch ||
+                  x.rank > 0 ||
                   admitsRow(x.m, concepts)),
             )
-            .sort((a, b) => b.score - a.score)
+            .sort((a, b) => b.rank - a.rank || b.score - a.score)
             .map((x) => x.m);
         }
         // the default window was 20. A live audit joined 1,090 recall

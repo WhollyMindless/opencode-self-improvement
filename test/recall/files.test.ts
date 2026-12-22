@@ -18,6 +18,7 @@ import {
   rowConcepts,
   sharedConcepts,
 } from "../../src/recall/gate.ts";
+import { fileMatchRank, fileQuery } from "../../src/recall/file-match.ts";
 import { scoreMemories } from "../../src/recall/score.ts";
 import { appendMemory } from "../../src/store/files/append.ts";
 import { loadAll } from "../../src/store/files/load.ts";
@@ -160,37 +161,28 @@ describe("file-keyed surfacing", () => {
     expect(hits).toHaveLength(0);
   });
 
-  test("explicit recall shares the path channel: a files-only row is admitted on its path", () => {
-    // The same path a read carries, matched against a row whose prose shares
-    // zero vocabulary — the recall tool's admission gate must see the file
-    // key the same way the injection scorer does.
-    const row = {
-      ts: "2026-01-01T00:00:00.000Z",
-      type: "learning",
-      scope: "sidebar-choices",
-      content:
-        "the related-object sidebar choices dropped their default sequence; the empty case must fall back",
-      status: "settled",
-      files: ["django/contrib/admin/filters.py"],
-      file: "",
-      index: 0,
-    } satisfies Memory;
-    const concepts = queryConcepts("django/contrib/admin/filters.py");
-    expect(sharedConcepts(row, concepts, rowConcepts(row))).toBeGreaterThan(0);
-  });
+  for (const path of [
+    "django/contrib/admin/filters.py",
+    "src/foo+bar.ts",
+    "pages/[id].tsx",
+  ]) {
+    test(`file lookup preserves ${path} without adding a prose concept`, () => {
+      const row = fileRow([path]);
+      const { paths } = fileQuery(path);
+      expect(paths).toEqual([path]);
+      expect(fileMatchRank(paths, row.files)).toBeGreaterThan(0);
+      expect(sharedConcepts(row, queryConcepts(path), rowConcepts(row))).toBe(
+        0,
+      );
+    });
+  }
 
-  test("explicit recall preserves plus in a file-key concept", () => {
-    const row = fileRow(["src/foo+bar.ts"]);
-    const concepts = queryConcepts("src/foo+bar.ts");
-    expect(concepts).toContain("src/foo+bar.ts");
-    expect(sharedConcepts(row, concepts, rowConcepts(row))).toBeGreaterThan(0);
-  });
-
-  test("explicit recall preserves brackets in a file-key concept", () => {
-    const row = fileRow(["pages/[id].tsx"]);
-    const concepts = queryConcepts("pages/[id].tsx");
-    expect(concepts).toContain("pages/[id].tsx");
-    expect(sharedConcepts(row, concepts, rowConcepts(row))).toBeGreaterThan(0);
+  test("long prompts need agreement outside the file name", () => {
+    const row = fileRow(["src/pricing.ts"]);
+    const query = "explain src/pricing.ts rounding rules";
+    expect(scoreMemories(query, [row], 3)).toEqual([]);
+    const relevant = { ...row, content: "Currency rounding uses whole cents." };
+    expect(scoreMemories(query, [relevant], 3)).toEqual([relevant]);
   });
 
   test("pull scoring reaches a bare basename from a longer path", () => {
@@ -201,6 +193,18 @@ describe("file-keyed surfacing", () => {
   test("pull scoring normalizes Windows file keys", () => {
     const row = fileRow(["C:\\repo\\src\\pricing.ts"]);
     expect(scoreMemories("C:\\repo\\src\\pricing.ts", [row], 1)).toEqual([row]);
+    expect(scoreMemories("read C:/REPO/src/pricing.ts", [row], 1)).toEqual([
+      row,
+    ]);
+    expect(scoreMemories("D:/repo/src/pricing.ts", [row], 1)).toEqual([]);
+  });
+
+  test("a complete relative path beats a basename and preserves Unicode", () => {
+    const exact = fileRow(["src/café.ts"]);
+    const bare = fileRow(["café.ts"]);
+    expect(scoreMemories("/repo/src/café.ts", [bare, exact], 1)).toEqual([
+      exact,
+    ]);
   });
 
   test("row concepts do not share directory segments between file keys", () => {
@@ -223,5 +227,31 @@ describe("file-keyed surfacing", () => {
   test("punctuation cannot create a basename hit", () => {
     const row = fileRow(["src/bar.ts"]);
     expect(scoreMemories("src/foo+bar.ts", [row], 1)).toEqual([]);
+  });
+
+  test("brackets in prose preserve identifiers and do not turn checkboxes into concepts", () => {
+    const join = { ...fileRow([]), content: "Join on [db_id]." };
+    expect(scoreMemories("db_id", [join], 1)).toEqual([join]);
+    const deploy = { ...fileRow([]), content: "[x] update schemas" };
+    expect(scoreMemories("[x] deploy", [deploy], 1)).toEqual([]);
+  });
+
+  test("a qualified file key must match beyond a shared trailing directory", () => {
+    const exact = fileRow(["apps/web/src/index.ts"]);
+    const other = fileRow(["apps/server/src/index.ts"]);
+    const bare = fileRow(["index.ts"]);
+    expect(
+      scoreMemories("apps/web/src/index.ts", [other, bare, exact], 3),
+    ).toEqual([exact, bare]);
+    expect(
+      scoreMemories("/repo/apps/web/src/index.ts", [other, exact], 3),
+    ).toEqual([exact]);
+  });
+
+  test("directory and prose fragments cannot match an extensionless file", () => {
+    const row = fileRow(["project/build"]);
+    expect(scoreMemories("build/other.ts", [row], 1)).toEqual([]);
+    expect(scoreMemories("build failed", [row], 1)).toEqual([]);
+    expect(scoreMemories("project/build", [row], 1)).toEqual([row]);
   });
 });
