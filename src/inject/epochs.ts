@@ -966,6 +966,7 @@ export function createInjectionEpochs({
   const deliver = async (
     sid: string | undefined,
     push: (text: string) => void,
+    includeKnowledge = true,
   ): Promise<void> => {
     const boundary =
       sid === undefined ? undefined : epoch.get(sid)?.frozenStoreAt;
@@ -1014,7 +1015,7 @@ export function createInjectionEpochs({
     // This epoch's relevance-ranked memory, also on the system channel —
     // the UI never renders system parts, unlike appended prompt text.
     const knowledge = ep?.block;
-    if (knowledge) push(knowledge);
+    if (includeKnowledge && knowledge) push(knowledge);
     // Count AT THE INJECTION DECISION so badge/panel numbers match exactly
     // what rode this request (a later abort still rode the bytes — known
     // and documented). Abstained = the epoch exists but its block is empty.
@@ -1034,6 +1035,16 @@ export function createInjectionEpochs({
       postCompact.delete(sid);
       latestPrompt.set(sid, { text });
       await refreshEpoch(sid);
+    },
+    async resume(sid: string, text: string): Promise<void> {
+      if (latestPrompt.has(sid) || postCompact.has(sid)) return;
+      latestPrompt.set(sid, { text });
+      await refreshEpoch(sid);
+    },
+    relevance(sid: string | undefined): string {
+      return (
+        (typeof sid === "string" ? epoch.get(sid)?.block : undefined) ?? ""
+      );
     },
     // Fix A (FINDINGS 2026-11-08 §4b): a guided row promoted AFTER a session
     // froze its bytes could never enter the hint lane — the bench's run 5
