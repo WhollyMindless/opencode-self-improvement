@@ -514,12 +514,9 @@ export function createInjectionEpochs({
       conflict,
     };
   };
-  // A volatile fact (or a cap eviction) moved the delivered bytes while the
-  // selection reproduced byte-for-byte: no store change, no prompt change,
-  // but the model is about to see different bytes. Account it in the class
-  // every block move uses — `prompt_reveal`, invalidations up, storeMoves
-  // untouched — so a fact's comings and goings are countable, not silent.
-  const accountFactsMove = async (
+  // A new topic or a volatile fact changed only the delivered block.
+  // Count a prompt reveal while keeping the system prefix frozen.
+  const accountBlockMove = async (
     sid: string,
     built: Awaited<ReturnType<typeof buildMemorySection>>,
     evidenceContext: EvidenceContext | undefined,
@@ -556,6 +553,7 @@ export function createInjectionEpochs({
   const refreshEpoch = async (
     sid: string,
     rows?: Awaited<ReturnType<typeof loadInjectionRows>>,
+    messageDelivery = false,
   ): Promise<void> => {
     const turn = latestPrompt.get(sid);
     if (!turn) return;
@@ -751,7 +749,7 @@ export function createInjectionEpochs({
               coreBlock: back.coreBlock,
               factsGen: back.factsGen,
             });
-            if (moved) await accountFactsMove(sid, back, evidenceContext);
+            if (moved) await accountBlockMove(sid, back, evidenceContext);
             return;
           }
         }
@@ -780,19 +778,43 @@ export function createInjectionEpochs({
           cached.prompt,
         );
         if (obsolete()) return;
+        const pivot = messageDelivery && prompt !== cached.prompt;
         if (
           back.prefix === cached.prefix &&
-          back.coreBlock === cached.coreBlock
+          back.coreBlock === cached.coreBlock &&
+          (!pivot || foreignAdds.size === foreignPureAdds.size)
         ) {
-          const moved = back.block !== cached.block;
+          // Score a new topic without advancing the frontier's freeze line.
+          // A retired row restored for comparison cannot become a new hit.
+          const next = pivot
+            ? await buildMemorySection(
+                sid,
+                counterfactual.filter((row) => !sessionSuperseded.has(row.ts)),
+                prompt,
+              )
+            : back;
+          if (obsolete()) return;
+          const moved = next.block !== cached.block;
+          const selected = next.coreBlock !== cached.coreBlock;
           epoch.set(sid, {
             ...cached,
             version,
-            block: back.block,
-            coreBlock: back.coreBlock,
-            factsGen: back.factsGen,
+            ...(pivot
+              ? {
+                  prompt,
+                  ridingRows: new Set(next.rode.map((row) => row.ts)),
+                  refs: next.refs,
+                }
+              : {}),
+            block: next.block,
+            coreBlock: next.coreBlock,
+            factsGen: next.factsGen,
           });
-          if (moved) await accountFactsMove(sid, back, evidenceContext);
+          if (selected) {
+            await noteHits(sid, next.rode, prompt);
+            if (obsolete()) return;
+          }
+          if (moved) await accountBlockMove(sid, next, evidenceContext);
           return;
         }
       }
@@ -990,7 +1012,7 @@ export function createInjectionEpochs({
       const rows = await loadInjectionRows(sid);
       if (interrupted()) continue;
       if (attempt === 0 && sid !== undefined && turn) {
-        await refreshEpoch(sid, rows);
+        await refreshEpoch(sid, rows, !includeKnowledge);
         if (interrupted()) continue;
         ep = epoch.get(sid);
         if (ep) {
