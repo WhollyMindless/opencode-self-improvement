@@ -52,11 +52,26 @@ function isEligibleAdmission(message: unknown): boolean {
   );
 }
 
-export function metadataTransport(messages: unknown): boolean {
+function hasAdmissionMetadata(message: unknown): boolean {
+  const metadata = metadataOf(message);
   return (
-    Array.isArray(messages) &&
-    messages.some((message) => isEligibleAdmission(message))
+    metadata?.[RELEVANCE_METADATA] !== undefined ||
+    metadata?.[RELEVANCE_MESSAGE_ID_METADATA] !== undefined ||
+    metadata?.[RELEVANCE_INJECTED_METADATA] !== undefined
   );
+}
+
+export function metadataTransport(messages: unknown): boolean {
+  if (!Array.isArray(messages)) return false;
+  let eligible = false;
+  for (const message of messages) {
+    if (isEligibleAdmission(message)) {
+      eligible = true;
+    } else if (hasAdmissionMetadata(message)) {
+      return false;
+    }
+  }
+  return eligible;
 }
 
 function relevanceText(text: string): string {
@@ -97,14 +112,11 @@ function updatePart(text: string) {
 }
 
 function generatedValue(part: unknown): string | undefined {
-  const metadata = objectRecord(objectRecord(part)?.metadata);
-  const value = metadata?.[RELEVANCE_VALUE_METADATA];
-  if (typeof value === "string") return value;
-  const text = textOfPart(part);
-  if (!text?.startsWith(RELEVANCE_START) || !text.endsWith(RELEVANCE_END)) {
-    return undefined;
-  }
-  return text.slice(RELEVANCE_START.length + 1, -RELEVANCE_END.length - 1);
+  if (!isGeneratedPart(part, "relevance")) return undefined;
+  const value = objectRecord(objectRecord(part)?.metadata)?.[
+    RELEVANCE_VALUE_METADATA
+  ];
+  return typeof value === "string" ? value : undefined;
 }
 
 function isRelevanceUpdate(message: unknown): boolean {
@@ -119,12 +131,7 @@ function isRelevanceUpdate(message: unknown): boolean {
   ) {
     return false;
   }
-  if (isGeneratedPart(content[0], "update")) return true;
-  const text = textOfPart(content[0]);
-  return (
-    text?.startsWith(UPDATE_START) === true &&
-    text.endsWith(UPDATE_END) === true
-  );
+  return isGeneratedPart(content[0], "update");
 }
 
 function removeRelevanceUpdates(messages: MessageRecord[]): number | undefined {
@@ -218,6 +225,7 @@ export function injectMetadataRelevance(
   if (!Array.isArray(rawMessages)) return;
   const messages = rawMessages as MessageRecord[];
   const updateIndex = removeRelevanceUpdates(messages);
+  if (!metadataTransport(rawMessages)) return;
   const latest = latestMetadataUser(messages);
   let appendUpdate = false;
 

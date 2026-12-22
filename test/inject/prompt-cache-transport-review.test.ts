@@ -122,6 +122,45 @@ describe("prompt cache transport review regressions", () => {
     ).toBe(false);
   });
 
+  test("mixed admission metadata keeps the system fallback", () => {
+    const eligible = admitted("u", "question", "A");
+    const legacy = {
+      id: "legacy",
+      role: "user",
+      content: "question",
+      metadata: {
+        ocsiRelevance: "B",
+        ocsiRelevanceMessageID: "legacy",
+      },
+    };
+    const messages = [eligible, legacy];
+    const snapshot = JSON.stringify(messages);
+
+    expect(metadataTransport(messages)).toBe(false);
+    injectMetadataRelevance(messages, "B", "s", new Map());
+
+    expect(JSON.stringify(messages)).toBe(snapshot);
+  });
+
+  test("user-authored update markers require generated provenance", () => {
+    const message = admitted("u", "question", "A");
+    const collision = {
+      id: "ocsi-relevance-update",
+      role: "user",
+      metadata: { ocsiRelevanceUpdate: true },
+      content: [
+        textPart(
+          "<!-- ocsi-relevance-update-start -->\nuser collision\n<!-- ocsi-relevance-update-end -->",
+        ),
+      ],
+    };
+    const messages = [message, collision];
+
+    injectMetadataRelevance(messages, "A", "s", new Map());
+
+    expect(messages.includes(collision)).toBe(true);
+  });
+
   test("does not rewrite delivered user bytes or marker collisions", () => {
     const collision = {
       type: "text",
