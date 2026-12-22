@@ -385,18 +385,82 @@ for (const settings of [
   }
 }
 
-test("a late read cannot reuse a consumed guided statement as a signal", async () => {
-  const f = fixture({ captureDelta: true, captureOnSignal: true });
+for (const [settings, messages] of [
+  [{}, original],
+  [{ captureDelta: true }, original],
+  [{ captureDelta: true }, [...original, { role: "assistant", text: "Done." }]],
+  [{ captureDelta: true, captureOnSignal: true }, original],
+] as const) {
+  test(`a late read alone cannot revive a consumed window ${JSON.stringify(settings)} (${messages.length} messages)`, async () => {
+    const f = fixture(settings);
+    try {
+      markTurn("writer");
+      await f.overlap("idle", messages, false, async () => {
+        await afterTool(
+          { tool: "read", sessionID: "writer", callID: "read", args: {} },
+          { output: "nothing changed", metadata: {} },
+        );
+      });
+      expect(session("writer").callsTotal).toBe(1);
+      expect(f.prompts).toHaveLength(1);
+    } finally {
+      await f.cleanup();
+    }
+  });
+}
+
+test("a newer compaction cursor cannot make idle replay cadence", async () => {
+  const f = fixture({ captureDelta: true, captureSeatLimit: 0 });
+  try {
+    await f.overlap("turn", original, false, async () => {
+      await f.compact?.("writer", [...original, extra]);
+    });
+    expect(f.prompts).toHaveLength(2);
+    expect(f.prompts[1]).toContain("Another requirement");
+    expect(captureCursor("writer").msgs).toBe(3);
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test("a failure after compaction still reaches the live waiter", async () => {
+  const f = fixture({
+    captureDelta: true,
+    captureOnSignal: true,
+    captureSeatLimit: 0,
+  });
   try {
     markTurn("writer");
-    await f.overlap("idle", original, false, async () => {
-      await afterTool(
-        { tool: "read", sessionID: "writer", callID: "read", args: {} },
-        { output: "nothing changed", metadata: {} },
-      );
+    await f.overlap("turn", original, false, async () => {
+      await f.compact?.("writer", original);
+      await failedCheck();
     });
-    expect(session("writer").callsTotal).toBe(1);
-    expect(f.prompts).toHaveLength(1);
+    expect(f.prompts).toHaveLength(3);
+    expect(f.prompts[2]).toContain("overlap-probe");
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test("without tracked turns the owner cannot exhaust the waiter's evidence cap", async () => {
+  const f = fixture({ captureDelta: true, captureOnSignal: true });
+  try {
+    const state = session("writer");
+    for (let i = 0; i < 8; i++) {
+      state.calls.push({
+        call: "old-" + i,
+        tool: "bash",
+        summary: "failed",
+        ts: new Date().toISOString(),
+        status: "FAIL",
+        gateCheck: true,
+        cmd: "old-" + i,
+      });
+      state.callsTotal++;
+    }
+    await f.overlap("turn", original, false, failedCheck);
+    expect(f.prompts[0]).toContain("old-7");
+    expect(f.prompts[1]).toContain("overlap-probe");
   } finally {
     await f.cleanup();
   }

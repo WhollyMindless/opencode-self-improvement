@@ -199,12 +199,12 @@ function inCaptureWindow(
   sinceTurn: number,
   sinceCalls?: number,
 ) {
-  const firstNew =
-    sinceCalls === undefined
-      ? Infinity
-      : s.calls.length - (s.callsTotal - sinceCalls);
-  return (call: SessionState["calls"][number], index: number) =>
-    (call.turn ?? 0) > sinceTurn || index >= firstNew;
+  if (sinceCalls === undefined)
+    return (call: SessionState["calls"][number]) =>
+      (call.turn ?? 0) > sinceTurn;
+  const firstNew = s.calls.length - (s.callsTotal - sinceCalls);
+  return (_call: SessionState["calls"][number], index: number) =>
+    index >= firstNew;
 }
 
 /**
@@ -239,6 +239,24 @@ export function captureSignalSince(
   // storing is the failure mode this file exists to avoid, and this is the
   // one case where "no evidence" does not mean "nothing happened".
   if (s.turns === 0) return { ok: true, why: "no-turn-tracking" };
+  return signalFromCalls(s, sinceTurn, sinceCalls);
+}
+
+// A late read alone contributes nothing to the prompt. Even without
+// turn tracking the owner's call count gives us an exact lower bound.
+export function hasLateCaptureEvidence(s: SessionState, sinceCalls: number) {
+  return (
+    s.callsTotal > sinceCalls &&
+    (signalFromCalls(s, s.turns, sinceCalls).ok ||
+      attestedFindings(s, s.turns, sinceCalls).length > 0)
+  );
+}
+
+function signalFromCalls(
+  s: SessionState,
+  sinceTurn: number,
+  sinceCalls?: number,
+): SignalVerdict {
   const includes = inCaptureWindow(s, sinceTurn, sinceCalls);
   const inWindow = s.calls.filter(includes);
   if (inWindow.some((c) => EDIT_TOOLS.has(c.tool)))
@@ -312,7 +330,7 @@ export function attestedGateFailures(
   // Same reasoning as captureSignalSince: with no turn tracking the window is
   // meaningless rather than empty, and a policy that quietly stops reporting
   // failures is the failure mode this file exists to avoid.
-  const tracked = s.turns > 0;
+  const tracked = s.turns > 0 || sinceCalls !== undefined;
   const includes = inCaptureWindow(s, sinceTurn, sinceCalls);
   const out: { cmd: string; arg?: string }[] = [];
   // Ledger order, not timestamps: `calls` is append-only, which is what
@@ -354,7 +372,7 @@ export function attestedFindings(
   // Same reasoning as attestedGateFailures: with no turn tracking the window
   // is meaningless rather than empty, and a policy that quietly stops
   // reporting observations is the failure mode this file exists to avoid.
-  const tracked = s.turns > 0;
+  const tracked = s.turns > 0 || sinceCalls !== undefined;
   const includes = inCaptureWindow(s, sinceTurn, sinceCalls);
   const out: { finding: string; arg?: string }[] = [];
   const seen = new Set<string>();

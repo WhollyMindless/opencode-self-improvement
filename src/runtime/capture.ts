@@ -82,6 +82,7 @@ import {
   captureSignalSince,
   deltaMessages,
   guidedStatementInWindow,
+  hasLateCaptureEvidence,
   prefixFingerprint,
   transcriptReplaced,
 } from "../capture/policy.ts";
@@ -221,7 +222,6 @@ const turnCadenceState = new Map<string, TurnCadenceEntry>();
 // Idle and cadence read the same live session, even across registrations.
 // Keep only active passes. A later, non-overlapping trigger remains independent.
 type LiveWindow = {
-  findings: number;
   turn: number;
   model: string;
   calls: number;
@@ -818,14 +818,20 @@ export function configureAutoCapture(
         // Compaction can finish ahead of a live pass, even with a shorter transcript.
         const order = seedOrder ?? ++captureOrder;
         const policy = [...windowPolicy, host.captureProfile?.(model)];
-        const samePolicy =
-          prior?.model === modelTag && isDeepStrictEqual(prior?.policy, policy);
+        const overlap =
+          prior &&
+          prior.model === modelTag &&
+          isDeepStrictEqual(prior.policy, policy)
+            ? prior
+            : undefined;
         const latest = captureCursor(sid);
         // Reopen only the live owner's advance. A compaction that
         // superseded it keeps its own cursor.
-        const owner = prior && latest.order === prior.order ? prior : undefined;
-        const cursor = owner && !samePolicy ? owner.cursor : latest;
-        const sinceCalls = samePolicy ? owner?.calls : undefined;
+        const cursor =
+          prior && !overlap && latest.order === prior.order
+            ? prior.cursor
+            : latest;
+        const sinceCalls = overlap?.calls;
         let transcript = seeded;
         let msgs = seededMsgs;
         // The array AS READ, before any delta slice: the cursor's fingerprint
@@ -880,19 +886,19 @@ export function configureAutoCapture(
             return; // nothing durable this window; the cursor does NOT advance
           }
         }
+        const freshEvidence =
+          overlap && hasLateCaptureEvidence(session(sid), overlap.calls);
         // Late tool evidence may have no new text. Reuse context only
         // after the signal check so old guidance cannot trigger a pass.
         if (
           captureDelta &&
           !deltaRestart &&
-          owner &&
-          samePolicy &&
-          session(sid).callsTotal > owner.calls &&
+          freshEvidence &&
           transcript.length < 200
         ) {
-          msgs = transcriptReplaced(readMsgs, owner.cursor)
+          msgs = transcriptReplaced(readMsgs, overlap.cursor)
             ? readMsgs
-            : deltaMessages(readMsgs, owner.cursor.msgs);
+            : deltaMessages(readMsgs, overlap.cursor.msgs);
           transcript = flattenTranscript(msgs);
         }
         if (transcript.length < 200) {
@@ -917,21 +923,19 @@ export function configureAutoCapture(
           return; // too thin to mine reliably
         }
         if (
-          // A delta can repeat earlier words in genuinely new slots.
-          // Its cursor already removes everything successfully consumed.
-          !captureDelta &&
-          prior &&
-          prior.calls === session(sid).callsTotal &&
-          prior.findings === session(sid).findingsTotal &&
-          prior.turn === session(sid).turns &&
-          samePolicy &&
-          msgs &&
-          prior.messages.length === msgs.length &&
-          prior.messages.every(
-            (m, i) => m.role === msgs[i].role && m.text === msgs[i].text,
+          // Compare the unsliced transcript. A newer compaction can
+          // change the shared cursor without changing either live read.
+          overlap &&
+          !freshEvidence &&
+          overlap.turn === session(sid).turns &&
+          readMsgs &&
+          overlap.messages.length === readMsgs.length &&
+          overlap.messages.every(
+            (m, i) =>
+              m.role === readMsgs[i].role && m.text === readMsgs[i].text,
           )
         ) {
-          pass.consumed = prior;
+          pass.consumed = overlap;
           await recordBestEffort(
             "auto_capture_skipped",
             {
@@ -1068,7 +1072,7 @@ export function configureAutoCapture(
         // not `[]`, means "this caller does not know about lessons" and leaves
         // the prompt byte-identical to before; an empty array is a statement
         // that nothing failed, and the prompt says so.
-        const { callsTotal, findingsTotal, turns } = session(sid);
+        const { callsTotal, turns } = session(sid);
         const attested = attestedGateFailures(
           session(sid),
           cursor.turn,
@@ -1785,7 +1789,6 @@ export function configureAutoCapture(
         if (handled && pass.live && readMsgs && modelTag) {
           pass.consumed = {
             turn: turns,
-            findings: findingsTotal,
             calls: callsTotal,
             model: modelTag,
             messages: readMsgs,
