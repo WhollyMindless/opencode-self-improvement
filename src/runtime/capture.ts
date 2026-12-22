@@ -12,6 +12,7 @@ import {
   toCaptureGenerateOptions,
 } from "../host/sampling.ts";
 import { existsSync } from "node:fs";
+import { isDeepStrictEqual } from "node:util";
 import {
   CaptureRequestError,
   captureRequestTimeout,
@@ -225,7 +226,9 @@ type LiveWindow = {
   model: string;
   calls: number;
   messages: CaptureTranscript;
-  policy: string;
+  policy: readonly unknown[];
+  order: number;
+  cursor: ReturnType<typeof captureCursor>;
 };
 type LiveCapture = {
   key: object | string;
@@ -475,13 +478,13 @@ export function configureAutoCapture(
           ? source
           : "host_resolved";
       settings = { requestTimeoutMs, captureEveryNTurns, lookupSource };
-      const windowPolicy = JSON.stringify([
+      const windowPolicy = [
         captureDelta,
         captureOnSignal,
         captureMax,
         guidedRules,
         captureGenerateOptions,
-      ]);
+      ];
       const inFlight = new Set<Promise<unknown>>();
       let turnEndSeen = 0;
       let passesStarted = 0;
@@ -699,9 +702,6 @@ export function configureAutoCapture(
           return true;
         };
         const captureReader = captureGate.reader ?? readerFromSid(sid);
-        // Completion advances only to the turn this pass describes, even when
-        // default-model lookup or generation allows later turns to arrive.
-        const turnAtStart = session(sid).turns;
         // resolve the model BEFORE any skip so every capture evidence
         // line below can carry model= (cost attributable to a named model —
         // the real answer to the cost-surprise concern that justified the
@@ -755,6 +755,9 @@ export function configureAutoCapture(
           };
           liveCaptures.set(key, pass.live);
         }
+        // The waiter's window starts after admission. Later turns during
+        // lookup or generation still belong to a subsequent pass.
+        const turnAtStart = session(sid).turns;
         const model =
           modelRef ??
           inherited ??
@@ -814,21 +817,22 @@ export function configureAutoCapture(
         // is still saved.
         // Compaction can finish ahead of a live pass, even with a shorter transcript.
         const order = seedOrder ?? ++captureOrder;
-        const cursor = captureCursor(sid);
+        const policy = [...windowPolicy, host.captureProfile?.(model)];
+        const samePolicy =
+          prior?.model === modelTag && isDeepStrictEqual(prior?.policy, policy);
+        const latest = captureCursor(sid);
+        // Reopen only the live owner's advance. A compaction that
+        // superseded it keeps its own cursor.
+        const owner = prior && latest.order === prior.order ? prior : undefined;
+        const cursor = owner && !samePolicy ? owner.cursor : latest;
+        const sinceCalls = samePolicy ? owner?.calls : undefined;
         let transcript = seeded;
         let msgs = seededMsgs;
         // The array AS READ, before any delta slice: the cursor's fingerprint
         // covers the consumed prefix of that array, not of the window.
         let readMsgs = seededMsgs;
-        // A seeded compaction payload is the pre-compaction window the hook
-        // deliberately handed over (the Compaction Cliff: one round retains 53%
-        // of exact-wording rules), so it is mined whole and the cursor is not
-        // consulted — which also means the cursor advances TO its length, never
-        // past it by the old count.
-        const minedWhole = seededMsgs !== undefined;
-        // True when the context is no longer the array the cursor counted
-        // the offset names a transcript that does not exist, so
-        // the window below is the whole context, mined from the beginning.
+        // A compaction seed is mined whole. Live reads check whether
+        // the current transcript still contains the consumed prefix.
         let deltaRestart = false;
         if (seedOrder === undefined) {
           msgs = await pass.request.run(() => readTranscript(sid));
@@ -846,7 +850,11 @@ export function configureAutoCapture(
           }
         }
         if (captureOnSignal) {
-          let verdict = captureSignalSince(session(sid), cursor.turn);
+          let verdict = captureSignalSince(
+            session(sid),
+            cursor.turn,
+            sinceCalls,
+          );
           if (
             !verdict.ok &&
             guidedStatementInWindow(
@@ -871,6 +879,21 @@ export function configureAutoCapture(
             );
             return; // nothing durable this window; the cursor does NOT advance
           }
+        }
+        // Late tool evidence may have no new text. Reuse context only
+        // after the signal check so old guidance cannot trigger a pass.
+        if (
+          captureDelta &&
+          !deltaRestart &&
+          owner &&
+          samePolicy &&
+          session(sid).callsTotal > owner.calls &&
+          transcript.length < 200
+        ) {
+          msgs = transcriptReplaced(readMsgs, owner.cursor)
+            ? readMsgs
+            : deltaMessages(readMsgs, owner.cursor.msgs);
+          transcript = flattenTranscript(msgs);
         }
         if (transcript.length < 200) {
           // This return used to be silent, and that silence is why a dead
@@ -901,14 +924,14 @@ export function configureAutoCapture(
           prior.calls === session(sid).callsTotal &&
           prior.findings === session(sid).findingsTotal &&
           prior.turn === session(sid).turns &&
-          prior.model === modelTag &&
-          prior.policy === windowPolicy &&
+          samePolicy &&
           msgs &&
           prior.messages.length === msgs.length &&
           prior.messages.every(
             (m, i) => m.role === msgs[i].role && m.text === msgs[i].text,
           )
         ) {
+          pass.consumed = prior;
           await recordBestEffort(
             "auto_capture_skipped",
             {
@@ -1046,15 +1069,18 @@ export function configureAutoCapture(
         // the prompt byte-identical to before; an empty array is a statement
         // that nothing failed, and the prompt says so.
         const { callsTotal, findingsTotal, turns } = session(sid);
-        const attested = attestedGateFailures(session(sid), cursor.turn).map(
-          (f) =>
-            // Ledger args are raw tool input. A failing
-            // `bun test --token=sk-...` put the credential verbatim into the
-            // ATTESTED FAILURES block — the transcript scrub does not cover
-            // this input. Redact at construction, so the prompt renders the
-            // safe string AND the citation check compares against the same
-            // representation the model was shown (docs/adr/0006).
-            redactSecrets(f.arg ? `${f.cmd} — ${f.arg}` : f.cmd),
+        const attested = attestedGateFailures(
+          session(sid),
+          cursor.turn,
+          sinceCalls,
+        ).map((f) =>
+          // Ledger args are raw tool input. A failing
+          // `bun test --token=sk-...` put the credential verbatim into the
+          // ATTESTED FAILURES block — the transcript scrub does not cover
+          // this input. Redact at construction, so the prompt renders the
+          // safe string AND the citation check compares against the same
+          // representation the model was shown (docs/adr/0006).
+          redactSecrets(f.arg ? `${f.cmd} — ${f.arg}` : f.cmd),
         );
         // A lesson citation must copy a COMPLETE displayed field. Substring
         // presence cannot establish that the cited command ran:
@@ -1075,18 +1101,20 @@ export function configureAutoCapture(
         }
         // Redact and flatten complete ledger fields before truncating them.
         // The displayed observation is also the exact citation key.
-        const findings = attestedFindings(session(sid), cursor.turn).map(
-          ({ finding, arg }) => ({
-            observation: flattenMemoryText(redactSecrets(finding))
-              .trim()
-              .slice(0, MAX_FINDING_CITATION_CHARS)
-              .trimEnd(),
-            command: flattenMemoryText(redactSecrets(arg ?? ""))
-              .trim()
-              .slice(0, MAX_FINDING_COMMAND_CHARS)
-              .trimEnd(),
-          }),
-        );
+        const findings = attestedFindings(
+          session(sid),
+          cursor.turn,
+          sinceCalls,
+        ).map(({ finding, arg }) => ({
+          observation: flattenMemoryText(redactSecrets(finding))
+            .trim()
+            .slice(0, MAX_FINDING_CITATION_CHARS)
+            .trimEnd(),
+          command: flattenMemoryText(redactSecrets(arg ?? ""))
+            .trim()
+            .slice(0, MAX_FINDING_COMMAND_CHARS)
+            .trimEnd(),
+        }));
         const findingSet = new Set(findings.map((f) => f.observation));
         // Fix-claim verification: whole-field membership keys of every
         // PASS run's recorded arg in this session's ledger. Built once per pass
@@ -1744,14 +1772,8 @@ export function configureAutoCapture(
         if (pass.live?.waiters && !handled) return;
         if (sessionBindingToken(sid) !== binding) return;
         if (captureDelta || captureOnSignal) {
-          // A window is consumed by the pass that mined it. A seeded payload or
-          // a replaced transcript IS the whole window, so the cursor becomes its
-          // length; an ordinary delta window sits AFTER what was mined before.
-          const total = !Array.isArray(msgs)
-            ? cursor.msgs
-            : minedWhole || deltaRestart || !captureDelta
-              ? msgs.length
-              : cursor.msgs + msgs.length;
+          // Count the source array once, even when context was reused.
+          const total = readMsgs?.length ?? cursor.msgs;
           advanceCaptureCursor(
             sid,
             total,
@@ -1760,14 +1782,16 @@ export function configureAutoCapture(
             order,
           );
         }
-        if (handled && !captureDelta && pass.live && msgs && modelTag) {
+        if (handled && pass.live && readMsgs && modelTag) {
           pass.consumed = {
             turn: turns,
             findings: findingsTotal,
             calls: callsTotal,
             model: modelTag,
-            messages: msgs,
-            policy: windowPolicy,
+            messages: readMsgs,
+            policy,
+            order,
+            cursor,
           };
         }
       }

@@ -6,6 +6,8 @@ import {
   captureCursor,
   resetCaptureCursors,
 } from "../../src/capture/policy.ts";
+import { createOpenCodeCapture } from "../../src/adapters/opencode/capture.ts";
+import { afterTool, markTurn } from "../../src/capture/triggers.ts";
 import { guarded } from "../../src/core/hooks.ts";
 import { rememberSessionDir } from "../../src/identity/repokey.ts";
 import { resetState, session } from "../../src/core/state.ts";
@@ -52,11 +54,13 @@ function fixture(
   {
     firstAnswer = "[]",
     failWrite = false,
+    cadenceOptions = options,
     waiterTimeout,
     lookup,
   }: {
     firstAnswer?: string;
     failWrite?: boolean;
+    cadenceOptions?: Record<string, unknown>;
     waiterTimeout?: number;
     lookup?: MemoryCaptureHost["defaultModel"];
   } = {},
@@ -97,22 +101,30 @@ function fixture(
     defaultModel: lookup ?? (() => ({ providerID: "test", id: "capture" })),
   };
   const register = (source: MemoryCaptureHost, settings = options) =>
-    configureAutoCapture(source, settings, {
-      instanceDir: dir,
-      guarded,
-      gateContext(sid) {
-        if (++bound === 2) both.resolve();
-        const gate = identity.gateContext(sid);
-        if (failWrite && bound === 1)
-          Object.defineProperty(gate, "evidenceCalls", {
-            enumerable: true,
-            get() {
-              throw new Error("fixture write failure");
-            },
-          });
-        return gate;
+    configureAutoCapture(
+      {
+        ...source,
+        captureProfile: createOpenCodeCapture({ options: settings })
+          .captureProfile,
       },
-    });
+      settings,
+      {
+        instanceDir: dir,
+        guarded,
+        gateContext(sid) {
+          if (++bound === 2) both.resolve();
+          const gate = identity.gateContext(sid);
+          if (failWrite && bound === 1)
+            Object.defineProperty(gate, "evidenceCalls", {
+              enumerable: true,
+              get() {
+                throw new Error("fixture write failure");
+              },
+            });
+          return gate;
+        },
+      },
+    );
   const a = register(host);
   const cancellation = new AbortController();
   const b = register(
@@ -123,7 +135,7 @@ function fixture(
     },
     waiterTimeout
       ? { ...options, captureRequestTimeoutMs: waiterTimeout }
-      : options,
+      : cadenceOptions,
   );
   let id = 0;
   function tick(sid = "writer") {
@@ -140,7 +152,7 @@ function fixture(
     first: "idle" | "turn",
     next = original,
     fail = false,
-    duringWait?: () => void,
+    duringWait?: () => void | Promise<void>,
   ) {
     for (let i = 0; i < 4; i++) await tick();
     let turn: Promise<void> | undefined;
@@ -152,7 +164,7 @@ function fixture(
     else idle.resolve();
     // Both triggers have frozen their gate contexts before the first answer.
     await both.promise;
-    duringWait?.();
+    if (duringWait) await duringWait();
     if (fail) release.reject(new Error("transient fixture failure"));
     else release.resolve();
     await Promise.all([turn, idleDone.promise]);
@@ -226,6 +238,27 @@ test("a failed pass leaves the overlapping trigger free to retry", async () => {
     expect(
       ev(readEvidenceLog(), "auto_capture_finish").map((row) => row.reason),
     ).toEqual(["capture_threw", "completed"]);
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test("profiles for other models do not split an unchanged window", async () => {
+  const profile = { temperature: 0.4 };
+  const f = fixture(
+    {
+      captureOptions: {
+        "test/capture": profile,
+        "test/other": { temperature: 1 },
+      },
+    },
+    {
+      cadenceOptions: { captureOptions: { "test/capture": { ...profile } } },
+    },
+  );
+  try {
+    await f.overlap("turn");
+    expect(f.prompts).toHaveLength(1);
   } finally {
     await f.cleanup();
   }
@@ -312,6 +345,112 @@ test("a gate failure recorded while waiting reaches the next prompt", async () =
     await f.cleanup();
   }
 });
+async function failedCheck() {
+  await afterTool(
+    {
+      tool: "bash",
+      sessionID: "writer",
+      callID: "ci-fails",
+      args: { command: "bun test ./src/overlap-probe.test.ts" },
+    },
+    { output: "(fail) overlap > probe\n1 fail\n0 pass", metadata: { exit: 1 } },
+  );
+}
+
+for (const settings of [
+  { captureDelta: true },
+  { captureOnSignal: true },
+  { captureDelta: true, captureOnSignal: true },
+]) {
+  for (const grow of [false, true]) {
+    test(`late same-turn evidence survives ${JSON.stringify(settings)} (growth ${grow})`, async () => {
+      const f = fixture(settings);
+      try {
+        markTurn("writer");
+        await f.overlap(
+          "turn",
+          grow ? [...original, extra] : original,
+          false,
+          failedCheck,
+        );
+        expect(f.prompts).toHaveLength(2);
+        expect(f.prompts[0]).not.toContain("overlap-probe");
+        expect(f.prompts[1]).toContain("overlap-probe");
+        if (grow) expect(f.prompts[1]).toContain("Another requirement");
+        expect(captureCursor("writer").msgs).toBe(grow ? 3 : 2);
+      } finally {
+        await f.cleanup();
+      }
+    });
+  }
+}
+
+test("a late read cannot reuse a consumed guided statement as a signal", async () => {
+  const f = fixture({ captureDelta: true, captureOnSignal: true });
+  try {
+    markTurn("writer");
+    await f.overlap("idle", original, false, async () => {
+      await afterTool(
+        { tool: "read", sessionID: "writer", callID: "read", args: {} },
+        { output: "nothing changed", metadata: {} },
+      );
+    });
+    expect(session("writer").callsTotal).toBe(1);
+    expect(f.prompts).toHaveLength(1);
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test("the waiter consumes the turn it actually reads", async () => {
+  const f = fixture({ captureOnSignal: true });
+  try {
+    markTurn("writer");
+    await f.overlap("turn", [...original, extra], false, async () => {
+      markTurn("writer");
+      await failedCheck();
+    });
+    expect(f.prompts[1]).toContain("overlap-probe");
+    expect(captureCursor("writer").turn).toBe(2);
+    for (let i = 0; i < 5; i++) await f.tick();
+    expect(f.prompts).toHaveLength(2);
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test("one model cannot consume another model's pending delta", async () => {
+  const f = fixture(
+    { captureModel: "test/A", captureDelta: true },
+    {
+      cadenceOptions: { captureModel: "test/B", captureDelta: true },
+    },
+  );
+  try {
+    await f.overlap("turn");
+    expect(f.prompts).toHaveLength(2);
+    expect(f.prompts[1]).toContain("First requirement");
+    expect(captureCursor("writer").msgs).toBe(2);
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test("different adapter sampling profiles keep separate captures", async () => {
+  const f = fixture(
+    { captureOptions: { "test/capture": { temperature: 0.4 } } },
+    {
+      cadenceOptions: {},
+    },
+  );
+  try {
+    await f.overlap("idle");
+    expect(f.prompts).toHaveLength(2);
+  } finally {
+    await f.cleanup();
+  }
+});
+
 for (const captureDelta of [false, true]) {
   test(`a truncated reply allows a retry (delta ${captureDelta})`, async () => {
     const f = fixture({ captureDelta }, { firstAnswer: '[{"type":' });
