@@ -10,8 +10,13 @@ const dispatch = channel("opencode-self-improvement:inference:dispatch");
 
 export function selectedModel(value: unknown): string {
   return typeof value === "string" &&
-    /^[a-zA-Z0-9._-]{1,64}\/[a-zA-Z0-9._:/-]{1,128}$/.test(value) &&
+    /^[a-zA-Z0-9._-]{1,64}\/[a-zA-Z0-9._:/@+-]{1,128}$/.test(value) &&
     !value.includes("://") &&
+    // Accept scoped names and numeric version suffixes, never email addresses.
+    !/[^/]@(?![0-9]+$)/.test(value) &&
+    !/(?:gsk_|hf_|sk-|github_pat_|gh[pousr]_)[a-z0-9_-]{16,}|[a-z0-9]{32,}/i.test(
+      value,
+    ) &&
     !containsSecret(value)
     ? value
     : "unknown";
@@ -42,13 +47,15 @@ export function observeInference(
   };
   const start = (token: unknown) => {
     if (token !== signal || signal.aborted) return;
+    // Both routes dispatch once. A second dispatch without an intervening
+    // verdict would leave the previous attempt unknown.
     attempt = { id: randomUUID(), started: Date.now() };
     write("started");
   };
   dispatch.subscribe(start);
-  return (completed: boolean) => {
+  return (completed: boolean, reason?: unknown) => {
     dispatch.unsubscribe(start);
-    const reason = signal.reason;
+    // A later abort can change signal.reason after the SDK already rejected.
     write(
       completed
         ? "completed"

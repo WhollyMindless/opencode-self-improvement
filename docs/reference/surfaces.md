@@ -68,8 +68,9 @@ are outside this measurement. A missing estimate cannot establish zero cost.
 
 Request overhead is 100 × observed plugin SDK calls / host-only SDK calls.
 It requires complete matching coverage for the same period and a positive
-denominator for each contributing harness. Current hosts lack that independent
-count, so the report shows `unavailable`. Session usage, turns and tools
+denominator for each contributing harness. A combined percentage also needs
+independent confirmation that the meter covers every active harness in the
+store. Current hosts lack that independent count, so the report shows `unavailable`. Session usage, turns and tools
 cannot substitute for a request count.
 
 The breakdown covers retained telemetry in the trailing thirty days. Retrieval

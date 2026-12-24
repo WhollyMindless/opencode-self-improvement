@@ -177,7 +177,9 @@ export function summarizeHarnessActivity(
       hits,
       days,
       now,
-      options,
+      options.storeCoverageComplete === true
+        ? options
+        : { ...options, coverage: undefined },
       groups,
     ),
     harnesses: [...groups].sort().map((name) =>

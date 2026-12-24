@@ -15,6 +15,9 @@ type Outcome = (typeof outcomes)[number] | "unknown";
 export interface InferenceOptions {
   reader?: Reader;
   sid?: string;
+  // Retained evidence alone cannot enumerate every active harness.
+  storeCoverageComplete?: boolean;
+  // Keys are canonical harnessName values. Unknown keys invalidate the total.
   coverage?: ReadonlyMap<
     string,
     {

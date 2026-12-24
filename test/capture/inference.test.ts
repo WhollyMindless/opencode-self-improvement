@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { CaptureRequestError } from "../../src/capture/request.ts";
 import { createOpenCodeCapture } from "../../src/adapters/opencode/capture.ts";
 import type { PluginCtx } from "../../src/adapters/opencode/context.ts";
 import {
@@ -27,12 +28,13 @@ const transcript = [
     text: "Private conversation about the archive policy. ".repeat(8),
   },
 ];
-const model = { providerID: "demo", id: "model" };
+const defaultModel = { providerID: "demo", id: "model" };
 const receipt = () => readEvidenceLog().filter((x) => x.ev === "inference");
 
 async function run(
   mode: "missing" | "lookup" | "rejected" | "cancelled" | "success" | "skip",
   sid: string,
+  model = defaultModel,
 ) {
   const cancel = new AbortController();
   let calls = 0;
@@ -151,6 +153,21 @@ test("OpenCode preflight, generation and parsing produce distinct observations",
   }
 });
 
+test("credential-shaped model names are absent from dispatch and related evidence", async () => {
+  const id = "gsk_0123456789abcdefABC";
+  try {
+    expect(
+      await run("success", "secret-model", { providerID: "demo", id }),
+    ).toBe(1);
+    expect(receipt().map((r) => r.selected)).toEqual(["unknown", "unknown"]);
+    expect(JSON.stringify(readEvidenceLog())).not.toContain(id);
+  } finally {
+    resetSessionModels();
+    resetTurnCadenceState();
+    resetCaptureCooldowns();
+  }
+});
+
 test("concurrent requests keep their own attempts and an interrupted call stays unknown", async () => {
   const controller = new AbortController();
   const other = new AbortController();
@@ -160,7 +177,7 @@ test("concurrent requests keep their own attempts and an interrupted call stays 
   const invoke = (signal: AbortSignal) =>
     capture.generateText?.({
       signal,
-      model,
+      model: defaultModel,
       sessionID: "same",
       prompt: "private prompt",
     });
@@ -169,7 +186,7 @@ test("concurrent requests keep their own attempts and an interrupted call stays 
   const second = observeInference(
     other.signal,
     "turn",
-    "demo/sk-0123456789abcdefABC",
+    "demo/gsk_0123456789abcdefABC",
     owner,
   );
   try {
@@ -183,10 +200,11 @@ test("concurrent requests keep their own attempts and an interrupted call stays 
         .unknown,
     ).toBe(2);
   } finally {
-    second(false);
+    other.abort(new CaptureRequestError("host_cancelled"));
+    second(false, new Error("provider failed before cancellation"));
     first(true);
   }
-  await invoke(other.signal);
+  await invoke(controller.signal);
   expect(receipt()).toHaveLength(4);
   expect(receipt().map((r) => r.outcome)).toEqual([
     "started",

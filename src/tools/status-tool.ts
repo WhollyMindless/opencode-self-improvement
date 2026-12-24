@@ -42,7 +42,7 @@ export const register: ToolRegister = (editor, deps) => {
     validated(EmptyArgs, {
       name: "memory_status",
       description:
-        "Read-only memory report: CONTEXT (this session's injected block, budget use, cumulative ride and abstentions), CACHE (changed epochs and provider-reported cache receipts; byte changes are not a cache-miss estimate), the block verbatim, recent blocked writes visible to this reader, STORE stats including consolidation cluster counts (clusters, provable, unmeasured — an unmeasured cluster is never merged without proven reads), and HARNESS ACTIVITY (combined and per-harness retrievals, reported session tokens, observed plugin SDK calls, and capture estimates). Aggregate counts cover the shared store across repositories; memory ownership stays project/global. No model call.",
+        "Read-only memory report: CONTEXT (this session's injected block, budget use, cumulative ride and abstentions), CACHE (changed epochs and provider-reported cache receipts; byte changes are not a cache-miss estimate), the block verbatim, recent blocked writes visible to this reader, STORE stats including consolidation cluster counts (clusters, provable, unmeasured — an unmeasured cluster is never merged without proven reads), and HARNESS ACTIVITY (combined and per-harness retrievals, reported session tokens, and capture estimates). Aggregate counts cover the shared store across repositories; memory ownership stays project/global. No model call.",
       async execute(_args, context): Promise<{ content: string }> {
         // In-process truth: the live epoch + ledger, fresher than any file.
         const sid = toolIds(context).sid;

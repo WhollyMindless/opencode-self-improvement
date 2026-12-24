@@ -11,7 +11,7 @@ import {
   parseGenerateSampling,
   toCaptureGenerateOptions,
 } from "../host/sampling.ts";
-import { observeInference } from "../telemetry/inference.ts";
+import { observeInference, selectedModel } from "../telemetry/inference.ts";
 import { existsSync } from "node:fs";
 import {
   CaptureRequestError,
@@ -688,7 +688,8 @@ export function configureAutoCapture(
         pass.model = model ?? undefined;
         // Ownership is frozen, but the transcript has not been read yet.
         if (bindingChanged()) return;
-        const modelTag = model ? modelRefTag(model) : undefined;
+        // Sanitize evidence only. The SDK and refusal key keep the exact ref.
+        const modelTag = model ? selectedModel(modelRefTag(model)) : undefined;
         // an instance with no workspace cannot say which repository the
         // mined rows belong to, and rows with no owner are exactly what the
         // store refuses. Skip BEFORE the model call — no tokens spent on a
@@ -1057,7 +1058,7 @@ export function configureAutoCapture(
             }),
           );
         } catch (error) {
-          finishInference(false);
+          finishInference(false, error);
           throw error;
         }
         pass.inProviderCall = false;

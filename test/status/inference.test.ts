@@ -88,11 +88,19 @@ test("SDK outcomes use distinct attempts, latest terminal and original dispatch 
 test("overhead requires complete matching SDK coverage for every contributing harness", () => {
   const read = (c: typeof meter, lines = pair) =>
     summarizeHarnessActivity(
-      { lines, coverage: new Map([["test", c]]) },
+      { lines, storeCoverageComplete: true, coverage: new Map([["test", c]]) },
       [],
       30,
       now,
     );
+  const partial = summarizeHarnessActivity(
+    { lines: pair, coverage: new Map([["test", meter]]) },
+    [],
+    30,
+    now,
+  );
+  expect(partial.harnesses[0]?.inference.overhead).toBe(25);
+  expect(partial.total.inference.overhead).toBeNull();
   const stats = read(meter);
   expect(stats.total.inference.overhead).toBe(25);
   expect(harnessActivityLines(stats).join("\n")).toContain(
@@ -116,7 +124,11 @@ test("overhead requires complete matching SDK coverage for every contributing ha
   ];
   expect(
     summarizeHarnessActivity(
-      { lines: pair, coverage: new Map([["test", meter]]) },
+      {
+        lines: pair,
+        storeCoverageComplete: true,
+        coverage: new Map([["test", meter]]),
+      },
       onlyHits,
       30,
       now,
@@ -129,9 +141,34 @@ test("overhead requires complete matching SDK coverage for every contributing ha
     ["other", { ...meter, hostOnly: 2, plugin: 1 }],
   ]);
   expect(
-    summarizeHarnessActivity({ lines: mixed, coverage }, [], 30, now).total
-      .inference.overhead,
+    summarizeHarnessActivity(
+      { lines: mixed, storeCoverageComplete: true, coverage },
+      [],
+      30,
+      now,
+    ).total.inference.overhead,
   ).toBe(30);
+});
+
+test("provider routes retain version and namespace syntax but hide token-shaped IDs", () => {
+  const models = [
+    "vertex/claude-sonnet-4@20250514",
+    "cloudflare/@cf/meta/llama-3.1-8b-instruct",
+    "azure/deployment+1",
+  ];
+  const lines = [
+    ...models,
+    "demo/gsk_0123456789abcdefABC",
+    "demo/AKIA0123456789ABCDEF",
+    "demo/user@example.com",
+    "demo/" + "abcdef1234567890".repeat(3),
+  ].map((selected, i) => receipt(String(i), "completed", { selected }));
+  const report = harnessActivityLines(
+    summarizeHarnessActivity(lines, [], 30, now),
+  ).join("\n");
+  for (const model of models) expect(report).toContain(model);
+  expect(report).toContain("turn-end · unknown × 4");
+  expect(report).not.toMatch(/gsk_|abcdef1234567890|AKIA|example.com/);
 });
 
 test("store counts retain private calls without exposing session, scope or untrusted labels", () => {
