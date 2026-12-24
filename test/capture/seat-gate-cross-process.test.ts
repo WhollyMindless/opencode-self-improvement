@@ -772,6 +772,8 @@ describe("cross-process seat gate", () => {
       // to prepare the model call after admission. Its 2 s admission
       // budget stays below the orphan's 5.25 s TTL.
       timeoutMs: 4000,
+      // Under normal scheduling the idle wait and first retry can overlap,
+      // but both finish waiting well before expiry. Later retries serialize.
       retries: 20,
       retryGapMs: 300,
       deadlineMs: 8_000,
@@ -783,6 +785,7 @@ describe("cross-process seat gate", () => {
     // killed, so the sibling's first admission attempt always meets the
     // orphaned claim — the TTL bound's ordering (sibling after crasher)
     // is guaranteed by the harness, not assumed from the spawn schedule.
+    const holderReleasedAt = Date.now();
     await releaseChildren([crasher], ctrlDir);
     // Condition wait — the crash holder's admission event: the start line
     // appended when its model call begins. The wait ends the moment the
@@ -874,6 +877,15 @@ describe("cross-process seat gate", () => {
     );
     expect(summary.passDone).toBe(true);
     expect(summary.modelCalls).toBe(1);
+    expect(summary.modelReturned).toBe(true);
+
+    // Preparation can hide an early admission. If the poller saw a claim,
+    // check its database timestamp against the earliest possible expiry.
+    if (typeof summary.firstClaimAt === "number") {
+      expect(summary.firstClaimAt).toBeGreaterThanOrEqual(
+        holderReleasedAt + TTL_MS,
+      );
+    }
 
     const startB = readEvents(eventsFile).find(
       (e) => e.sid === sibling.sid && e.ev === "start",
