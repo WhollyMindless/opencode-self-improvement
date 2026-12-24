@@ -28,7 +28,7 @@ export interface VetoedMatch {
   tombstone: Tombstone;
   score: number;
   shared: number;
-  differs: ValueDifference;
+  differs: ValueDifference | "figure_grammar";
 }
 
 export interface RejectionProbe {
@@ -76,13 +76,15 @@ export async function probeRejection(content: string): Promise<RejectionProbe> {
   let vetoed: VetoedMatch | undefined;
   for (const t of all) {
     if (t.sig.length < NEAR_MIN_SHARED) continue;
-    // With figures on both sides, a stale signature can make a correction
-    // look identical. Dropping just the hashes would let the sketch block it.
-    // With an empty side, only the sketch and polarity can decide as usual.
-    if (values.num.length && hasStaleFigures(t)) continue;
     const { score, shared } = jaccardShared(sig, t.sig);
     if (shared < NEAR_MIN_SHARED || score < NEAR_FLOOR) continue;
-    const differs = differsIn(values, { num: t.num ?? [], pol: t.pol ?? [] });
+    // The unstamped grammars both recognized digits. A different explicit
+    // version might also have changed which statements contain figures.
+    const incompatible =
+      hasStaleFigures(t) && (t.num_v !== undefined || values.num.length > 0);
+    const differs = incompatible
+      ? "figure_grammar"
+      : differsIn(values, { num: t.num ?? [], pol: t.pol ?? [] });
     if (differs) {
       if (!vetoed || score > vetoed.score)
         vetoed = { tombstone: t, score, shared, differs };

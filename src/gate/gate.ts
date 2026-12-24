@@ -929,7 +929,10 @@ export async function runWriteGate(
       match_ch: probe.vetoed.tombstone.ch,
       score: probe.vetoed.score,
       differs: probe.vetoed.differs,
-      action: "allow_different_fact",
+      action:
+        probe.vetoed.differs === "figure_grammar"
+          ? "allow_unverified"
+          : "allow_different_fact",
       chain,
     });
   }

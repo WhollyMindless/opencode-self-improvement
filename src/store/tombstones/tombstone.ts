@@ -136,9 +136,11 @@ export interface Tombstone {
   pol?: string[];
 }
 
-/** Only a nonempty signature can contain incompatible hashes. */
+/** Unknown grammars can disagree even on which strings contain figures. */
 export function hasStaleFigures(t: Tombstone): boolean {
-  return !!t.num?.length && t.num_v !== FIGURE_GRAMMAR_VERSION;
+  return t.num_v === undefined
+    ? !!t.num?.length
+    : t.num_v !== FIGURE_GRAMMAR_VERSION;
 }
 
 function tokenHash(token: string): string {
@@ -232,7 +234,6 @@ export function differsIn(
 /** True when each side names an element the other does not. An empty side answers
  *  false, which is the "no evidence on this dimension" case above. */
 function moved(a: string[], b: string[]): boolean {
-  if (!a.length || !b.length) return false;
   const sa = new Set(a);
   const sb = new Set(b);
   return a.some((x) => !sb.has(x)) && b.some((y) => !sa.has(y));

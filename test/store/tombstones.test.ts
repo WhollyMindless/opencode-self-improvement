@@ -33,7 +33,11 @@ import { dirname, join } from "node:path";
 import { memoryRoot } from "../../src/core/config/paths.ts";
 import { formatLine } from "../../src/core/logfmt/format.ts";
 import { resetState } from "../../src/core/state.ts";
-import { numericTokens, polaritySigns } from "../../src/core/tokenize.ts";
+import {
+  FIGURE_GRAMMAR_VERSION,
+  numericTokens,
+  polaritySigns,
+} from "../../src/core/tokenize.ts";
 import { runWriteGate } from "../../src/gate/gate.ts";
 import {
   resetSessionScopes,
@@ -344,7 +348,10 @@ describe("the tombstone holds hashes, never values", () => {
     });
     expect(second.recorded).toBe(false);
     expect(await tombstones()).toHaveLength(1);
-    expect((await tombstones())[0]).toMatchObject({ num: [], num_v: "1" });
+    expect((await tombstones())[0]).toMatchObject({
+      num: [],
+      num_v: FIGURE_GRAMMAR_VERSION,
+    });
   });
 
   // A bulk forget is the common shape (prune deletes by scope+type, not by row),
@@ -371,7 +378,7 @@ describe("the tombstone holds hashes, never values", () => {
 
     const all = await tombstones();
     expect(all).toHaveLength(40);
-    expect(all.every((t) => t.num_v === "1")).toBe(true);
+    expect(all.every((t) => t.num_v === FIGURE_GRAMMAR_VERSION)).toBe(true);
     // Every one of them must be individually matched by the gate, which is the
     // whole point: a rejection that failed to parse rejects nothing.
     const refused: number[] = [];
@@ -584,6 +591,12 @@ describe("a near-match releases a changed value, not only a rewording", () => {
 });
 
 describe("persisted figure grammar", () => {
+  test("bump the persisted figure version when canonical tokens change", () => {
+    expect([
+      FIGURE_GRAMMAR_VERSION,
+      numericTokens("1,024 1.5. 007 1_000 E1,2 v1.2.3"),
+    ]).toEqual(["1", ["007", "1.5", "1024", "1_000", "e12", "v1.2.3"]]);
+  });
   const claim = (value: string) =>
     `the production service limits daily audit records per archive to ${value}`;
   const opts = { reason: "policy", source: "forget" };
@@ -617,7 +630,9 @@ describe("persisted figure grammar", () => {
       });
       const before = readFileSync(rejectedFile(), "utf8");
       expect((await findRejection(claim(figure)))?.kind).toBe("exact");
-      expect(await probeRejection(claim(candidate))).toEqual({});
+      expect((await probeRejection(claim(candidate))).vetoed?.differs).toBe(
+        "figure_grammar",
+      );
       expect((await promote(claim(candidate))).action).toBe("promoted");
       expect((await tombstone(claim(figure), opts)).recorded).toBe(false);
       expect(readFileSync(rejectedFile(), "utf8")).toBe(before);
@@ -632,7 +647,9 @@ describe("persisted figure grammar", () => {
     });
     const before = readFileSync(rejectedFile(), "utf8");
     const candidate = claim("1024");
-    expect(await probeRejection(candidate)).toEqual({});
+    expect((await probeRejection(candidate)).vetoed?.differs).toBe(
+      "figure_grammar",
+    );
     const current = `${candidate} under the updated nightly retention policy`;
     expect(jac(sketchOf(candidate), sketchOf(current))).toBeLessThan(
       jac(sketchOf(candidate), sketchOf(claim("1,024"))),
@@ -642,6 +659,35 @@ describe("persisted figure grammar", () => {
     expect((await findRejection(candidate))?.tombstone.reason).toBe("policy");
     expect((await findRejection(claim("1,024")))?.kind).toBe("exact");
   });
+
+  test.each([true, false])(
+    "future grammar requires exact evidence even if it tracked figures: %s",
+    async (tracked) => {
+      await writeRawTombstone(claim("ten"), "future", {
+        num_v: "future",
+        num: tracked ? sketchOf("ten") : [],
+        pol: [],
+      });
+      expect((await findRejection(claim("ten")))?.kind).toBe("exact");
+      const candidate = claim(tracked ? "twenty" : "20");
+      const result = await runWriteGate(
+        { type: "decision", scope: "http", content: candidate },
+        ctx(),
+      );
+      expect(result.action).toBe("promoted");
+      const log = readFileSync(
+        join(
+          memoryRoot(),
+          "evidence",
+          new Date().toISOString().slice(0, 10) + ".logfmt",
+        ),
+        "utf8",
+      );
+      expect(log).toContain("differs=figure_grammar");
+      expect(log).toContain("action=allow_unverified");
+      expect(log).not.toContain("daily audit records");
+    },
+  );
 
   test("omissions, additions and polarity still work without two figure sets", async () => {
     const mode =

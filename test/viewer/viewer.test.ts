@@ -122,13 +122,14 @@ describe("viewer read + hermeticity", () => {
       { ch: "old", num: "01234567.89abcdef" },
       { ch: "future", num: "01234567", num_v: "unknown" },
       { ch: "empty", num: "" },
+      { ch: "future-empty", num: "", num_v: "future" },
       { ch: "untracked" },
     ]) {
       appendFileSync(rejectedFile(), `${formatLine(row)}\n`);
     }
     const data = await get("/api/data");
-    expect(data.rejections).toHaveLength(6);
-    expect(data.rejectionFigures).toEqual({ stale: 2, untracked: 1 });
+    expect(data.rejections).toHaveLength(7);
+    expect(data.rejectionFigures).toEqual({ stale: 3, untracked: 1 });
     for (const row of data.rejections) {
       for (const key of ["num", "num_v", "sig", "pol"])
         expect(row).not.toHaveProperty(key);

@@ -24,11 +24,13 @@ Existing stores are not rescanned. A byte-identical import that collapses into a
 
 ## Rejections across figure grammar changes
 
-The viewer counts rejections across the whole store, even when the list is filtered. **Stale figures** counts rows with numeric hashes whose grammar version is missing or differs from the current one. **Untracked figures** counts older rows with no numeric signature at all. A row that tracked numbers and found none belongs to neither count. The counts cover readable rejection rows and reveal no numeric hashes.
+New rejections in `rejected.logfmt` record the rules used to recognize numbers in `num_v`. Upgrading leaves old rows unchanged. Exact replays still block, and rejecting the same text again keeps the original row.
 
-Exact replays still block. When both statements contain figures, a stale row cannot block a near-match or report a numeric correction. This avoids mistaking separate values `1` and `024` for a rejected `1,024`. It also lets a rewording such as `1.5` for `1.5.` through unless another rejection applies. With the current grammar, both spellings of the decimal agree. When either side has no figures, the usual token overlap and polarity rules apply. For untracked rows a changed number alone still cannot override a near-match.
+**A reworded numeric rejection can get through after upgrade.** This applies even to a plain integer such as “30 days”. Older rows have no version. If both statements contain figures, the gate skips that near-match to avoid confusing separate values `1` and `024` with `1,024`. Reject the new wording to record it under the current rules. If either side has no figures, the usual overlap and polarity rules still apply to these older rows.
 
-New rows in `rejected.logfmt` record the figure grammar in `num_v`. Existing lines stay unchanged, including unstamped rows written with the current grammar. Rejecting identical content again keeps the original row. Rejecting a new wording records a new signature.
+A different explicit version may also disagree on what counts as a number. Those rows block only exact matches. When the gate allows a write after declining a strong match for incompatible rules, its `rejection_vetoed` receipt records `differs=figure_grammar`. This means the comparison was uncertain.
+
+The viewer counts readable rows across the store, regardless of filters. **Stale figures** includes nonempty signatures without a version and all incompatible explicit versions, even empty signatures. **Untracked figures** counts rows without a numeric signature. A tracked empty signature with no version counts as neither. Neither count reveals the hashes.
 
 ## The file format, and what an import will believe
 
