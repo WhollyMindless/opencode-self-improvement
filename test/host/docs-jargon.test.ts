@@ -1,0 +1,135 @@
+import { GFM, parser } from "@lezer/markdown";
+import { expect, test } from "bun:test";
+import { readFileSync } from "node:fs";
+import { posix, resolve } from "node:path";
+
+const root = resolve(import.meta.dir, "../..");
+const guide = "docs/STYLE.md";
+const markdown = parser.configure(GFM);
+const terms = [
+  "session",
+  "harness",
+  "compaction",
+  "prompt",
+  "store",
+  "JSONL",
+  "token",
+  "seat",
+  "arm",
+  "ride",
+  "grounding",
+  "host shutdown grant",
+];
+const read = (file: string) =>
+  readFileSync(resolve(root, file), "utf8").replaceAll("\r\n", "\n");
+const style = read(guide);
+
+// Scan visible prose. Preserve offsets so a link elsewhere on the page
+// cannot excuse an earlier use, and keep original lines for diagnostics.
+function check(file: string, source: string) {
+  const chars = source.split("");
+  const links = new Map<number, string>();
+  markdown.parse(source).iterate({
+    enter(node) {
+      if (node.name === "Link") {
+        const url = node.node.getChild("URL");
+        if (url) links.set(node.from + 1, source.slice(url.from, url.to));
+      }
+      if (
+        /^(CodeBlock|FencedCode|InlineCode|URL|Image|LinkReference|Comment|CommentBlock|HTMLTag|EmphasisMark)$/.test(
+          node.name,
+        )
+      ) {
+        chars.fill(" ", node.from, node.to);
+        return false;
+      }
+    },
+  });
+  const text = chars.join("");
+  const missing: string[] = [];
+  for (const term of terms) {
+    const pattern = term.replaceAll(" ", "\\s+");
+    const plural = term === "harness" ? "es" : "s";
+    const hit = new RegExp(`\\b${pattern}(?:${plural})?\\b`, "i").exec(text);
+    if (!hit) continue;
+    const slug = term.toLowerCase().replaceAll(" ", "-");
+    const url = links.get(hit.index);
+    if (url) {
+      const [path, anchor] = url.split("#");
+      const target = path ? posix.join(posix.dirname(file), path) : file;
+      if (target === guide && anchor === slug) continue;
+    }
+    if (file === guide && source.slice(0, hit.index).endsWith("\n### "))
+      continue;
+    const after = text.slice(hit.index + hit[0].length);
+    if (/^\s*\(\s*[a-z][\w'-]*\s+[a-z][^()]{0,150}\)/i.test(after)) continue;
+    const line = source.slice(0, hit.index).split("\n").length;
+    missing.push(`${file}:${line} ${term}`);
+  }
+  // Token senses are a separate review signal even if the first use is defined.
+  const usage =
+    /\b(?:input|output|prompt|reasoning|billing|capture|session|generated|estimated|[0-9]+)[\s-]+tokens?\b|\btokens?\s+(?:budget|count|usage|cost|estimate|limit|billing|\((?:a |an )?(?:billing unit|unit of text|piece of text))\b/i;
+  const credential =
+    /\b(?:access|api|auth|bearer|login|secret|viewer|startup)[\s-]+tokens?\b|\btokens?\s+(?:authentication|as credentials?|to log in|\((?:a |an )?(?:credential|secret|access key))\b/i;
+  return { missing, mixed: usage.test(text) && credential.test(text) };
+}
+
+test("every glossary target names a term and explains it", () => {
+  for (const term of terms)
+    expect(style).toMatch(new RegExp(`^### ${term}\\n\\n[A-Za-z].{12,}`, "im"));
+});
+
+test("first use needs an explanation or a link to that entry", () => {
+  const scan = (s: string) => check("docs/reference/example.md", s).missing;
+  for (const term of terms) {
+    expect(scan(`Use the ${term} now.`)).toHaveLength(1);
+    expect(scan(`${term} (a short explanation)`)).toEqual([]);
+    const slug = term.toLowerCase().replaceAll(" ", "-");
+    const link = `[${term}](../STYLE.md#${slug})`;
+    expect(scan(link)).toEqual([]);
+    expect(scan(`${term} appears before ${link}.`)).toHaveLength(1);
+  }
+  expect(scan("Sessions start here. Session (a conversation).")).toHaveLength(
+    1,
+  );
+  expect(scan("[harnesses](../STYLE.md#ride)")).toHaveLength(1);
+  expect(scan("[store](other.md#store)")).toHaveLength(1);
+  expect(
+    scan("~~~sh\nprompt\n~~~\n[help](https://example.com/session)"),
+  ).toEqual([]);
+});
+
+test("mixed token senses count independently of first use", () => {
+  const page = "Token (a billing unit). Count input tokens.";
+  expect(check("README.md", page).mixed).toBe(false);
+  expect(check("README.md", "Send an access token.").mixed).toBe(false);
+  expect(
+    check("README.md", "Token (a unit of text). Token (a credential).").mixed,
+  ).toBe(true);
+  expect(check("README.md", `${page} Send an access token.`)).toEqual({
+    missing: [],
+    mixed: true,
+  });
+});
+
+const files = [
+  "README.md",
+  ...new Bun.Glob("docs/**/*.md").scanSync({ cwd: root }),
+]
+  .map((file) => file.replaceAll("\\", "/"))
+  .sort();
+const pages = files.map((file) => ({ file, ...check(file, read(file)) }));
+const missing = pages.flatMap((p) => p.missing);
+const mixed = pages.filter((p) => p.mixed).map((p) => p.file);
+
+// Lower each ceiling as the corresponding pages are edited.
+const MAX_MISSING = 149;
+const MAX_MIXED = 2;
+test(`first uses without explanations: ${missing.length}`, () => {
+  expect(files).toContain(guide);
+  expect(files.length).toBeGreaterThan(5);
+  expect(missing.length, missing.join("\n")).toBeLessThanOrEqual(MAX_MISSING);
+});
+test(`pages with both token senses: ${mixed.length}`, () => {
+  expect(mixed.length, mixed.join("\n")).toBeLessThanOrEqual(MAX_MIXED);
+});
