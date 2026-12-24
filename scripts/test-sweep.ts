@@ -340,7 +340,7 @@ export const MUTANTS: Mutant[] = [
     id: "blocklist-poison-filter-off",
     file: "src/store/files/load.ts",
     find: `if (blocked.has(m.ts)) return;`,
-    replace: "",
+    replace: "/* sweep: allow blocked rows */",
     invariant: "blocked (poisoned) rows are filtered from every read path",
     class: "guard",
   },
