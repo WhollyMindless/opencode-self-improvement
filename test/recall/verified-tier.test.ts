@@ -622,10 +622,12 @@ describe("open-time integrity (R7)", () => {
     "a certificate swapped to an outside symlink mid-run never executes",
     async () => {
       const race = join(memoryRoot(), "race.sh");
-      writeFileSync(race, "#!/bin/sh\nexit 0\n");
+      writeFileSync(race, "#!/bin/sh\necho benign\n");
       // The swapper's tick marker: one line per symlink placement, appended by
       // the swapper itself. Outside the memory root, so the store never sees it.
       const ticksFile = join(root, "swapper-ticks");
+      const running = join(root, "swapper-running");
+      writeFileSync(running, "");
       // A separate process races the store while this one runs the certificate:
       // the arch repro escaped on the third call when the check resolved a
       // regular inside file and the open consumed an outside symlink.
@@ -633,36 +635,37 @@ describe("open-time integrity (R7)", () => {
         cmd: [
           "sh",
           "-ec",
-          `while :; do
+          `while test -f "$4"; do
            rm -f "$1"
            ln -s "$2" "$1"
            test -L "$1"
            printf 'tick\\n' >> "$3"
            sleep 0.002
            rm -f "$1"
-           printf '#!/bin/sh\\nexit 0\\n' > "$1"
+           printf '#!/bin/sh\\necho benign\\n' > "$1"
            sleep 0.002
          done`,
           "swapper",
           race,
           evil,
           ticksFile,
+          running,
         ],
         env:
           process.platform === "win32"
             ? { ...process.env, MSYS: "winsymlinks:nativestrict" }
             : process.env,
         stdout: "ignore",
-        stderr: "inherit",
+        stderr: "ignore",
       });
       const lastTick = () =>
         existsSync(ticksFile)
           ? readFileSync(ticksFile, "utf8").lastIndexOf("tick\n")
           : -1;
+      const deadline = Date.now() + 10_000;
       async function waitForTick(after: number) {
-        const start = Date.now();
         while (lastTick() <= after) {
-          if (swapper.exitCode !== null || Date.now() - start > 10_000)
+          if (swapper.exitCode !== null || Date.now() > deadline)
             throw new Error("Swapper failed to place a native symlink");
           await sleep(10);
         }
@@ -670,15 +673,27 @@ describe("open-time integrity (R7)", () => {
       try {
         await waitForTick(-1);
         for (let i = 0; i < 20; i++) runCertificate("race.sh", repo);
-        // Require a fresh placement between batches even on a slow runner.
+        // A fast batch can finish entirely in the link phase. Observe the
+        // benign script, then require a new link before the second batch.
+        while (runCertificate("race.sh", repo)?.output !== "benign") {
+          if (swapper.exitCode !== null || Date.now() > deadline)
+            throw new Error("Swapper never exposed the benign certificate");
+          await sleep(5);
+        }
         await waitForTick(lastTick());
         for (let i = 0; i < 20; i++) runCertificate("race.sh", repo);
-        await sleep(0);
-        expect(swapper.exitCode).toBeNull();
+        await waitForTick(lastTick());
       } finally {
-        swapper.kill();
-        await swapper.exited;
+        // Git's sh.exe may launch another shell. Signal the loop itself.
+        rmSync(running, { force: true });
+        const timer = setTimeout(() => swapper.kill(), 2000);
+        try {
+          await swapper.exited;
+        } finally {
+          clearTimeout(timer);
+        }
       }
+      expect(swapper.exitCode).toBe(0);
       expect(existsSync(evilRan)).toBe(false);
     },
   );

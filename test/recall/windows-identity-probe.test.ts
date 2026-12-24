@@ -185,10 +185,8 @@ describe.skipIf(!IS_WINDOWS)("windows identity probe (PROBE-736)", () => {
           r.shape,
           `ln -s under the job env placed "${r.shape}", not a symlink. ` +
             `${cause}. .github/workflows/ci.yml:115-116 declares ` +
-            `MSYS: winsymlinks:nativestrict for the test-windows job, and ` +
-            `R7's symlink race only means what it says when that declared ` +
-            `environment reached the child — restore the env line or fix ` +
-            `how the job passes it.`,
+            `MSYS: winsymlinks:nativestrict for the test-windows job. ` +
+            `Check that the job passes that setting to child processes.`,
         ).toBe("symlink");
       } finally {
         rmSync(dir, { recursive: true, force: true });
