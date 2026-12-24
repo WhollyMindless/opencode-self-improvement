@@ -49,32 +49,10 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { canPlaceSymlink } from "../helpers/certificate-prerequisites.ts";
 
 const IS_WINDOWS = process.platform === "win32";
 const IN_CI_JOB = !!process.env["GITHUB_ACTIONS"];
-
-/**
- * Can this box place a real symlink at all? Probed once with
- * fs.symlinkSync: where link creation is refused, `ln -s` under
- * nativestrict fails too, so the harness gate has nothing to measure.
- */
-const CAN_PLACE_SYMLINK = (() => {
-  if (!IS_WINDOWS) return false;
-  const dir = mkdtempSync(join(tmpdir(), "osi-probe-736-cap-"));
-  try {
-    const target = join(dir, "target");
-    const link = join(dir, "link");
-    writeFileSync(target, "x");
-    try {
-      symlinkSync(target, link);
-      return lstatSync(link).isSymbolicLink();
-    } catch {
-      return false;
-    }
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
-})();
 
 /** What `ln -s target link` left at the link path under `env`. */
 function lnShape(
@@ -173,7 +151,7 @@ describe.skipIf(!IS_WINDOWS)("windows identity probe (PROBE-736)", () => {
         // MSYS stripped — the shape of a job that never set it.
         ["msys-removed", envNoMsys],
       ];
-      report("symlinkCapable", CAN_PLACE_SYMLINK);
+      report("symlinkCapable", canPlaceSymlink);
       for (const [label, env] of cases) {
         report(`ln.${label}.msysSeen`, env["MSYS"] ?? "unset");
         const r = lnShape(target, join(dir, `link-${label}`), env);
@@ -200,7 +178,7 @@ describe.skipIf(!IS_WINDOWS)("windows identity probe (PROBE-736)", () => {
   // environment reaching the child is what is under test, so the gate runs
   // in the CI job; on a box that refuses link creation `ln -s` places
   // nothing under any env, so the gate is a recorded skip there.
-  test.skipIf(!IN_CI_JOB || !CAN_PLACE_SYMLINK)(
+  test.skipIf(!IN_CI_JOB || !canPlaceSymlink)(
     "ln -s under the job env places a real symlink",
     () => {
       const dir = mkdtempSync(join(tmpdir(), "osi-probe-736-gate-"));

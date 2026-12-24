@@ -1,0 +1,62 @@
+import { spawnSync } from "node:child_process";
+import {
+  lstatSync,
+  mkdtempSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+const windows = process.platform === "win32";
+
+// Exercise the same script path and minimal environment as runCertificate.
+// A Windows sh launcher on PATH need not understand native paths.
+function checkShell(dir: string): boolean {
+  if (!windows) return true;
+  const script = join(dir, "probe.sh");
+  writeFileSync(
+    script,
+    'for cmd in env grep sleep touch; do command -v "$cmd" >/dev/null || exit 1; done\necho ready\n',
+  );
+  const result = spawnSync("sh", [script], {
+    env: { PATH: process.env.PATH ?? "", REPO_DIR: dir },
+    encoding: "utf8",
+    timeout: 5000,
+  });
+  if (result.status === 0 && result.stdout.trim() === "ready") return true;
+  const hint =
+    "Certificate tests need sh and Unix utilities. Add Git for Windows' usr/bin to PATH.";
+  if (process.env.GITHUB_ACTIONS) throw new Error(hint);
+  console.warn(`[certificate tests] Skipping shell cases. ${hint}`);
+  return false;
+}
+
+function checkSymlink(dir: string): boolean {
+  const target = join(dir, "target");
+  const link = join(dir, "link");
+  writeFileSync(target, "x");
+  try {
+    symlinkSync(target, link);
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (!windows || (code !== "EPERM" && code !== "EACCES")) throw error;
+    console.warn(
+      `[certificate tests] Skipping native symlink cases (${code}).`,
+    );
+    return false;
+  }
+  if (!lstatSync(link).isSymbolicLink())
+    throw new Error("Expected a native symlink");
+  return true;
+}
+
+export const { canRunShell, canPlaceSymlink } = (() => {
+  const dir = mkdtempSync(join(tmpdir(), "osi-cert-probe-"));
+  try {
+    return { canRunShell: checkShell(dir), canPlaceSymlink: checkSymlink(dir) };
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+})();
