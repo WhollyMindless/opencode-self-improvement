@@ -86,9 +86,11 @@ function check(file: string, source: string) {
     }
     if (file === guide && source.slice(0, hit.index).endsWith("\n### "))
       continue;
-    const after = text.slice(hit.index + hit[0].length, node.to);
+    const end = node.name === "Link" ? node.to : hit.index + hit[0].length;
+    while (node.parent && !node.type.is("Block")) node = node.parent;
+    const after = text.slice(end, node.to);
     if (
-      /^\s*\(\s*(?!(?:see|as|above|below|earlier|later)\b)[a-z][\w'-]*\s+[a-z][^()]{0,150}\)/i.test(
+      /^\s*\(\s*(?!(?:see|as|above|below|earlier|later|recommended)\b)[a-z][\w'-]*\s+[a-z][^()]{0,150}\)/i.test(
         after,
       )
     )
@@ -98,10 +100,16 @@ function check(file: string, source: string) {
   }
   // Token senses are a separate review signal even if the first use is defined.
   const usage =
-    /\b(?:input|output|completion|prompt|reasoning|billing|capture|session|generated|estimated|per|[0-9]+[km]?)[\s-]+tokens?\b|\btokens?\s+(?:budget|count|usage|cost|estimate|limit|billing|\((?:a |an )?(?:billing unit|unit of text|piece of text))\b/i;
+    /\b(?:input|output|completion|prompt|reasoning|billing|capture|generated|estimated|per|[0-9]+[km]?)[\s-]+tokens?\b|\btokens\s+(?:per\s+request|used:\s*\d+)\b|\btokens?\s+(?:budget|count|usage|cost|estimate|limit|billing|\((?:a |an )?(?:billing unit|unit of text|piece of text))\b/i;
   const credential =
-    /\b(?:access|api|auth|bearer|login|secret|viewer|startup)[\s-]+tokens?\b|\btokens?\s+(?:authentication|as credentials?|to log in|\((?:a |an )?(?:credential|secret|access key))\b/i;
-  return { missing, mixed: usage.test(text) && credential.test(text) };
+    /\b(?:access|api|auth|authentication|bearer|login|secret|viewer|startup)[\s-]+tokens?\b|\btokens?\s+(?:authentication|as credentials?|to log in|\((?:a |an )?(?:credential|secret|access key))\b/i;
+  // A session can report model usage or require a sign-in credential.
+  const modelUsage =
+    usage.test(text) || /\breported\s+session\s+tokens?\b/i.test(text);
+  const credentials =
+    credential.test(text) ||
+    /\bsession\s+tokens?\s+(?:expires?|to sign in)\b/i.test(text);
+  return { missing, mixed: modelUsage && credentials };
 }
 
 test("every glossary target names a term and explains it", () => {
@@ -124,6 +132,10 @@ test("first use needs an explanation or a link to that entry", () => {
   );
   expect(scan("[harnesses](../STYLE.md#ride)")).toHaveLength(1);
   expect(scan("[store](other.md#store)")).toHaveLength(1);
+  expect(
+    scan("[session](other.md) (a conversation with its own history)"),
+  ).toEqual([]);
+  expect(scan("Open a session (recommended for beginners)")).toHaveLength(1);
   expect(scan("Start a session\n\n(for best results)")).toHaveLength(1);
   expect(scan("[**session**](../STYLE.md#session)")).toEqual([]);
   expect(scan("[new session](../STYLE.md#session)")).toEqual([]);
@@ -141,19 +153,41 @@ test("first use needs an explanation or a link to that entry", () => {
   ).toEqual([]);
 });
 
-test.each(["12k tokens", "priced per token"])(
-  "recognizes model usage alongside credentials: %s",
-  (usage) => {
-    expect(check("README.md", `Send a bearer token. ${usage}`).mixed).toBe(
-      true,
-    );
-  },
-);
+test.each([
+  "12k tokens",
+  "priced per token",
+  "Tokens used: 5",
+  "Tokens per request",
+])("recognizes model usage alongside credentials: %s", (usage) => {
+  expect(check("README.md", `Send a bearer token. ${usage}`).mixed).toBe(true);
+});
+
+test("session tokens need context to distinguish usage from credentials", () => {
+  expect(
+    check(
+      "README.md",
+      "Token (a piece of text). Use an authentication token to sign in.",
+    ).mixed,
+  ).toBe(true);
+  expect(
+    check(
+      "README.md",
+      "Token (a secret credential). Your session token expires.",
+    ).mixed,
+  ).toBe(false);
+  expect(
+    check("README.md", "Reported session tokens. Your session token expires.")
+      .mixed,
+  ).toBe(true);
+  expect(check("README.md", "Reported session tokens.").mixed).toBe(false);
+});
 
 test("mixed token senses count independently of first use", () => {
   const page = "Token (a billing unit). Count input tokens.";
   expect(check("README.md", page).mixed).toBe(false);
-  expect(check("README.md", "Send an access token.").mixed).toBe(false);
+  expect(check("README.md", "An access token used to sign in.").mixed).toBe(
+    false,
+  );
   expect(
     check("README.md", "Count completion tokens. Send an access token.").mixed,
   ).toBe(true);
