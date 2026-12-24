@@ -1,44 +1,44 @@
 // Shared lifecycle policy. The host supplies normalized events and delivery
 // callbacks; setup owns the returned registration and compaction capture.
-import type { CompactCapture, TurnCapture } from "../host/capture.ts";
+
 import { randomBytes } from "node:crypto";
-import type { MemoryLifecycleHost } from "../host/lifecycle.ts";
+import { recordSessionModel } from "../capture/session-model.ts";
+import {
+  afterTool,
+  checkNewSession,
+  markTurn,
+  onCompacting,
+} from "../capture/triggers.ts";
 import type { guarded as Guarded } from "../core/hooks.ts";
-import type { createInjectionEpochs } from "../inject/epochs.ts";
-import type { Measured } from "../status/payload.ts";
-import type { HitSource } from "../telemetry/ledger.ts";
-import type { Memory } from "../store/model/memory.ts";
-import { useSignals } from "../telemetry/ledger.ts";
-import { setCurrent } from "../core/state.ts";
+import { peekTurn, setCurrent } from "../core/state.ts";
+import type { CompactCapture, TurnCapture } from "../host/capture.ts";
+import type { MemoryLifecycleHost } from "../host/lifecycle.ts";
 import {
   bindSessionProvisional,
   rememberSessionDir,
 } from "../identity/repokey.ts";
-import { foldUsage } from "../status/usage.ts";
-import {
-  afterTool,
-  markTurn,
-  checkNewSession,
-  onCompacting,
-} from "../capture/triggers.ts";
-import { recordSessionModel } from "../capture/session-model.ts";
+import { compactionAnchor } from "../inject/anchor.ts";
+import type { createInjectionEpochs } from "../inject/epochs.ts";
+import { formatMemory } from "../inject/format.ts";
 import {
   contextualPull,
-  PULL_SHIPPED,
   PULL_HEADER,
+  PULL_SHIPPED,
   type PullScope,
   pullQueryFor,
 } from "../inject/pull.ts";
 import { createPullReceipts, type PullLoss } from "../inject/pull-receipts.ts";
-import { formatMemory } from "../inject/format.ts";
-import { peekTurn } from "../core/state.ts";
+import type { Measured } from "../status/payload.ts";
+import { foldUsage } from "../status/usage.ts";
+import type { Memory } from "../store/model/memory.ts";
+import type { HitSource } from "../telemetry/ledger.ts";
+import { useSignals } from "../telemetry/ledger.ts";
 import {
   captureEvidenceContext,
   record,
   recordBestEffort,
   safeErrorMessage,
 } from "../telemetry/record.ts";
-import { compactionAnchor } from "../inject/anchor.ts";
 
 /** Placement and observation clocks for a deferred pull receipt. */
 export interface RideAt {
@@ -283,7 +283,22 @@ export async function registerHooks(
         // already bound firmly in production, so no host lookup belongs in
         // this hot path.
         if (typeof sid === "string") bindSessionProvisional(sid, instanceDir);
-        if (event.appendSystem) await sessions.deliver(sid, event.appendSystem);
+        let resumed = false;
+        if (
+          event.metadataTransport &&
+          typeof sid === "string" &&
+          event.promptText !== undefined
+        )
+          resumed = await sessions.resume(sid, event.promptText);
+        if (event.appendSystem || event.metadataTransport)
+          await sessions.deliver(
+            sid,
+            event.appendSystem ?? (() => {}),
+            !event.metadataTransport,
+          );
+        event.relevance = sessions.relevance(sid);
+        event.revalidateRelevance =
+          resumed || sessions.shouldRevalidateRelevance(sid);
       });
     },
 
@@ -303,6 +318,7 @@ export async function registerHooks(
           await checkNewSession(sid);
           await bindSessionIdentity(sid);
           await sessions.prompt(sid, event.text);
+          event.setRelevance?.(sessions.relevance(sid));
         }
       }),
 

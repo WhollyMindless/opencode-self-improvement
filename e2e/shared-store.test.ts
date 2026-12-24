@@ -125,14 +125,14 @@ async function recall(g: Guest) {
   return result.outputs("memory_recall")[0];
 }
 
-async function initialSystemText() {
+async function initialDeliveryText() {
   // Inspect what the model received before it could call memory_recall.
   const request = (await fake.requests()).find(
     (body: any) => Array.isArray(body.tools) && body.tools.length > 0,
   );
   expect(request).toBeDefined();
   return (request.messages as { role: string; content: unknown }[])
-    .filter((message) => ["system", "developer"].includes(message.role))
+    .filter((message) => ["system", "developer", "user"].includes(message.role))
     .map((message) => String(message.content))
     .join("\n");
 }
@@ -147,13 +147,13 @@ describe("Feature: shared memory across independent host instances", () => {
     const shared = await recall(peer);
     expect(shared).toInclude(PROJECT);
     expect(shared).toInclude(GLOBAL);
-    const selected = await initialSystemText();
+    const selected = await initialDeliveryText();
     expect(selected).toInclude(PROJECT);
     expect(selected).toInclude(GLOBAL);
 
     // Sharing a store does not make every settled row an unconditional prompt.
     await run(peer, [], "Explain tessellation in abstract geometry.");
-    const unrelated = await initialSystemText();
+    const unrelated = await initialDeliveryText();
     expect(unrelated).not.toInclude(PROJECT);
     expect(unrelated).not.toInclude(GLOBAL);
 
@@ -162,9 +162,9 @@ describe("Feature: shared memory across independent host instances", () => {
     const other = await recall(outsider);
     expect(other).not.toInclude(PROJECT);
     expect(other).toInclude(GLOBAL);
-    const otherSystem = await initialSystemText();
-    expect(otherSystem).not.toInclude(PROJECT);
-    expect(otherSystem).toInclude(GLOBAL);
+    const otherDelivery = await initialDeliveryText();
+    expect(otherDelivery).not.toInclude(PROJECT);
+    expect(otherDelivery).toInclude(GLOBAL);
   }, 240_000);
 
   test("Scenario: corrections reach other instances without changing ownership", async () => {
@@ -211,7 +211,7 @@ describe("Feature: shared memory across independent host instances", () => {
     expect(shared).toInclude(GLOBAL_UPDATED);
     expect(shared).not.toInclude(PROJECT);
     expect(shared).not.toInclude(GLOBAL);
-    const selected = await initialSystemText();
+    const selected = await initialDeliveryText();
     expect(selected).toInclude(PROJECT_UPDATED);
     expect(selected).toInclude(GLOBAL_UPDATED);
     expect(selected).not.toInclude(PROJECT);
@@ -222,9 +222,9 @@ describe("Feature: shared memory across independent host instances", () => {
     expect(other).toInclude(GLOBAL_UPDATED);
     expect(other).not.toInclude(PROJECT_UPDATED);
     expect(other).not.toInclude(GLOBAL);
-    const otherSystem = await initialSystemText();
-    expect(otherSystem).toInclude(GLOBAL_UPDATED);
-    expect(otherSystem).not.toInclude(PROJECT_UPDATED);
+    const otherDelivery = await initialDeliveryText();
+    expect(otherDelivery).toInclude(GLOBAL_UPDATED);
+    expect(otherDelivery).not.toInclude(PROJECT_UPDATED);
   }, 240_000);
 
   test("Scenario: forgetting shared rows removes them from subsequent sessions", async () => {
@@ -267,9 +267,9 @@ describe("Feature: shared memory across independent host instances", () => {
     );
     for (const g of [writer, outsider]) {
       expect(await recall(g)).toBe("No memories found");
-      const system = await initialSystemText();
-      expect(system).not.toInclude(PROJECT);
-      expect(system).not.toInclude(GLOBAL);
+      const delivery = await initialDeliveryText();
+      expect(delivery).not.toInclude(PROJECT);
+      expect(delivery).not.toInclude(GLOBAL);
     }
   }, 240_000);
 });
