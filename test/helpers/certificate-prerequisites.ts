@@ -41,7 +41,12 @@ function checkSymlink(dir: string): boolean {
     symlinkSync(target, link);
   } catch (error) {
     const code = (error as NodeJS.ErrnoException).code;
-    if (!windows || (code !== "EPERM" && code !== "EACCES")) throw error;
+    if (
+      !windows ||
+      process.env.GITHUB_ACTIONS ||
+      (code !== "EPERM" && code !== "EACCES")
+    )
+      throw error;
     console.warn(
       `[certificate tests] Skipping native symlink cases (${code}).`,
     );

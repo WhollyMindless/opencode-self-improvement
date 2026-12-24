@@ -297,19 +297,22 @@ describe("injection channel (selectRelevant)", () => {
     },
   );
 
-  test("F2: a refused certificate also strips the inherited marker", async () => {
-    seedCerts();
-    const block = await inject(
-      row({
-        verify: "../evil.sh",
-        tags: [AUTO_CAPTURE_TAG, CODE_CHECKED_TAG],
-      }),
-    );
-    expect(block).toContain("[unverified]");
-    expect(block).not.toContain("[code-checked]");
-    expect(block).not.toContain(VOUCH);
-    expect(existsSync(evilRan)).toBe(false);
-  });
+  portableTest(
+    "F2: a refused certificate also strips the inherited marker",
+    async () => {
+      seedCerts();
+      const block = await inject(
+        row({
+          verify: "../evil.sh",
+          tags: [AUTO_CAPTURE_TAG, CODE_CHECKED_TAG],
+        }),
+      );
+      expect(block).toContain("[unverified]");
+      expect(block).not.toContain("[code-checked]");
+      expect(block).not.toContain(VOUCH);
+      expect(existsSync(evilRan)).toBe(false);
+    },
+  );
 
   portableTest(
     "a directory certificate renders the row plain — no false STALE",
@@ -652,17 +655,24 @@ describe("open-time integrity (R7)", () => {
         stdout: "ignore",
         stderr: "inherit",
       });
-      try {
+      const lastTick = () =>
+        existsSync(ticksFile)
+          ? readFileSync(ticksFile, "utf8").lastIndexOf("tick\n")
+          : -1;
+      async function waitForTick(after: number) {
         const start = Date.now();
-        while (
-          !existsSync(ticksFile) ||
-          !readFileSync(ticksFile, "utf8").includes("tick\n")
-        ) {
+        while (lastTick() <= after) {
           if (swapper.exitCode !== null || Date.now() - start > 10_000)
             throw new Error("Swapper failed to place a native symlink");
           await sleep(10);
         }
-        for (let i = 0; i < 40; i++) runCertificate("race.sh", repo);
+      }
+      try {
+        await waitForTick(-1);
+        for (let i = 0; i < 20; i++) runCertificate("race.sh", repo);
+        // Require a fresh placement between batches even on a slow runner.
+        await waitForTick(lastTick());
+        for (let i = 0; i < 20; i++) runCertificate("race.sh", repo);
         await sleep(0);
         expect(swapper.exitCode).toBeNull();
       } finally {

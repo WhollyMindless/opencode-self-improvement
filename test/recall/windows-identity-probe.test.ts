@@ -27,14 +27,9 @@
 // job whose declared environment did not reach the child is a broken
 // harness, not a correct platform answering differently, so that one
 // shape asserts, in its own test, with a failure message naming the env
-// line. The contract belongs to the CI job, so the gate runs where
-// GITHUB_ACTIONS is set; a box that refuses link creation records the
-// gate as a skip, because there `ln -s` places nothing whatever the env
-// says, and that is a capability, not a broken harness. Everything
-// else is printed for the log and read by a human. Windows-only: on POSIX
-// the whole file skips and the suite is untouched. Nothing here imports
-// store code; the probe touches only its own temp directories, and it
-// registers no filesystem effects outside a running test.
+// line. GitHub Actions requires native link creation. Local Windows
+// runs report permission failures and skip the CI gate. The shared
+// prerequisite probe uses its own temporary directory.
 import { describe, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import {
@@ -169,16 +164,9 @@ describe.skipIf(!IS_WINDOWS)("windows identity probe (PROBE-736)", () => {
     }
   });
 
-  // The one gate in this file, and it is the harness contract rather than
-  // platform behaviour: the test-windows job declares
-  // MSYS: winsymlinks:nativestrict (.github/workflows/ci.yml:115-116) so
-  // the R7 swapper's `ln -s` places the symlink the race names — without
-  // it `ln -s` exits 0 leaving a regular file carrying the target's bytes,
-  // the tick marker still counts, and R7 proves nothing. The declared
-  // environment reaching the child is what is under test, so the gate runs
-  // in the CI job; on a box that refuses link creation `ln -s` places
-  // nothing under any env, so the gate is a recorded skip there.
-  test.skipIf(!IN_CI_JOB || !canPlaceSymlink)(
+  // R7 explicitly sets nativestrict. Separately check that the CI job
+  // passes its own MSYS setting to a child without any override.
+  test.skipIf(!IN_CI_JOB)(
     "ln -s under the job env places a real symlink",
     () => {
       const dir = mkdtempSync(join(tmpdir(), "osi-probe-736-gate-"));

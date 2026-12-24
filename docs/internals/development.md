@@ -37,7 +37,8 @@ bun test ./test/recall/ --timeout=20000
 Local tests report skips when the shell is unavailable or Windows refuses
 native symlink creation. Portable identity checks still run. To exercise
 the link cases, use a checkout and temporary directory on a machine that
-allows native symlinks. CI requires a working shell.
+allows native symlinks. GitHub Actions requires both a working shell and
+native symlinks so the Windows job detects lost coverage.
 
 ## Host interface and reference harness
 
