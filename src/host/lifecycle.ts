@@ -42,7 +42,8 @@ export interface ContextEvent {
    * check each prior delivery, even when the current epoch did not change.
    */
   revalidateRelevance?: boolean;
-  /** Latest admitted user prompt, used to rebuild state after a reload. */
+  /** Identity and text of the admitted prompt visible in this request. */
+  promptID?: string;
   promptText?: string;
   /** This request rebuilt the current relevance from promptText after a reload. */
   resumedFromPrompt?: boolean;
@@ -50,6 +51,8 @@ export interface ContextEvent {
 
 export interface PromptEvent {
   sessionID?: string;
+  /** A queued prompt can be admitted before it appears in context. */
+  promptID?: string;
   text: string;
   /** Marks a prompt as eligible for relevance in the next context hook. */
   setRelevance?: (text: string | undefined) => void;

@@ -19,8 +19,7 @@ import { sessionIdentityEvent, sessionUsageEvent } from "./observations.ts";
 import {
   compactDeliveries,
   injectMetadataRelevance,
-  latestPromptText,
-  metadataTransport,
+  latestPrompt,
   type RelevanceDeliveries,
   setPromptRelevance,
 } from "./relevance.ts";
@@ -104,13 +103,15 @@ export function createOpenCodeLifecycle(
         keep(
           await ctx.session?.hook("context", async (raw: any) => {
             if (controller.signal.aborted) return;
+            const prompt = latestPrompt(raw?.messages);
             const event: ContextEvent = {
               sessionID: string(raw?.sessionID),
               model: modelRef(raw?.model),
               observedResults: observedToolResults(raw?.messages),
               appendSystem: appendSystem(raw),
-              metadataTransport: metadataTransport(raw?.messages),
-              promptText: latestPromptText(raw?.messages),
+              metadataTransport: !!prompt,
+              promptID: prompt?.id,
+              promptText: prompt?.text,
             };
             // A context overlapping compaction cannot repopulate old history.
             const sid = event.sessionID;
@@ -135,6 +136,7 @@ export function createOpenCodeLifecycle(
             if (controller.signal.aborted) return;
             return handlers.prompt({
               sessionID: string(raw?.sessionID),
+              promptID: string(raw?.messageID),
               text: string(raw?.prompt?.text) ?? "",
               setRelevance: (text) => setPromptRelevance(raw, text),
             });

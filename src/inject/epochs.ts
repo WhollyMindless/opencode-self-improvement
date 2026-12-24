@@ -289,7 +289,7 @@ export function createInjectionEpochs({
   // prompt. It is evicted together with the epoch and session ledgers.
   // Object identity distinguishes a reissued prompt from a pending refresh
   // that compaction discarded, even if both prompts have the same text.
-  const latestPrompt = new Map<string, { text: string }>();
+  const latestPrompt = new Map<string, { text: string; id?: string }>();
   // Compaction can resume a tool loop without another prompt. Its first
   // delivery starts a new frontier, never a relevance epoch or a ledger hit.
   const postCompact = new Map<string, { hold?: DigestHold }>();
@@ -1093,19 +1093,24 @@ export function createInjectionEpochs({
   return {
     // Setup touches the LRU at the same points as identity/usage handling.
     touch: (sid: string): void => sessions.touch(sid),
-    async prompt(sid: string, text: string): Promise<void> {
+    async prompt(sid: string, text: string, id?: string): Promise<void> {
       postCompact.delete(sid);
-      latestPrompt.set(sid, { text });
+      latestPrompt.set(sid, { text, id });
       await refreshEpoch(sid);
     },
-    async resume(sid: string, text: string) {
-      if (latestPrompt.has(sid) || postCompact.has(sid)) return;
-      const turn = { text };
+    // A queued prompt may already own the session while the host is still
+    // sending tool results for an earlier prompt. Score the visible owner.
+    selectPrompt(sid: string, text: string, id?: string) {
+      if (postCompact.has(sid)) return { resumed: false, current: () => false };
+      const last = latestPrompt.get(sid);
+      const turn = last && (!id || last.id === id) ? last : { text, id };
       latestPrompt.set(sid, turn);
-      await refreshEpoch(sid);
-      // A queued prompt can take over while the context hook awaits delivery.
-      return () =>
-        latestPrompt.get(sid) === turn && epoch.get(sid)?.prompt === text;
+      return {
+        resumed: !last,
+        current: () =>
+          latestPrompt.get(sid) === turn &&
+          epoch.get(sid)?.prompt === turn.text,
+      };
     },
     relevance(sid: string | undefined): string {
       return (

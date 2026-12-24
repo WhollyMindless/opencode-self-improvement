@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import {
   appendFileSync,
   mkdirSync,
@@ -11,7 +11,7 @@ import { dirname, join } from "node:path";
 import {
   compactDeliveries,
   injectMetadataRelevance,
-  metadataTransport,
+  latestPrompt,
   type RelevanceDeliveries,
 } from "../../src/adapters/opencode/relevance.ts";
 import { memoryRoot } from "../../src/core/config/paths.ts";
@@ -20,6 +20,7 @@ import { resetState } from "../../src/core/state.ts";
 import { setRepoScope } from "../../src/identity/repokey.ts";
 import { readStatus } from "../../src/status/write.ts";
 import { addBlock, removeBlock } from "../../src/store/blocklist.ts";
+import * as storeFiles from "../../src/store/files/load.ts";
 import { loadPlugin } from "../harness.ts";
 import { removeStore } from "../helpers/remove-store.ts";
 
@@ -60,6 +61,7 @@ function deliveries(): RelevanceDeliveries {
 }
 
 const live = () => true;
+const metadataTransport = (messages: unknown) => !!latestPrompt(messages);
 
 function reply(id: string, text = "answer"): Message {
   return { id, role: "assistant", content: [textPart(text)] };
@@ -715,6 +717,68 @@ describe("prompt cache transport persisted-state regressions", () => {
     expect(second.messages).toEqual([...first.messages, notice]);
     expect(second.system).toEqual(first.system);
     await loaded.cleanup();
+  });
+
+  test("a queued prompt cannot change the active tool request before it appears", async () => {
+    seedTopics();
+    const loaded = await loadPlugin(liveRoot);
+    const sid = "ses-queued-topic";
+    try {
+      const a = await admit(loaded, sid, "alpha guidance", "u1");
+      const history = [userMessage("u1", "alpha guidance", a.metadata)];
+      const first = await send(loaded, sid, history);
+      expect(JSON.stringify(first.messages)).toContain("old instructions");
+      const b = await admit(loaded, sid, "zebra migration", "u2");
+      history.push(...toolStep("tool1"));
+      const tool = await send(loaded, sid, history);
+      expect(tool.system).toEqual(first.system);
+      expect(tool.messages).toEqual([...first.messages, ...history.slice(1)]);
+      expect(JSON.stringify(tool)).not.toContain("atlas");
+      expect(await send(loaded, sid, history)).toEqual(tool);
+
+      history.push(
+        reply("a2"),
+        userMessage("u2", "zebra migration", b.metadata),
+      );
+      const next = await send(loaded, sid, history);
+      expect(next.system).toEqual(first.system);
+      expectAppended(tool.messages, next.messages);
+      expect(JSON.stringify(next.messages.at(-1))).toContain("atlas");
+      expect(await send(loaded, sid, history)).toEqual(next);
+    } finally {
+      await loaded.cleanup();
+    }
+  });
+
+  test("a prompt arriving during a context read cannot donate its relevance", async () => {
+    seedTopics();
+    const loaded = await loadPlugin(liveRoot);
+    const sid = "ses-queue-race";
+    const a = await admit(loaded, sid, "alpha guidance", "u1");
+    const history = [userMessage("u1", "alpha guidance", a.metadata)];
+    const first = await send(loaded, sid, history);
+    const load = storeFiles.loadWithBlocks;
+    let queued: Awaited<ReturnType<typeof admit>> | undefined;
+    const read = spyOn(storeFiles, "loadWithBlocks").mockImplementationOnce(
+      async () => {
+        const snapshot = await load();
+        queued = await admit(loaded, sid, "zebra migration", "u2");
+        return snapshot;
+      },
+    );
+    try {
+      history.push(...toolStep("tool1"));
+      const tool = await send(loaded, sid, history);
+      expect(queued).toBeDefined();
+      expect(tool.messages).toEqual([...first.messages, ...history.slice(1)]);
+      expect(JSON.stringify(tool)).not.toContain("atlas");
+      history.push(userMessage("u2", "zebra migration", queued?.metadata));
+      const next = await send(loaded, sid, history);
+      expect(JSON.stringify(next.messages.at(-1))).toContain("atlas");
+    } finally {
+      read.mockRestore();
+      await loaded.cleanup();
+    }
   });
 
   test("a topic change only appends to the outbound request", async () => {

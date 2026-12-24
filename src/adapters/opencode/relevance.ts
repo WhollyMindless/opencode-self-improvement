@@ -82,10 +82,6 @@ function latestAdmission(messages: unknown): number {
     : -1;
 }
 
-export function metadataTransport(messages: unknown): boolean {
-  return latestAdmission(messages) >= 0;
-}
-
 function relevanceText(text: string): string {
   return `${RELEVANCE_START}\n${text}\n${RELEVANCE_END}`;
 }
@@ -142,11 +138,11 @@ function messageText(message: unknown): string {
     .join("\n");
 }
 
-export function latestPromptText(messages: unknown): string | undefined {
+export function latestPrompt(messages: unknown) {
   const owner = latestAdmission(messages);
-  return owner >= 0 && Array.isArray(messages)
-    ? messageText(messages[owner])
-    : undefined;
+  if (owner < 0 || !Array.isArray(messages)) return;
+  const message = messages[owner];
+  return { id: message.id as string, text: messageText(message) };
 }
 
 function rememberSession(

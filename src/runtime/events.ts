@@ -283,23 +283,25 @@ export async function registerHooks(
         // already bound firmly in production, so no host lookup belongs in
         // this hot path.
         if (typeof sid === "string") bindSessionProvisional(sid, instanceDir);
-        let resumed: (() => boolean) | undefined;
-        if (
+        const selected =
           event.metadataTransport &&
           typeof sid === "string" &&
           event.promptText !== undefined
-        )
-          resumed = await sessions.resume(sid, event.promptText);
+            ? sessions.selectPrompt(sid, event.promptText, event.promptID)
+            : undefined;
         if (event.appendSystem || event.metadataTransport)
           event.isRelevanceLive = await sessions.deliver(
             sid,
             event.appendSystem ?? (() => {}),
             !event.metadataTransport,
           );
-        event.relevance = sessions.relevance(sid);
-        event.resumedFromPrompt = resumed?.() ?? false;
+        // Another prompt may have arrived during delivery. Replay only
+        // validated history when the new block belongs to a different turn.
+        const current = !selected || selected.current();
+        event.relevance = current ? sessions.relevance(sid) : "";
+        event.resumedFromPrompt = current && !!selected?.resumed;
         event.revalidateRelevance =
-          !!resumed || sessions.shouldRevalidateRelevance(sid);
+          !!selected?.resumed || sessions.shouldRevalidateRelevance(sid);
       });
     },
 
@@ -318,7 +320,7 @@ export async function registerHooks(
           markTurn(sid);
           await checkNewSession(sid);
           await bindSessionIdentity(sid);
-          await sessions.prompt(sid, event.text);
+          await sessions.prompt(sid, event.text, event.promptID);
           event.setRelevance?.(sessions.relevance(sid));
         }
       }),
