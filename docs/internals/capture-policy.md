@@ -27,7 +27,7 @@ nothing about later recall, correctness or survival through consolidation.
 | miss-no-compact | 1 | 1 | 0 | 1 / 2 | 2,347 |
 | delta-miss-no-compact | 1 | 0 | 0 | 0 / 1 | 1,158 |
 
-All 15 calls completed and left eight eligible rows across seven stores.
+The 15 calls in the table all completed and left eight eligible rows across seven stores.
 Each session supplied the same archive message A at two successive turn
 ends and five increasing cumulative usage snapshots. The five-minute
 per-trigger cooldown discarded the second turn end each time. Cadence
@@ -87,7 +87,8 @@ historical fix and variable timer survival in exit probes. One historical store 
 1,193 promotion events and 517 cost records, about 2.3 promotions per
 cost record. This aggregate ratio predates #802. It measures gate
 admissions and cannot establish lasting retention or usefulness per
-dispatch. Separately, lag receipts spanned 93 sessions. The sample
+dispatch. The report counts 93 sessions with completion receipts using
+`capture_lag` and 107 across all six event types. The sample
 cannot pair ordinary exits with known useful answers.
 A dropped queued turn, explicit shutdown cancellation, timeout, empty
 answer and missing terminal receipt are distinct. An unmatched dispatch
@@ -97,7 +98,9 @@ stays unknown. A disposal heartbeat alone cannot establish lost work.
 
 - **Frequency.** Keep cadence at five, separate cooldowns and full
   pre-compaction review. Use delta only where fewer calls justify missing
-  a second chance after an empty answer.
+  a second chance after an empty or incomplete answer. A completed
+  pass advances the cursor even if it found only some of the facts.
+  The replay tested an empty answer.
   Test sharing one in-flight review across triggers for the same
   session, binding, model and evidence window before adding cooldown knobs.
   Reconsider failed reviews, changed or replaced transcripts and new tool
@@ -116,8 +119,10 @@ stays unknown. A disposal heartbeat alone cannot establish lost work.
   model selection on that session route.
 - **Failover and limits.** Default to none. If separately enabled, allow
   one distinct, explicitly authorized default or lightweight target on a
-  transient provider failure only. Never bypass a pin, provider restriction,
-  refusal backoff, cancellation or deadline. Count fallback attempts by
+  transient provider failure only. Treat `rate_limited` as a refusal.
+  Keep the refused model in backoff and skip failover for that attempt.
+  Never bypass a pin, provider restriction, refusal backoff, cancellation
+  or deadline. Count fallback attempts by
   their own model and outcome. Charge each dispatch against one shared
   session request cap and the original deadline. Reserve token budget before
   dispatch and reconcile trusted usage. Label estimates advisory and decline
