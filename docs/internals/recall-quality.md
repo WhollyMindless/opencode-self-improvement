@@ -6,7 +6,10 @@ same fact with no word in common. This file is what that costs, measured, and
 what you can do about it at write time.
 
 The headline table, full methodology and all store sizes live in
-`bench/recall-results.md`, reproduced with `bun run bench:recall`.
+`bench/recall-results.md`. Run `bun run bench:recall` to refresh it. CI reruns
+the benchmark and checks that the committed report matches. Each store size
+scores only queries whose expected memory is present. The 50-row store covers
+101 queries. Both larger stores cover all 111.
 
 ## Write-time keywords are the answer to paraphrase
 
@@ -14,23 +17,20 @@ The headline table, full methodology and all store sizes live in
 thing, other verb forms, the literal command. Keywords are indexed and never
 rendered into the prompt, so they cost nothing to store and nothing to inject.
 
-**Bench** — the same matcher over the same store, with the only changed
-variable being the index:
+In the 200-row store, adding authored keywords raised first-place recall
+from 0% to 26% for strict paraphrases (zero shared words) and from 26% to
+58% for near matches (one shared word).
 
-- strict (zero shared words) R@1 0% → 26%
-- near (one overlap) R@1 28% → 67%
-
-A permutation control — every row given someone else's aliases — scores
-29%/35%, so the gain is meaning rather than extra tokens. Auto-capture asks for
-the same list, so these numbers are measured through the tool path rather than
-through capture. The limit is narrowed, not removed.
+Across all 111 queries, the matcher with authored keywords scored 65% at
+rank one and 66% in the top three. Giving each row another row's aliases
+reduced those figures to 32% and 37%. This benchmark supplies the keywords
+directly and does not measure how well auto-capture generates them.
 
 ## Abstaining is a feature
 
-Free-text prompts that share one concept with a memory abstain rather than
-force a guess. Wrong top-memory fell to 6%. The cost is silence in cases where
-a lucky guess would have been right; `memory_recall` still covers them when you
-ask on purpose.
+In the 200-row store the matcher without aliases returned a wrong first
+result on 6% of queries. It returned nothing on 48 of 111 queries. Abstaining
+can miss useful memories. You can still request them with `memory_recall`.
 
 ### Explicit exact-keyword lookup
 
@@ -59,7 +59,7 @@ its own evaluation.
 
 ## Caveats on the eval
 
-The keyword-matcher benchmark above uses a synthetic dataset — 52 memories and 105 queries about a fictional
+The keyword-matcher benchmark above uses a synthetic dataset — 55 memories and 111 queries about a fictional
 project — its class mix is deliberately adversarial, and scoring is
 single-gold. Read the numbers as a comparison between matchers on one fixed
 set, not as a prediction about your repository.

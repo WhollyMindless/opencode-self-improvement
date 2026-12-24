@@ -1,6 +1,6 @@
 # Recall quality: shipped matcher vs alternatives (zero dependencies, zero models)
 
-Dataset: 55 gold memories, 111 queries; classes assigned by MEASURED token overlap with the gold (>=2 shared content tokens = lexical, 1 = near, 0 = strict paraphrase). k=3 mirrors the production injection limit. BM25 k1=1.2 b=0.75 fixed before the eval. naive = previous shipped matcher; prod = current shipped matcher (query-side stopword abstention, two-concept evidence gate for free-text queries, IDF-weighted ranking, recency tie-break); prod+kw = the same matcher with each row's authored write-time `kw` aliases indexed (bench/fixtures/recall-dataset.ts records the authoring rule: keywords come from the memory's own content, never from the queries).
+Dataset: 55 gold memories, 111 queries; classes assigned by MEASURED token overlap with the gold (>=2 shared content tokens = lexical, 1 = near, 0 = strict paraphrase). Each size scores only queries whose gold is in that store. k=3 mirrors the production injection limit. BM25 k1=1.2 b=0.75 fixed before the eval. naive = previous shipped matcher; prod = current shipped matcher (query-side stopword abstention, two-concept evidence gate for free-text queries, IDF-weighted ranking, recency tie-break); prod+kw = the same matcher with each row's authored write-time `kw` aliases indexed (bench/fixtures/recall-dataset.ts records the authoring rule: keywords come from the memory's own content, never from the queries).
 
 ## Store size 50
 
@@ -11,7 +11,7 @@ Dataset: 55 gold memories, 111 queries; classes assigned by MEASURED token overl
 | strict | 38 | 8% | 0% | 0% | 3% | 5% | 0 | 2 | 36 | 34 |
 | **all** | 101 | 60% | 49% | 50% | 55% | 62% | 1 | 13 | 38 | 46 |
 
-Wrong-memory-first (top-1 noise): naive 43% -> prod 5% -> prod+kw 5%.
+Wrong-memory-first (top-1 noise): naive 48% -> prod 6% -> prod+kw 6%.
 
 Vocabulary bridge — same matcher, `kw` aliases indexed (the strict wall is what it attacks):
 
@@ -24,7 +24,7 @@ Vocabulary bridge — same matcher, `kw` aliases indexed (the strict wall is wha
 
 Efficiency — R@3 hits per 1k injected characters (window k=3; abstention = a miss that costs nothing):
 
-> How to read this: a matcher that abstains spends no characters, so its ratio flatters it — prod's decent per-1k next to a 0% R@3 IS the abstention strategy: few bytes, few answers, and a turn that learned nothing. Read hits-per-1k together with total characters: the bridge costs roughly 30% more injected bytes at store 200 (~60% at 50) and returns slightly MORE hits per 1k than abstention, because the bytes it does spend land on rows that answer.
+> An abstention spends no characters and scores no hits. Read hits per 1k alongside total characters and recall.
 
 | Query class | n | chars prod | chars prod+kw | naive /1k | prod /1k | prod+kw /1k | BM25 /1k |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -66,7 +66,7 @@ Vocabulary bridge — same matcher, `kw` aliases indexed (the strict wall is wha
 
 Efficiency — R@3 hits per 1k injected characters (window k=3; abstention = a miss that costs nothing):
 
-> How to read this: a matcher that abstains spends no characters, so its ratio flatters it — prod's decent per-1k next to a 0% R@3 IS the abstention strategy: few bytes, few answers, and a turn that learned nothing. Read hits-per-1k together with total characters: the bridge costs roughly 30% more injected bytes at store 200 (~60% at 50) and returns slightly MORE hits per 1k than abstention, because the bytes it does spend land on rows that answer.
+> An abstention spends no characters and scores no hits. Read hits per 1k alongside total characters and recall.
 
 | Query class | n | chars prod | chars prod+kw | naive /1k | prod /1k | prod+kw /1k | BM25 /1k |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -108,7 +108,7 @@ Vocabulary bridge — same matcher, `kw` aliases indexed (the strict wall is wha
 
 Efficiency — R@3 hits per 1k injected characters (window k=3; abstention = a miss that costs nothing):
 
-> How to read this: a matcher that abstains spends no characters, so its ratio flatters it — prod's decent per-1k next to a 0% R@3 IS the abstention strategy: few bytes, few answers, and a turn that learned nothing. Read hits-per-1k together with total characters: the bridge costs roughly 30% more injected bytes at store 200 (~60% at 50) and returns slightly MORE hits per 1k than abstention, because the bytes it does spend land on rows that answer.
+> An abstention spends no characters and scores no hits. Read hits per 1k alongside total characters and recall.
 
 | Query class | n | chars prod | chars prod+kw | naive /1k | prod /1k | prod+kw /1k | BM25 /1k |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |

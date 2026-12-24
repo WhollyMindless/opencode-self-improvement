@@ -34,6 +34,7 @@ import {
   evaluate,
   naive,
   prod,
+  report,
   scoreArm,
 } from "../../bench/runners/recall-quality.ts";
 import { memoryRoot } from "../../src/core/config/paths.ts";
@@ -423,6 +424,22 @@ describe("re-ingestion after prune / block", () => {
 
 describe("metric negative controls — the eval can fail", () => {
   const SIZES = [50, 200, 500] as const;
+
+  test("wrong-first rates exclude queries whose gold is absent from a small store", () => {
+    const wrongFirst = (s: ReturnType<typeof scoreArm>) => {
+      expect(s.n).toBeLessThan(QUERIES.length);
+      return Math.round(((s.n - s.r1 - s.silent) / s.n) * 100);
+    };
+    const expected = [
+      wrongFirst(scoreArm(50, naive)),
+      wrongFirst(scoreArm(50, prod)),
+      wrongFirst(scoreArm(50, prod, "kw")),
+    ];
+    const line = report([50])
+      .split("\n")
+      .find((s) => s.startsWith("Wrong-memory-first"));
+    expect(line?.match(/\d+(?=%)/g)?.map(Number)).toEqual(expected);
+  });
 
   test("a control arm that ignores quality scores below the shipped matcher", () => {
     for (const size of SIZES) {

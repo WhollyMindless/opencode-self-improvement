@@ -412,7 +412,7 @@ const per1k = (hits: number, chars: number) =>
 
 const SIZES = [50, 200, 500];
 
-function report(): string {
+export function report(sizes = SIZES): string {
   const lines: string[] = [];
   lines.push(
     "# Recall quality: shipped matcher vs alternatives (zero dependencies, zero models)",
@@ -421,7 +421,7 @@ function report(): string {
   lines.push(
     `Dataset: ${MEMORIES.length} gold memories, ${QUERIES.length} queries; classes assigned by ` +
       "MEASURED token overlap with the gold (>=2 shared content tokens = lexical, 1 = near, " +
-      "0 = strict paraphrase). k=3 mirrors the production injection limit. BM25 k1=1.2 b=0.75 " +
+      "0 = strict paraphrase). Each size scores only queries whose gold is in that store. k=3 mirrors the production injection limit. BM25 k1=1.2 b=0.75 " +
       "fixed before the eval. naive = previous shipped matcher; prod = current shipped " +
       "matcher (query-side stopword abstention, two-concept evidence gate for free-text " +
       "queries, IDF-weighted ranking, recency tie-break); prod+kw = the same matcher with each " +
@@ -430,7 +430,7 @@ function report(): string {
   );
   lines.push("");
 
-  for (const size of SIZES) {
+  for (const size of sizes) {
     const { rows, noiseNaive, noiseProd, noiseKw } = evaluate(size);
     lines.push(`## Store size ${size}`);
     lines.push("");
@@ -474,8 +474,8 @@ function report(): string {
     );
     lines.push("");
     lines.push(
-      `Wrong-memory-first (top-1 noise): naive ${pct(noiseNaive, QUERIES.length)} -> ` +
-        `prod ${pct(noiseProd, QUERIES.length)} -> prod+kw ${pct(noiseKw, QUERIES.length)}.`,
+      `Wrong-memory-first (top-1 noise): naive ${pct(noiseNaive, tot.n)} -> ` +
+        `prod ${pct(noiseProd, tot.n)} -> prod+kw ${pct(noiseKw, tot.n)}.`,
     );
     lines.push("");
 
@@ -515,11 +515,7 @@ function report(): string {
     );
     lines.push("");
     lines.push(
-      "> How to read this: a matcher that abstains spends no characters, so its ratio flatters it — prod's " +
-        "decent per-1k next to a 0% R@3 IS the abstention strategy: few bytes, few answers, and a turn that " +
-        "learned nothing. Read hits-per-1k together with total characters: the bridge costs roughly 30% more " +
-        "injected bytes at store 200 (~60% at 50) and returns slightly MORE hits per 1k than abstention, " +
-        "because the bytes it does spend land on rows that answer.",
+      "> An abstention spends no characters and scores no hits. Read hits per 1k alongside total characters and recall.",
     );
     lines.push("");
     lines.push(

@@ -802,7 +802,7 @@ export const MEMORIES: GoldMemory[] = [
     content:
       "read replicas serve only reporting queries; transactional traffic stays primary-only",
   },
-  // Negative knowledge (blocker rows, #419 symptom convention): rows a future
+  // Negative knowledge (blocker rows): rows a future
   // session needs to AVOID repeating. Query them by symptom, the way a session
   // hitting the failure would type.
   {
