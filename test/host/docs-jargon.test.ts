@@ -101,12 +101,14 @@ function check(file: string, source: string) {
   // Count each credential phrase once. In "access tokens per request",
   // the same occurrence must not also supply the model-usage signal.
   const credential =
-    /\b(?:access|api|auth|authentication|bearer|login|secret|viewer|startup)[\s-]+tokens?\b|\bsession\s+tokens?\s+(?:expires?|to sign in|in (?:the |a )?headers?)\b|\btokens?\s+(?:authentication|as credentials?|to log in|\((?:a |an )?(?:credential|secret|access key))\b/gi;
-  const rest = text.replace(credential, "#");
+    /\b(?:access|api|auth|authentication|bearer|login|secret|viewer|startup)[\s-]+tokens?\b|\btokens?\s+(?:authentication|as credentials?|to log in|\((?:a |an )?(?:credential|secret|access key))\b/gi;
+  const sessionCredential =
+    /\bsession\s+tokens?\s+(?:expires?|to sign in|in\s+(?:[\w-]+\s+){0,3}headers?)\b/gi;
+  const rest = text.replace(sessionCredential, "#").replace(credential, "#");
   const usage =
-    /\b(?:input|output|completion|prompt|reasoning|billing|capture|generated|estimated|per|[0-9]+[km]?)[\s-]+tokens?\b|\btokens\s+(?:per\s+request\b|used\s*(?::\s*\d+\b|\|))|\btokens?\s+(?:budget|count|usage|cost|estimate|limit|billing|\((?:a |an )?(?:billing unit|unit of text|piece of text))\b/i;
+    /\b(?:input|output|completion|prompt|reasoning|billing|capture|generated|estimated|per|[0-9]+[km]?)[\s-]+tokens?\b|\btokens\s+(?:per\s+request\b|used\s*(?::\s*\d+\b|\|))|\btokens?\s+(?:budgets?|count|usage|costs?|estimates?|limit|billing|\((?:a |an )?(?:billing unit|unit of text|piece of text))\b/i;
   const sessionUsage =
-    /\breported\s+session\s+tokens?\b|\bsession\s+tokens?\b[^.!?\n]{0,40}\b(?:usage|estimates?|billing|costs?)\b/i;
+    /\breported\s+session\s+tokens?\b|\bsession\s+tokens\s+and\s+(?:capture\s+)?estimates?\b/i;
   const mixed = rest !== text && (usage.test(rest) || sessionUsage.test(rest));
   return { missing, mixed };
 }
@@ -157,6 +159,9 @@ test.each([
   "priced per token",
   "Tokens used: 5",
   "Tokens per request",
+  "Session token costs",
+  "Session token estimates",
+  "Token budgets",
 ])("recognizes model usage alongside credentials: %s", (usage) => {
   expect(check("README.md", `Send a bearer token. ${usage}`).mixed).toBe(true);
 });
@@ -201,6 +206,7 @@ test("mixed token senses count independently of first use", () => {
 
 test.each([
   ["Send access tokens per request. Send API tokens per request.", false],
+  ["Access token costs. A bearer token limits access.", false],
   ["Send access tokens per request. Count input tokens.", true],
   ["Count input tokens. Send your session token in the header.", true],
   ["Send a bearer token.\n\n| Tokens used | 5 |", true],
@@ -209,6 +215,19 @@ test.each([
     true,
   ],
   ["Send your session tokens in the header.", false],
+  [
+    "Count input tokens. Send your session token in the Authorization header.",
+    true,
+  ],
+  [
+    "Count input tokens. Put a session token in the `Authorization` header.",
+    true,
+  ],
+  [
+    "Use a startup token. Send your session token to fetch usage statistics.",
+    false,
+  ],
+  ["Use a startup token. A session token can show billing details.", false],
 ])("distinguishes token contexts in %s", (text, mixed) => {
   expect(check("README.md", text).mixed).toBe(mixed);
 });
