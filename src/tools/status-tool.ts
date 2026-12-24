@@ -122,7 +122,7 @@ export const register: ToolRegister = (editor, deps) => {
             capture:
               harnessActivity.harnesses.find(
                 (group) => group.harness === harness,
-              )?.captureHealth ?? captureHealth([]),
+              )?.captureHealth ?? captureHealth([], days, now),
             // Lost evidence writes cannot report themselves through the log, so
             // this one number comes from this process instead.
             evidence: droppedEvidenceWrites(),

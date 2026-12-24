@@ -49,6 +49,7 @@ describe("self-metrics through the tool", () => {
       "day=2026-12-01",
     ]);
     expect(await captureLagLines(0, now)).toEqual([]);
+    expect(await captureLagLines(Infinity, now)).toEqual([]);
   });
 
   test("the rolling window includes the cutoff in the oldest UTC file", async () => {
@@ -56,6 +57,7 @@ describe("self-metrics through the tool", () => {
     const p = await loadPlugin(process.cwd());
     try {
       const day = "2026-11-23";
+      // Keep lag and cost on a separate session so the start stays unmatched.
       const sample = (time: string, sid: string, lag: number) => [
         `ev=auto_capture_start ts=${day}T${time}Z sid=${sid} trigger=turn`,
         `ev=capture_lag ts=${day}T${time}Z session=other lag=${lag} outcome=empty`,
@@ -66,8 +68,20 @@ describe("self-metrics through the tool", () => {
         [
           ...sample("11:59:59.999", "stale", 9000),
           ...sample("12:00:00.000", "current", 4200),
+          // STORE and HARNESS ACTIVITY must agree on which rows belong.
+          "ev=capture_lag session=other lag=9000 outcome=empty",
+          "ev=capture_cost session=other prompt_chars=400 text_chars=0",
           "",
         ].join("\n"),
+      );
+      writeFileSync(
+        join(evidenceDir(), "2026-12-23.logfmt"),
+        [
+          "ev=capture_lag ts=2026-12-23T12:00:00.001Z session=other lag=8000 outcome=empty",
+          "ev=capture_cost ts=2026-12-23T12:00:00.001Z session=other prompt_chars=400 text_chars=0",
+          "",
+        ].join("\n"),
+        { flag: "a" },
       );
       const report = (await p.tools.memory_status.execute({})).content;
       expect(report).toContain("1 cut pass in the window");

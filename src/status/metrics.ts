@@ -79,7 +79,7 @@ export async function captureLagLines(
   days = 30,
   now = Date.now(),
 ): Promise<string[]> {
-  if (days <= 0) return [];
+  if (!Number.isFinite(days) || days <= 0) return [];
   const dir = evidenceDir();
   const out: string[] = [];
   // A rolling 30-day window includes part of a 31st calendar date.
@@ -121,6 +121,7 @@ export interface CaptureCost {
   source: "estimate";
 }
 
+/** Like captureLag, accepts undated lines. Status filters them before aggregation. */
 export function captureCost(
   lines: string[],
   days = 30,
