@@ -240,6 +240,7 @@ export const MUTANTS: Mutant[] = [
       `    await handoverRename(tmp, file, since);`,
     ),
     replace: L(
+      `    (await import("../permissions.ts")).preparePrivateFile(file);`,
       `    await writePrivateBytes(file, content);`,
       `    await unlink(tmp);`,
     ),
@@ -459,7 +460,8 @@ export const MUTANTS: Mutant[] = [
     file: "src/inject/budget.ts",
     find: `if (cost > available) continue;`,
     replace: `if (cost > available) break;`,
-    invariant: "capToBudget skips over-long lines and keeps scanning the rest",
+    invariant:
+      "fittingLineIndices skips over-long lines and keeps scanning the rest",
     class: "pure",
   },
   {
@@ -542,7 +544,7 @@ export const MUTANTS: Mutant[] = [
     scenario: true,
   },
   {
-    // Exercise the shared policy and each timeout path independently.
+    // Exercise the shared policy and the queued and direct waits independently.
     // Explicit fail and proceed options keep their original meaning.
     id: "lock-default-fail",
     file: "src/store/lock.ts",
