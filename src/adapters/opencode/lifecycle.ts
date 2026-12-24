@@ -1,4 +1,8 @@
-import type { MemoryLifecycleHost } from "opencode-self-improvement/host";
+import type {
+  ContextEvent,
+  MemoryLifecycleHost,
+} from "opencode-self-improvement/host";
+import { parseGenerateSampling } from "opencode-self-improvement/host";
 import {
   forModel,
   mergeSampling,
@@ -12,7 +16,12 @@ import {
   writePullIntoResult,
 } from "./delivery.ts";
 import { sessionIdentityEvent, sessionUsageEvent } from "./observations.ts";
-import { parseGenerateSampling } from "opencode-self-improvement/host";
+import {
+  injectMetadataRelevance,
+  latestPromptText,
+  metadataTransport,
+  setPromptRelevance,
+} from "./relevance.ts";
 import { decodeTranscript } from "./transcript.ts";
 
 const string = (value: unknown) =>
@@ -38,6 +47,7 @@ export function createOpenCodeLifecycle(
   ctx: PluginCtx,
   entries = parseCaptureOptions(ctx.options),
 ): MemoryLifecycleHost {
+  const deliveredRelevance = new Map<string, string>();
   return {
     async register(handlers) {
       const controller = new AbortController();
@@ -88,15 +98,24 @@ export function createOpenCodeLifecycle(
           }),
         );
         keep(
-          await ctx.session?.hook("context", (raw: any) => {
+          await ctx.session?.hook("context", async (raw: any) => {
             if (controller.signal.aborted) return;
-            const append = appendSystem(raw);
-            return handlers.context({
+            const event: ContextEvent = {
               sessionID: string(raw?.sessionID),
               model: modelRef(raw?.model),
               observedResults: observedToolResults(raw?.messages),
-              appendSystem: append,
-            });
+              appendSystem: appendSystem(raw),
+              metadataTransport: metadataTransport(raw?.messages),
+              promptText: latestPromptText(raw?.messages),
+            };
+            await handlers.context(event);
+            injectMetadataRelevance(
+              raw?.messages,
+              event.relevance,
+              event.sessionID,
+              deliveredRelevance,
+              event.revalidateRelevance === true,
+            );
           }),
         );
         keep(
@@ -105,6 +124,7 @@ export function createOpenCodeLifecycle(
             return handlers.prompt({
               sessionID: string(raw?.sessionID),
               text: string(raw?.prompt?.text) ?? "",
+              setRelevance: (text) => setPromptRelevance(raw, text),
             });
           }),
         );

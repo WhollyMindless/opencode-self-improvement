@@ -1,6 +1,6 @@
+import type { SessionModelRef } from "../capture/session-model.ts";
 import type { CaptureTranscript } from "./capture.ts";
 import type { ToolCallContext } from "./contracts.ts";
-import type { SessionModelRef } from "../capture/session-model.ts";
 import type { SessionIdentity, SessionUsage } from "./observations.ts";
 
 /** One independently observed tool-result copy in the outgoing request. */
@@ -28,11 +28,21 @@ export interface ContextEvent {
   observedResults: readonly ObservedToolResult[];
   /** Absent when this host cannot accept system context. */
   appendSystem?: (text: string) => void;
+  /** Whether a message carries OCSI relevance admission metadata. */
+  metadataTransport?: boolean;
+  /** Current relevance after this request's epoch refresh. */
+  relevance?: string;
+  /** Whether persisted relevance must be checked against a rebuilt epoch. */
+  revalidateRelevance?: boolean;
+  /** Latest admitted user prompt, used to rebuild state after a reload. */
+  promptText?: string;
 }
 
 export interface PromptEvent {
   sessionID?: string;
   text: string;
+  /** Stores relevance in host prompt metadata for the next context hook. */
+  setRelevance?: (text: string | undefined) => void;
 }
 
 export interface CompactionEvent {

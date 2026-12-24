@@ -203,38 +203,42 @@ export function resetCaptureCooldowns(): void {
 // freshness is the single dedupe point (the first registration to handle a
 // receipt marks it seen, and every other registration's copy of the same
 // receipt is not fresh), the counter fires the modulo once process-wide, and
-// the in-flight flag suppresses ticks from any registration while a pass
+// the active map suppresses ticks from any registration while a pass
 // runs - including the capture's own usage. No time cooldown: the counter is
 // the cadence.
 type TurnCadenceEntry = {
   count: number;
-  inFlight: boolean;
   seen: { totals: Set<string>; messages: Set<string> };
 };
 
+const activeCadence = new Map<string, TurnCadenceEntry>();
 const turnCadenceState = new Map<string, TurnCadenceEntry>();
 
 function turnCadenceEntry(sid: string): TurnCadenceEntry {
-  let entry = turnCadenceState.get(sid);
+  let entry = activeCadence.get(sid) ?? turnCadenceState.get(sid);
   if (!entry) {
-    // Sessions churn and a long-lived server must not grow one entry per
-    // session forever; oldest-inserted go first (the cooldown's rule).
-    if (turnCadenceState.size > 2000) {
-      for (const k of [...turnCadenceState.keys()].slice(0, 1000))
-        turnCadenceState.delete(k);
-    }
     entry = {
       count: 0,
-      inFlight: false,
       seen: { totals: new Set(), messages: new Set() },
     };
-    turnCadenceState.set(sid, entry);
+    rememberIdleCadence(sid, entry);
   }
   return entry;
 }
 
+// Bound only idle history. A running pass keeps its receipts across all
+// registrations and returns to the bounded cache as soon as it settles.
+function rememberIdleCadence(sid: string, entry: TurnCadenceEntry): void {
+  if (turnCadenceState.size > 2000) {
+    for (const k of [...turnCadenceState.keys()].slice(0, 1000))
+      turnCadenceState.delete(k);
+  }
+  turnCadenceState.set(sid, entry);
+}
+
 /** Clear the shared turn-cadence state (tests; also what a process restart does). */
 export function resetTurnCadenceState(): void {
+  activeCadence.clear();
   turnCadenceState.clear();
 }
 
@@ -255,7 +259,8 @@ const refusedModels = new Map<string, RefusalEntry>();
 // reuses the cooldown's, the only backoff window this repo has.
 const RATE_LIMIT_BACKOFF_MS = CAPTURE_COOLDOWN_MS;
 
-function rememberRefusal(sid: string, entry: RefusalEntry): void {
+// Exported for tests to fill the cache without issuing thousands of calls.
+export function rememberRefusal(sid: string, entry: RefusalEntry): void {
   // Sessions churn and a long-lived server must not grow one entry per
   // session forever; oldest-inserted go first (the cooldown's rule).
   if (refusedModels.size > 2000) {
@@ -1812,7 +1817,7 @@ export function configureAutoCapture(
       // session. No time cooldown: the counter IS the cadence (that is the
       // knob under measurement).
       //
-      // The cadence state - counter, freshness memory, in-flight flag - is
+      // The cadence state - counter, seen receipts, active passes - is
       // module-level and shared by every registration, like the cooldown:
       // the host bus delivers each receipt to every live registration, and
       // per-closure state made two registrations strangers (one turn
@@ -1866,17 +1871,20 @@ export function configureAutoCapture(
           // seen, and every other registration's copy is not fresh.
           if (!isFreshUsage(sid, usage)) return;
           const entry = turnCadenceEntry(sid);
-          if (entry.inFlight) return;
+          if (activeCadence.has(sid)) return;
           entry.count += 1;
           if (entry.count % captureEveryNTurns !== 0) return;
-          entry.inFlight = true;
           // Same sync freeze as the other triggers: the gate context is
           // resolved before the first await, so a session move mid-pass
           // cannot re-stamp receipts.
           const opGate = bindCapture(sid);
+          turnCadenceState.delete(sid);
+          activeCadence.set(sid, entry);
           return track(
             runPass(sid, "turn", opGate).finally(() => {
-              entry.inFlight = false;
+              if (activeCadence.get(sid) !== entry) return;
+              activeCadence.delete(sid);
+              rememberIdleCadence(sid, entry);
             }),
           );
         };
