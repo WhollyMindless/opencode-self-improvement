@@ -137,16 +137,19 @@ try {
   // Separate smoke stores cannot catch runtimes that disagree on file names.
   env.OPENCODE_MEMORY_DIR = join(work, "shared-memory");
   const bun = [process.execPath, "shared-store.ts"];
-  await run("Bun writes project memory", [...bun, "write"]);
-  await run("Node reads project memory and writes global memory", [
-    "node",
-    "--import",
-    "tsx",
-    "shared-store.ts",
+  const node = ["node", "--import", "tsx", "shared-store.ts"];
+  await run("Bun writes project and global memories", [...bun, "write", work]);
+  await run("Node reads both and writes its own pair", [
+    ...node,
     "exchange",
+    work,
   ]);
-  await run("Restarted Bun reads both memories", [...bun, "restart"]);
-  await run("Foreign project reads only global memory", [...bun, "foreign"]);
+  await run("Restarted Bun reads all four memories", [...bun, "restart", work]);
+  await run("Foreign project reads only global memories", [
+    ...bun,
+    "foreign",
+    work,
+  ]);
 
   const adapters = [];
   const consumerAlias = join(work, "consumer-alias");
