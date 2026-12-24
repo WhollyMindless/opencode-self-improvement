@@ -27,6 +27,11 @@ import { recordStartup } from "./startup.ts";
 import { attributedHost } from "./harness.ts";
 import { harnessName, withHarness } from "../telemetry/harness.ts";
 import { assertAdapterApiVersion } from "../host/api-version.ts";
+import {
+  checkDeclarations,
+  checkHostPorts,
+  compactionCheck,
+} from "./capabilities.ts";
 
 let bunFloorChecked = false;
 
@@ -35,6 +40,7 @@ export async function setupMemory(
   config: MemorySetupOptions = {},
 ): Promise<MemoryRuntime> {
   assertAdapterApiVersion(host.apiVersion);
+  checkHostPorts(host);
   const harness = harnessName(host.harness);
   return withHarness(harness, async () => {
     const runtime = await setupAttributedMemory(attributedHost(host), config);
@@ -179,7 +185,9 @@ async function setupAttributedMemory(
   let onCompactCapture: CompactCapture | undefined;
   let onTurnCapture: TurnCapture | undefined;
 
+  const compaction = compactionCheck();
   const lifecycle = await registerHooks(host.lifecycle, {
+    observeCompaction: compaction.observe,
     guarded,
     sessions,
     instanceDir,
@@ -207,6 +215,8 @@ async function setupAttributedMemory(
     getTurnCapture: () => onTurnCapture,
   });
 
+  if (typeof lifecycle?.dispose !== "function")
+    throw new Error("Memory host lifecycle registration requires dispose");
   let capture: ReturnType<typeof configureAutoCapture> | undefined;
   let cleanup: Promise<void> | undefined;
   const runtime: MemoryRuntime = {
@@ -239,6 +249,10 @@ async function setupAttributedMemory(
     },
   };
   try {
+    // Native APIs can appear during registration. Check before arming capture.
+    const declared = host.capabilities;
+    checkDeclarations(declared);
+    compaction.verify(declared.compaction);
     const captureHost = host.capture;
     capture = configureAutoCapture(captureHost, options, {
       instanceDir,
@@ -251,12 +265,7 @@ async function setupAttributedMemory(
     });
     onCompactCapture = capture.onCompactCapture;
     onTurnCapture = capture.onTurnCapture;
-    await recordStartup(
-      captureHost,
-      () => host.capabilities,
-      options,
-      capture.settings,
-    );
+    await recordStartup(captureHost, () => declared, options, capture.settings);
     return runtime;
   } catch (error) {
     try {

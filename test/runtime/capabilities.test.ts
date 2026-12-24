@@ -1,0 +1,143 @@
+import { expect, spyOn, test } from "bun:test";
+import { setupMemory } from "../../src/runtime/setup.ts";
+import { readEvidenceLog } from "../helpers/logfmt.ts";
+import { withTempStore } from "../helpers/temp-store.ts";
+import { TestHost } from "../simulator/host.ts";
+
+withTempStore();
+const config = { options: { autoCapture: false } };
+
+for (const [port, method] of [
+  ["tools", "registerTools"],
+  ["lifecycle", "register"],
+] as const) {
+  test(`setup checks the original ${port} port before registration`, async () => {
+    const d = new TestHost("broken");
+    Object.assign(d.host[port], { [method]: undefined });
+    await expect(setupMemory(d.host, config)).rejects.toThrow(
+      `${port}.${method}`,
+    );
+    expect(d.commands.calls).toHaveLength(0);
+    expect(d.toolRegistration.calls).toHaveLength(0);
+  });
+}
+
+test("a shutdown declaration cannot substitute for a lifecycle disposer", async () => {
+  const { host } = new TestHost("broken");
+  host.lifecycle.register = async () => ({ dispose: undefined as never });
+  await expect(setupMemory(host, config)).rejects.toThrow("dispose");
+});
+
+for (const [section, key] of [
+  ["context", "system"],
+  ["context", "promptDependentCache"],
+  ["shutdown", "cooperative"],
+  ["shutdown", "forcedExit"],
+] as const) {
+  test(`setup rejects invalid ${section}.${key} even without capture`, async () => {
+    const d = new TestHost("broken");
+    Object.assign(d.host.capabilities[section], { [key]: "invalid" });
+    await expect(d.start()).rejects.toThrow(`${section}.${key}`);
+    expect(d.disposal.calls).toHaveLength(1);
+  });
+}
+
+test("setup checks declarations after registration and cleans up before capture starts", async () => {
+  const d = new TestHost("broken");
+  const { host } = d;
+  const declared = host.capabilities;
+  Object.defineProperty(host, "capabilities", {
+    get() {
+      expect(d.registration.calls).toHaveLength(1);
+      return { ...declared, usageReceipts: "yes" };
+    },
+  });
+  const events = spyOn(host.capture, "turnEndEvents");
+  await expect(setupMemory(host)).rejects.toThrow("usageReceipts");
+  expect(events).not.toHaveBeenCalled();
+  expect(d.disposal.calls).toHaveLength(1);
+  expect(readEvidenceLog().some((row) => row.ev === "plugin_load")).toBe(false);
+});
+
+for (const [declared, phase, observed] of [
+  ["split", undefined, "combined"],
+  ["combined", "prepare", "split"],
+  ["unavailable", "complete", "split"],
+] as const) {
+  test(`registration delivered ${observed} compaction despite declaring ${declared}`, async () => {
+    const d = new TestHost("drift", { compaction: declared });
+    const register = d.host.lifecycle.register;
+    d.host.lifecycle.register = async (handlers) => {
+      const registration = await register(handlers);
+      await handlers.compact({ phase, transcript: undefined });
+      return registration;
+    };
+    await expect(setupMemory(d.host, config)).rejects.toThrow(
+      `compaction declared ${declared}, observed ${observed}`,
+    );
+    expect(d.disposal.calls).toHaveLength(1);
+  });
+}
+
+test("a late phase mismatch warns once and preserves actual compaction semantics", async () => {
+  const d = new TestHost("drift", { compaction: "combined" });
+  const runtime = await d.start();
+  const warn = spyOn(console, "warn").mockImplementation(() => {});
+  try {
+    for (const phase of ["prepare", "complete"] as const) {
+      await d.emit("compact", {
+        sessionID: "reader",
+        phase,
+        transcript: undefined,
+      });
+    }
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(warn.mock.calls[0]?.[0]).toContain(
+      "compaction declared combined, observed split",
+    );
+    expect(
+      readEvidenceLog().filter((row) => row.ev === "t2_compaction"),
+    ).toHaveLength(1);
+  } finally {
+    warn.mockRestore();
+    await runtime.dispose();
+  }
+});
+
+test("a host without tools, commands or directory sources can still register lifecycle hooks", async () => {
+  const d = new TestHost("degraded", {
+    capabilities: {
+      tools: false,
+      commands: false,
+      sessionDirectory: false,
+      transcriptDirectory: false,
+    },
+  });
+  const runtime = await d.start();
+  try {
+    expect(runtime.capabilities.tools).toBe(false);
+    expect(d.tools.size).toBe(0);
+    expect(d.registration.calls).toHaveLength(1);
+  } finally {
+    await runtime.dispose();
+  }
+});
+
+test("tool transforms may run after setup and directory lookups are optional", async () => {
+  const { host } = new TestHost("deferred");
+  let transform: Parameters<typeof host.tools.registerTools>[0] | undefined;
+  host.tools = {
+    directories: {},
+    async registerTools(register) {
+      transform = register;
+    },
+  };
+  const runtime = await setupMemory(host, config);
+  try {
+    const names: string[] = [];
+    transform?.({ add: (tool) => names.push(tool.name) });
+    expect(names).toHaveLength(14);
+  } finally {
+    await runtime.dispose();
+  }
+});

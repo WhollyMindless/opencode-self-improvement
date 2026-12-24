@@ -15,6 +15,26 @@ const store = withTempStore({ prefix: "osi-opencode-contract-" });
 const FACT =
   "When azurite deployment reports a stale manifest: rebuild the project manifest using the cobalt queue before retrying the release.";
 
+test("OpenCode's declaration matches its native compaction callback during setup", async () => {
+  let compacted = false;
+  const host = createOpenCodeMemoryHost({
+    session: {
+      async hook(name, callback) {
+        if (name !== "compaction") return;
+        await callback({ sessionID: "reader", messages: [] });
+        compacted = true;
+      },
+    },
+  });
+  const runtime = await setupMemory(host, { options: { autoCapture: false } });
+  try {
+    expect(compacted).toBe(true);
+    expect(runtime.capabilities.compaction).toBe("combined");
+  } finally {
+    await runtime.dispose();
+  }
+});
+
 interface Driver {
   host: MemoryHost;
   size(): number;

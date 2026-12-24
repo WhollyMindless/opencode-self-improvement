@@ -28,6 +28,7 @@ test("anchor-only preparation defers capture and exposes admitted work without b
   await runScenario("deferred compaction capture", async (s) => {
     const h = s.host("host", {
       directory: project("a"),
+      compaction: "split",
       options: { autoCapture: true },
     });
     await h.start();
@@ -84,7 +85,7 @@ test("the programmable compaction operation supplies scoped anchors before final
   const a = project("a");
   const b = project("b");
   await runScenario("split compaction phases", async (s) => {
-    const h = s.host("host", { directory: a });
+    const h = s.host("host", { directory: a, compaction: "split" });
     await h.start();
     await h.move("reader", a);
     for (const [content, repo, status] of [
@@ -131,7 +132,7 @@ test("the programmable compaction operation supplies scoped anchors before final
 
 test("an abandoned preparation does not invalidate frozen context; completion does", async () => {
   await runScenario("abandoned preparation", async (s) => {
-    const h = s.host("host", { directory: project("a") });
+    const h = s.host("host", { directory: project("a"), compaction: "split" });
     await h.start();
     await h.ground("writer");
     const remember = (content: string, scope: string) =>
@@ -169,7 +170,7 @@ test("an abandoned preparation does not invalidate frozen context; completion do
 
 test("a rejected anchor callback is contained and completion remains usable", async () => {
   await runScenario("rejected summary context", async (s) => {
-    const h = s.host("host", { directory: project("a") });
+    const h = s.host("host", { directory: project("a"), compaction: "split" });
     await h.start();
     await appendMemory({
       type: "learning",

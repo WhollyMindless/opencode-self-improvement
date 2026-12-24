@@ -143,6 +143,39 @@ runtime binds attribution at callback entry and retains it across awaits. Global
 and per-harness statistics use the same store; attribution never partitions
 ownership. Historical unattributed records count as OpenCode for compatibility.
 
+### What setup can verify
+
+After the version check, `setupMemory` checks the original host before wrapping
+its methods for attribution. Every host needs callable `tools.registerTools`
+and `lifecycle.register`, even when a degraded host registers nothing.
+`tools.directories` may be empty. Both directory lookups and `installCommands`
+must be callable if supplied. Directory lookup and identity events are independent.
+
+Some hosts attach APIs during registration. Once registration returns, setup
+requires a callable `dispose` and checks the types and allowed values of all
+non-capture declarations before starting capture or recording startup. It
+releases the lifecycle registration on a declaration mismatch. The contract
+provides no rollback for commands or tools already installed.
+
+Both compaction modes use `LifecycleHandlers.compact`. An omitted phase means
+`combined` and either `prepare` or `complete` means `split`. If registration
+delivers a compaction event, setup rejects a conflicting declaration, including
+`unavailable`. With no event, the registration alone cannot distinguish the
+modes. A later mismatch warns once per observed mode per runtime. The actual
+phase still controls capture, anchor delivery and bookkeeping.
+
+The remaining guarantees need conformance tests against the host.
+
+- A tool registry can defer its editor callback until first use. Verify the
+  installed definitions and their execution there.
+- Identity, usage, tool and prompt events and all context surfaces share one
+  lifecycle registration. Test their subscription, decoding, writable sinks
+  and outgoing observations independently. `LifecycleHandlers.error` reports
+  failures and does not establish successful subscription.
+- Check cache placement on actual requests and cooperative and forced shutdown
+  in the host process. A disposer alone cannot establish that cleanup is joined.
+  Capture lifetime verification is a separate check.
+
 ## Tool obligations
 
 No shared tool handler imports a vendor SDK. These obligations remain shared:
