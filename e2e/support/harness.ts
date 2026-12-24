@@ -212,6 +212,9 @@ export function makeGuest(
   const bin = resolveOpencode();
   const env: Record<string, string> = {
     HOME: home,
+    // Windows resolves homedir() from USERPROFILE even when HOME is set.
+    ...(process.platform === "win32" ? { USERPROFILE: home } : {}),
+    OPENCODE_TEST_HOME: home,
     PATH:
       process.platform === "win32"
         ? dirname(bin)

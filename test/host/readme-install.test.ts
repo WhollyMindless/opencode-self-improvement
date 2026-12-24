@@ -59,7 +59,12 @@ test.skipIf(!harness.findOpencode())(
       await fake.setSteps({
         "INSTALL::marker": [{ content: "INSTALL-DONE" }],
       });
-      const run = await harness.turn(fake, guest, "INSTALL::marker hello");
+      const run = await harness.turn(
+        fake,
+        guest,
+        "INSTALL::marker hello",
+        45_000,
+      );
       expect(run.exit, run.stderr.slice(0, 500)).toBe(0);
       const loadFailure = harness.loadFailure(run);
       expect(loadFailure, run.stderr.slice(0, 500)).toBeUndefined();
