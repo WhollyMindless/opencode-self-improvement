@@ -58,7 +58,7 @@ jobs:
         run: bun run typecheck
       - name: Lint (biome — errors fail; warnings advisory)
         run: bun run lint
-      - name: Check the published recall benchmark
+      - name: Check the published recall benchmark (refresh with bun run bench:recall)
         run: |
           git ls-files --error-unmatch bench/recall-results.md
           bun run bench:recall > /dev/null

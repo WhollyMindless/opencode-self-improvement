@@ -14,23 +14,25 @@ scores only queries whose expected memory is present. The 50-row store covers
 ## Write-time keywords are the answer to paraphrase
 
 `memory_remember` asks each row for 3–5 `kw` aliases: other names for the same
-thing, other verb forms, the literal command. Keywords are indexed and never
-rendered into the prompt, so they cost nothing to store and nothing to inject.
+thing, other verb forms, the literal command. The index stores these aliases
+alongside each memory. The prompt includes only the matching memories.
 
 In the 200-row store, adding authored keywords raised first-place recall
 from 0% to 26% for strict paraphrases (zero shared words) and from 26% to
 58% for near matches (one shared word).
 
-Across all 111 queries, the matcher with authored keywords scored 65% at
-rank one and 66% in the top three. Giving each row another row's aliases
-reduced those figures to 32% and 37%. This benchmark supplies the keywords
-directly and does not measure how well auto-capture generates them.
+Across all 111 queries in the 200-row store, the matcher with authored
+keywords scored 65% at rank one and 66% in the top three. Giving each row
+another row's aliases reduced those figures to 32% and 38%. This benchmark
+supplies the keywords directly and does not measure how well auto-capture
+generates them.
 
 ## Abstaining is a feature
 
 In the 200-row store the matcher without aliases returned a wrong first
-result on 6% of queries. It returned nothing on 48 of 111 queries. Abstaining
-can miss useful memories. You can still request them with `memory_recall`.
+result on 6% of queries. With aliases, that rate rose to 7% while the number
+of queries returning nothing fell from 48 to 31 out of 111. You can still
+request missed memories with `memory_recall`.
 
 ### Explicit exact-keyword lookup
 

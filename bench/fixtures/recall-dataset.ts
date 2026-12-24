@@ -37,10 +37,9 @@ export interface EvalQuery {
  * the same fact — naming aliases, other verb forms, jargon synonyms, the
  * literal command or file name. The query list is deliberately NOT an input:
  * keywords tuned to the eval's phrasing would measure authorship, not the
- * bridge. test/recall/recall-dataset.test.ts enforces the mechanical half of that
- * promise (no authored keyword appears word-bounded in any query, every set is
- * 3-5 long, every entry ≤ 48 chars, every gold has a set), so a query-shaped
- * keyword fails CI rather than quietly inflating a published number.
+ * bridge. CI checks that every gold has 3–5 distinct lowercase aliases, each
+ * at most 48 printable ASCII characters. Natural overlap with queries is
+ * allowed. The shuffled control measures the effect of alias assignment.
  *
  * Distractor variants inherit their base memory's keywords in buildStore(), so
  * the bridge competes against equally well-tagged neighbours instead of a
@@ -1084,7 +1083,7 @@ const MUT_WORDS = [
   "tr",
 ];
 
-// Grow the store beyond the 52 authored memories with mutated distractors
+// Grow the store beyond the authored memories with mutated distractors
 // (numbers and identifier-like tokens re-rolled) — competition, not strawmen:
 // they keep the original topic and scope but are never any query's gold.
 export function buildStore(size: number, seed = 20261020): GoldMemory[] {

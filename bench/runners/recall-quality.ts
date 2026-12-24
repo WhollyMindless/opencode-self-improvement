@@ -42,13 +42,7 @@ import { join } from "node:path";
 import { formatMemory } from "../../src/inject/format.ts";
 import { scoreMemories } from "../../src/recall/score.ts";
 import type { Memory } from "../../src/store/model/memory.ts";
-import {
-  buildStore,
-  KEYWORDS,
-  keywordsFor,
-  MEMORIES,
-  QUERIES,
-} from "../fixtures/recall-dataset.ts";
+import { buildStore, MEMORIES, QUERIES } from "../fixtures/recall-dataset.ts";
 
 /** Production injection window: the block shows at most this many rows. */
 export const INJECT_K = 3;
@@ -194,19 +188,6 @@ export type StoreIndex = "none" | "kw" | "shuffled";
 // gain from MEANING or merely from extra tokens. If a store full of plausible
 // but wrong aliases scored like the real ones, the `kw` number would be noise.
 const SHUFFLE_OFFSET = 7;
-const KW_IDS = Object.keys(KEYWORDS);
-
-function indexedKeywordsFor(
-  id: string,
-  mode: StoreIndex,
-): string[] | undefined {
-  if (mode === "none") return undefined;
-  if (mode === "kw") return keywordsFor(id);
-  const base = id.split("#")[0]!;
-  const i = KW_IDS.indexOf(base);
-  if (i === -1) return undefined;
-  return KEYWORDS[KW_IDS[(i + SHUFFLE_OFFSET) % KW_IDS.length]!];
-}
 
 /**
  * The store at `size` as Memory rows.
@@ -216,12 +197,22 @@ function indexedKeywordsFor(
  */
 export function storeAt(size: number, index: StoreIndex = "none"): StoreRows {
   const store = buildStore(size);
-  const row = (m: (typeof store)[number]) =>
-    asMemory(m.type, m.scope, m.content, indexedKeywordsFor(m.id, index));
-  return {
-    rows: store.map(row),
-    gold: new Map(store.map((m) => [m.id, row(m)])),
-  };
+  // Rotate the actual rows. A partial store can omit gold rows or contain
+  // unequal numbers of distractors for different memories.
+  const gold = new Map<string, Memory>();
+  const rows = store.map((m, i) => {
+    const source =
+      index === "shuffled" ? store[(i + SHUFFLE_OFFSET) % store.length] : m;
+    const row = asMemory(
+      m.type,
+      m.scope,
+      m.content,
+      index === "none" ? undefined : source?.kw,
+    );
+    gold.set(m.id, row);
+    return row;
+  });
+  return { rows, gold };
 }
 
 /**
