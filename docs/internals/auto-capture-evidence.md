@@ -58,7 +58,7 @@ What is established, from tests and fixtures (no live store involved):
 
 ## Re-measure turn-end waits on each OpenCode host pin
 
-Both smoke jobs run the teardown probe with their pinned host. Run it against a release candidate with `bun test ./e2e/host-teardown.test.ts` and set `OPENCODE_BIN` to that release's executable. Record the version, platform and counts below when a host pin changes.
+All three smoke jobs run the teardown probe. `smoke` and `smoke-stable` use pinned hosts, while `smoke-latest` uses the latest published build. Run it against a release candidate with `bun test ./e2e/host-teardown.test.ts` and set `OPENCODE_BIN` to that release's executable. Record the version, platform and counts below when a host pin changes.
 
 The test starts three isolated `opencode run` processes using the local scripted provider. The standalone probe plugin records arrival of `session.execution.succeeded`, a microtask, and completion of concurrent 0, 10, 50 and 200 ms timers. It reads the receipts after process exit. Timer fractions count completions among observed arrivals. The 0 ms rung uses a timer and is distinct from the microtask. These runs measure what survives this shutdown path on the tested machine. Timing can vary by trial, platform and load.
 

@@ -1,11 +1,10 @@
 # Research flags
 
 These flags control which memories get captured, stored and recalled.
-The table explains their defaults, how to disable them and the evidence
-behind the rules. For general configuration, see
-[Options and environment variables](options.md).
+The table lists the defaults and how to disable each rule. For general
+configuration, see [Options and environment variables](options.md).
 
-`OPENCODE_MEMORY_SYMPTOM` is the clearest case. A lesson saved as "in this
+For example, `OPENCODE_MEMORY_SYMPTOM` checks how a lesson opens. A lesson saved as "in this
 session we fixed the flaky test" shares no words with the query a future
 session types, so it gets filed and never found: measured, 0 of 8 diary-shaped
 rows surfaced, against ranks 1–7 when the same lesson opens with the symptom.
