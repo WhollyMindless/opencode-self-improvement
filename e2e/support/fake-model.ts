@@ -43,7 +43,11 @@ function sse(responses: unknown[]) {
   });
 }
 
-function stepFor(body: any): { step: any; served: string } {
+function stepFor(body: any): {
+  step: any;
+  served: string;
+  traceCapture?: boolean;
+} {
   const steps = existsSync(stepsFile)
     ? JSON.parse(readFileSync(stepsFile, "utf8"))
     : {};
@@ -80,6 +84,7 @@ function stepFor(body: any): { step: any; served: string } {
     return {
       step: arr[arr.length - 1],
       served: `${key}[${n}]`,
+      traceCapture: arr[arr.length - 1].traceCapture,
     };
   }
   const marker = agent
@@ -174,11 +179,11 @@ const server = Bun.serve({
           },
           { status: 400 },
         );
-      const { step, served } = stepFor(body);
+      const { step, served, traceCapture } = stepFor(body);
       console.log(`served ${served}`);
       // The shared-store scenario resets the episode between turns. Keep
       // the provider's request order across that reset.
-      if (step.traceCapture) {
+      if (traceCapture) {
         appendFileSync(`${dir}/capture-trace`, "start\n");
         const deadline = Date.now() + 45_000;
         while (existsSync(`${dir}/hold-capture`)) {
@@ -248,7 +253,7 @@ const server = Bun.serve({
           chunk: final,
         })}\n`,
       );
-      if (step.traceCapture) appendFileSync(`${dir}/capture-trace`, "reply\n");
+      if (traceCapture) appendFileSync(`${dir}/capture-trace`, "reply\n");
       return sse([...reasoning, first, final]);
     }
     return new Response("not found", { status: 404 });

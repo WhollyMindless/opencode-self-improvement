@@ -178,6 +178,7 @@ function evidenceLines(g: Guest): string[] {
   if (!existsSync(dir)) return [];
   return readdirSync(dir)
     .filter((f) => f.endsWith(".logfmt"))
+    .sort()
     .flatMap((f) =>
       readFileSync(join(dir, f), "utf8").trim().split("\n").filter(Boolean),
     );
@@ -274,7 +275,7 @@ describe("auto-capture on the real host", () => {
     let stopped: PromiseSettledResult<void>[];
     const runTurn = async (guest: Guest, url: string) => {
       scriptCaptureTurn(guest, true);
-      const run = await turn(fake, guest, PROMPT, 60_000, url);
+      const run = await turn(fake, guest, PROMPT, 30_000, url);
       expect(run.exit, run.stderr).toBe(0);
     };
     try {
@@ -298,7 +299,13 @@ describe("auto-capture on the real host", () => {
         },
       );
       expect(waiting.holders).toBe("1");
-      const [holder] = events("auto_capture_start");
+      // The receipt marks the start of the wait. Keep the first reply
+      // blocked across several admission retries to catch a premature start.
+      await Bun.sleep(1_000);
+      expect(readFileSync(trace, "utf8")).toBe("start\n");
+      const starts = events("auto_capture_start");
+      expect(starts).toHaveLength(1);
+      const [holder] = starts;
       expect(holder?.sid).toBeTruthy();
       expect(waiting.session).toBeTruthy();
       expect(waiting.session).not.toBe(holder?.sid);
@@ -310,19 +317,26 @@ describe("auto-capture on the real host", () => {
         message: "both captures to finish after releasing the first reply",
       });
       expect(readFileSync(trace, "utf8")).toBe("start\nreply\nstart\nreply\n");
-      const completed = events("capture_lag");
-      const sessions = completed.map((e) => e?.session);
-      expect(sessions).toContain(holder?.sid);
-      expect(sessions).toContain(waiting.session);
-      expect(completed.map((e) => e?.outcome)).toEqual([
-        "candidates",
-        "candidates",
+      // A reply can precede candidate processing. The seat covers both.
+      const passes = evidenceLines(first)
+        .map(parseLine)
+        .filter(
+          (e) => e?.ev === "auto_capture_start" || e?.ev === "capture_lag",
+        );
+      expect(passes).toMatchObject([
+        { ev: "auto_capture_start", sid: holder?.sid },
+        { ev: "capture_lag", session: holder?.sid, outcome: "candidates" },
+        { ev: "auto_capture_start", sid: waiting.session },
+        { ev: "capture_lag", session: waiting.session, outcome: "candidates" },
       ]);
       expect(events("auto_capture_gate_failed")).toHaveLength(0);
     } finally {
-      rmSync(hold, { force: true });
-      stopped = await Promise.allSettled(servers.map((s) => s.stop()));
-      rmSync(trace, { force: true });
+      try {
+        rmSync(hold, { force: true });
+      } finally {
+        stopped = await Promise.allSettled(servers.map((s) => s.stop()));
+        rmSync(trace, { force: true });
+      }
     }
     for (const result of stopped)
       if (result.status === "rejected") throw result.reason;
