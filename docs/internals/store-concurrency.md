@@ -15,24 +15,18 @@ The lock covers one **file**, not the store directory. Two sessions writing diff
 
 Two unsupported placements. The write-ahead log needs mmap'd shared memory, which SQLite does not provide on network filesystems, so a memory root on SMB, NFS or a OneDrive-mounted folder is **not supported**: writes there can report a disk I/O error rather than serialise. Configure `OPENCODE_MEMORY_DIR` on local disk. And during the update that introduced this lock, a session still running the previous release honours `<date>.logfmt.lock` while an updated session honours the SQLite lock, so those two do not exclude each other until every running session has restarted.
 
-On POSIX systems, new store directories use owner-only `0700` permissions and new files use `0600` (subject to a more restrictive umask) — including temporary replacements, snapshots, locks, status files and append-only logs. Accessing an existing store removes group/other permissions from its root, and tightens directories and files as they are written. Old descendants are not migrated recursively: a tightened root already stops other users from reaching them.
-
-Three limits on that guarantee, stated plainly because they are privacy limits.
-
-1. If chmod reports `EPERM`, `EROFS`, `EOPNOTSUPP` or `ENOSYS` — an immutable root, a foreign-owned root, or a mount without chmod support — reads stay available under the existing permissions, so owner-only traversal is **not** guaranteed. Fix ownership, mount support or permissions outside the plugin when that guarantee is required.
-2. The modes do not revoke handles that are already open, and they do not protect copies or hard links made outside the private root.
-3. On Windows the plugin changes no ACLs; privacy there depends entirely on the directory's existing ACL.
-
-A store root that is itself a symlink is refused; configure its real directory instead. Ancestors outside the store are left as they are.
-
 ## Detecting damage and choosing a recovery copy
 
 A successful rename publishes all the bytes the writer supplied. Those bytes
 can already contain damage. If a day file looks damaged, stop writers and
 preserve a private byte copy of the store, including its snapshots and audit
 files, before trying another write. A normal append can change the evidence.
-A snapshot copies the source bytes without validating the rows. The newest
-copy can therefore contain the same damage as the primary.
+Snapshots do not validate the rows they copy. The newest copy can therefore
+contain the same damage as the primary. In version 0.55.1 the writer also
+reserves the final undo name before writing the bytes. An interruption can
+leave a partial or empty copy that undo lists and can report as restored
+when the primary is missing. [#817](https://github.com/abogartz/opencode-self-improvement/pull/817)
+addresses publication for new copies. It cannot verify existing ones.
 
 ### What the current checks miss
 
@@ -52,7 +46,9 @@ snapshot. The restore reported success in both trials. Decoding the file as
 text had already made the two inputs indistinguishable. Searching decoded
 text for U+FFFD would also flag the valid row.
 
-The row count excludes blocked memories. It can be zero for an intact file.
+The malformed counter catches invalid timestamps after checking for `ts`,
+`type` and `scope`. A row missing one of those fields is skipped before
+the counter runs. The row count excludes blocked memories. It can be zero for an intact file.
 Comparing a parsed row with its newly formatted bytes also gives false
 alarms. Older rows can contain raw Windows paths inside quotes, and older
 writers can append fields after `esc=1`. Both forms can load correctly and
@@ -83,3 +79,15 @@ deletions, rejections and blocks. Stop if preservation or validation fails.
 Report omissions and possible loss of newer writes. Session undo can omit rows
 private to other repositories when the primary is missing. If no verified
 copy exists, report that and leave the files alone.
+
+## Store permissions
+
+On POSIX systems, new store directories use owner-only `0700` permissions and new files use `0600` (subject to a more restrictive umask) — including temporary replacements, snapshots, locks, status files and append-only logs. Accessing an existing store removes group/other permissions from its root, and tightens directories and files as they are written. Old descendants are not migrated recursively: a tightened root already stops other users from reaching them.
+
+Three limits on that guarantee, stated plainly because they are privacy limits.
+
+1. If chmod reports `EPERM`, `EROFS`, `EOPNOTSUPP` or `ENOSYS` — an immutable root, a foreign-owned root, or a mount without chmod support — reads stay available under the existing permissions, so owner-only traversal is **not** guaranteed. Fix ownership, mount support or permissions outside the plugin when that guarantee is required.
+2. The modes do not revoke handles that are already open, and they do not protect copies or hard links made outside the private root.
+3. On Windows the plugin changes no ACLs; privacy there depends entirely on the directory's existing ACL.
+
+A store root that is itself a symlink is refused; configure its real directory instead. Ancestors outside the store are left as they are.
