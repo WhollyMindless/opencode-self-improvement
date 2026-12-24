@@ -10,7 +10,7 @@ rule stay in the README.
 | --- | --- | --- |
 | `bun run typecheck` | inside the job named `lint` | yes, under that name |
 | `bun run lint` | `lint` | yes |
-| `bun run test` | `test`, re-run in `test-windows` | `test` yes; `test-windows` reports only |
+| `bun run test` and `bun run test:adapter-package` | `test` (Ubuntu) and `test-windows` (Windows) | both required |
 | — | `coverage` | reports only — no threshold |
 | `bun run test:e2e` | `smoke`, `smoke-stable`, `smoke-latest` | `smoke` only |
 | `bun run test:bun-floor` | `bun-floor` | reports separately for now |
@@ -59,7 +59,7 @@ its own release flow.
 
 The smoke jobs run the same suite and print the exact OpenCode CLI version.
 Three legs, three check names: `smoke` gates the compatibility baseline pin,
-OpenCode 2.0.26; `smoke-stable` is informational and gates the stable pin,
+OpenCode 2.0.26. The informational `smoke-stable` job tests the stable pin,
 OpenCode 2.4.1 — update that pin by PR. `smoke-latest` is informational and
 resolves the newest published build at run time from the npm `latest`
 dist-tag of `@opencode/cli-linux-x64`, so its build is whatever npm served
@@ -68,7 +68,7 @@ gated; a one-patch host drift lands on `smoke-latest` when it publishes.
 Before retiring the baseline, document the new minimum supported host and
 announce how long the existing coverage will remain.
 
-`e2e/` boots the **real opencode CLI** against each candidate in a fully isolated instance (fresh config, fresh db, fresh memory store, empty `HOME`) driven by a scripted OpenAI-compatible fake model — no API keys. It covers loading from the source tree and from the packed npm artifact installed runtime-deps-only, plus BDD flows for remember, recall, exact and near duplicates, ungrounded claims, and forget. Needs `opencode` on `PATH` locally, or set `OPENCODE_BIN`. A `test-windows` leg also runs the suite on Windows; it reports without gating merges.
+`e2e/` boots the **real opencode CLI** against each candidate in a fully isolated instance (fresh config, fresh db, fresh memory store, empty `HOME`) driven by a scripted OpenAI-compatible fake model — no API keys. It covers loading from the source tree and from the packed npm artifact installed runtime-deps-only, plus BDD flows for remember, recall, exact and near duplicates, ungrounded claims, and forget. Needs `opencode` on `PATH` locally, or set `OPENCODE_BIN`. All three terminal smoke jobs run on Ubuntu. The required `test-windows` job runs unit and adapter-package tests.
 
 ## The published surface is `package.json`
 

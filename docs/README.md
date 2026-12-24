@@ -21,11 +21,10 @@ is the map. A new document anywhere under `docs/` must gain a line below —
   supported version floor.
 - [Options and environment variables](reference/options.md) — users: every knob in one
   place, including what an invalid value does.
-- [Research flags](reference/flags.md) — users who want the why: the four flags that
-  encode a measured finding rather than a preference, and the evidence behind
-  each.
-- [Surfaces](reference/surfaces.md) — users: the four ways to see the same data, all
-  reading `memory_status` with no model call.
+- [Research flags](reference/flags.md) — capture, storage and recall safeguards,
+  their defaults and the evidence behind them.
+- [Surfaces](reference/surfaces.md) — terminal statistics, the chat report and
+  the browser editor.
 - [Troubleshooting, full list](reference/troubleshooting.md) — users: every problem and
   its fix, the common ones and the rarer ones.
 - [Export, import, and moving a store between machines](internals/export-import.md) —
