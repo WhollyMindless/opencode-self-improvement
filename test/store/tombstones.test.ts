@@ -53,6 +53,7 @@ import {
   rejectedFile,
 } from "../../src/store/tombstones/rejection.ts";
 import {
+  figureMatchMode,
   NEAR_FLOOR,
   removeTombstone,
   resetTombstoneCache,
@@ -591,11 +592,23 @@ describe("a near-match releases a changed value, not only a rewording", () => {
 });
 
 describe("persisted figure grammar", () => {
+  test("a grammar bump retires even empty unstamped signatures", () => {
+    // A future grammar could recognize words like ten and twenty.
+    expect(figureMatchMode({ num: [] }, "1")).toBe("standard");
+    expect(figureMatchMode({ num: [] }, "2")).toBe("exact_only");
+    expect(figureMatchMode({ num: ["hash"] }, "2")).toBe("exact_only");
+    expect(figureMatchMode({ num_v: "2", num: [] }, "2")).toBe("standard");
+    expect(figureMatchMode({}, "2")).toBe("standard");
+  });
+
   test("bump the persisted figure version when canonical tokens change", () => {
     expect([
       FIGURE_GRAMMAR_VERSION,
-      numericTokens("1,024 1.5. 007 1_000 E1,2 v1.2.3"),
-    ]).toEqual(["1", ["007", "1.5", "1024", "1_000", "e12", "v1.2.3"]]);
+      numericTokens("1,024 1.5. 007 1_000 E1,2 v1.2.3 -5 30%"),
+    ]).toEqual([
+      "1",
+      ["007", "1.5", "1024", "1_000", "30", "5", "e12", "v1.2.3"],
+    ]);
   });
   const claim = (value: string) =>
     `the production service limits daily audit records per archive to ${value}`;
@@ -679,7 +692,7 @@ describe("persisted figure grammar", () => {
         join(
           memoryRoot(),
           "evidence",
-          new Date().toISOString().slice(0, 10) + ".logfmt",
+          `${new Date().toISOString().slice(0, 10)}.logfmt`,
         ),
         "utf8",
       );
@@ -697,6 +710,8 @@ describe("persisted figure grammar", () => {
       pol: ["pos"],
     });
     expect((await findRejection(mode))?.kind).toBe("near");
+    const flipped = `${mode.replace("enable", "disable")} until 2029`;
+    expect((await probeRejection(flipped)).vetoed?.differs).toBe("polarity");
     expect(
       (await probeRejection(mode.replace("enable", "disable"))).vetoed?.differs,
     ).toBe("polarity");

@@ -136,11 +136,17 @@ export interface Tombstone {
   pol?: string[];
 }
 
-/** Unknown grammars can disagree even on which strings contain figures. */
-export function hasStaleFigures(t: Tombstone): boolean {
-  return t.num_v === undefined
-    ? !!t.num?.length
-    : t.num_v !== FIGURE_GRAMMAR_VERSION;
+/** Only v1 and the unstamped grammars are known to agree on the presence
+ *  of figures. A new grammar must establish that again before opting in. */
+export function figureMatchMode(
+  t: Pick<Tombstone, "num" | "num_v">,
+  version: string = FIGURE_GRAMMAR_VERSION,
+): "standard" | "presence_only" | "exact_only" {
+  if (t.num_v !== undefined)
+    return t.num_v === version ? "standard" : "exact_only";
+  if (t.num === undefined) return "standard";
+  if (version !== "1") return "exact_only";
+  return t.num.length ? "presence_only" : "standard";
 }
 
 function tokenHash(token: string): string {

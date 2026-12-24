@@ -4,7 +4,7 @@ import { memoryRoot } from "../../core/config/paths.ts";
 import { contentHash } from "../../telemetry/record.ts";
 import {
   differsIn,
-  hasStaleFigures,
+  figureMatchMode,
   NEAR_FLOOR,
   NEAR_MIN_SHARED,
   sketchOf,
@@ -78,12 +78,12 @@ export async function probeRejection(content: string): Promise<RejectionProbe> {
     if (t.sig.length < NEAR_MIN_SHARED) continue;
     const { score, shared } = jaccardShared(sig, t.sig);
     if (shared < NEAR_MIN_SHARED || score < NEAR_FLOOR) continue;
-    // The unstamped grammars both recognized digits. A different explicit
-    // version might also have changed which statements contain figures.
+    const mode = figureMatchMode(t);
     const incompatible =
-      hasStaleFigures(t) && (t.num_v !== undefined || values.num.length > 0);
+      mode === "exact_only" ||
+      (mode === "presence_only" && values.num.length > 0);
     const differs = incompatible
-      ? "figure_grammar"
+      ? (differsIn(values, { num: [], pol: t.pol ?? [] }) ?? "figure_grammar")
       : differsIn(values, { num: t.num ?? [], pol: t.pol ?? [] });
     if (differs) {
       if (!vetoed || score > vetoed.score)

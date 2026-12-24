@@ -28,9 +28,11 @@ New rejections in `rejected.logfmt` record the rules used to recognize numbers i
 
 **A reworded numeric rejection can get through after upgrade.** This applies even to a plain integer such as “30 days”. Older rows have no version. If both statements contain figures, the gate skips that near-match to avoid confusing separate values `1` and `024` with `1,024`. Reject the new wording to record it under the current rules. If either side has no figures, the usual overlap and polarity rules still apply to these older rows.
 
-A different explicit version may also disagree on what counts as a number. Those rows block only exact matches. When the gate allows a write after declining a strong match for incompatible rules, its `rejection_vetoed` receipt records `differs=figure_grammar`. This means the comparison was uncertain.
+A different explicit version may disagree on what counts as a number. Those rows block only exact matches. Version 1 shares the older rules for recognizing whether a statement contains figures. On a future version bump, even empty unstamped signatures default to exact matches only.
 
-The viewer counts readable rows across the store, regardless of filters. **Stale figures** includes nonempty signatures without a version and all incompatible explicit versions, even empty signatures. **Untracked figures** counts rows without a numeric signature. A tracked empty signature with no version counts as neither. Neither count reveals the hashes.
+When the gate allows a write, its `rejection_vetoed` receipt describes only the strongest declined match. The value `differs=figure_grammar` means that comparison was uncertain. A stronger numeric or polarity difference can hide another row’s grammar mismatch.
+
+The viewer counts readable rows across the store, regardless of filters. **Stale figures** includes nonempty signatures without a version and all incompatible explicit versions, even empty signatures. **Untracked figures** counts rows without a numeric signature. An empty signature with no version counts as stale only after a grammar bump. Neither count reveals the hashes.
 
 ## The file format, and what an import will believe
 
