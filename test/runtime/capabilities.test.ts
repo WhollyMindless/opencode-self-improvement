@@ -165,13 +165,32 @@ test("setup requires a directory port even when both lookups are absent", async 
   await expect(setupMemory(host, config)).rejects.toThrow("tools.directories");
 });
 
-test("a callable directory source can provide session lookup", async () => {
-  const { host } = new TestHost("callable");
-  host.tools.directories = Object.assign(() => {}, {
-    fromSession: async () => undefined,
+test("a callable directory source can enable session lookup during registration", async () => {
+  const d = new TestHost("callable");
+  let receiver: unknown;
+  async function fromSession(this: unknown) {
+    receiver = this;
+    return undefined;
+  }
+  const directories = Object.assign(() => {}, { fromSession });
+  Object.defineProperty(directories, "fromSession", {
+    get() {
+      if (!d.registration.calls.length) throw new Error("lookup not ready");
+      return fromSession;
+    },
   });
-  const runtime = await setupMemory(host, config);
-  await runtime.dispose();
+  d.host.tools.directories = directories;
+  const runtime = await d.start();
+  try {
+    await d.invoke("reader", "memory_forget", {
+      type: "learning",
+      scope: "archive",
+      reason: "Testing the directory lookup",
+    });
+    expect(receiver).toBe(directories);
+  } finally {
+    await runtime.dispose();
+  }
 });
 
 for (const key of [

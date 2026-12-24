@@ -152,10 +152,10 @@ and `lifecycle.register`, even when a degraded host registers nothing.
 must be callable if supplied. Directory lookup and identity events are independent.
 
 Some hosts attach APIs during registration. Once registration returns, setup
-requires a callable `dispose` and checks the types and allowed values of all
-non-capture declarations before starting capture or recording startup. It
-releases the lifecycle registration on a declaration mismatch. The contract
-provides no rollback for commands or tools already installed.
+requires a callable `dispose`, checks the optional directory methods and validates
+all non-capture declarations before starting capture or recording startup.
+A failed lookup check or declaration mismatch releases the registration.
+The contract provides no rollback for commands or tools already installed.
 
 Both compaction modes use `LifecycleHandlers.compact`. An omitted phase means
 `combined` and either `prepare` or `complete` means `split`. If registration

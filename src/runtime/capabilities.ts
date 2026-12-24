@@ -18,6 +18,12 @@ export function checkHostPorts(host: MemoryHost): void {
     (typeof directories !== "object" && typeof directories !== "function")
   )
     throw new Error("Memory host requires tools.directories");
+}
+
+/** Optional sources can become readable during lifecycle registration. */
+export function checkDirectoryLookups(
+  directories: MemoryHost["tools"]["directories"],
+): void {
   for (const key of ["fromTranscript", "fromSession"] as const) {
     const lookup = directories[key];
     if (lookup !== undefined && typeof lookup !== "function")

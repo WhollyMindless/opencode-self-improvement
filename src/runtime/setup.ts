@@ -29,6 +29,7 @@ import { harnessName, withHarness } from "../telemetry/harness.ts";
 import { assertAdapterApiVersion } from "../host/api-version.ts";
 import {
   checkDeclarations,
+  checkDirectoryLookups,
   checkHostPorts,
   compactionCheck,
 } from "./capabilities.ts";
@@ -250,6 +251,7 @@ async function setupAttributedMemory(
   };
   try {
     // Native APIs can appear during registration. Check before arming capture.
+    checkDirectoryLookups(host.tools.directories);
     const declared = host.capabilities;
     checkDeclarations(declared);
     compaction.verify(declared.compaction);
