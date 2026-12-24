@@ -566,6 +566,8 @@ test("refusal cap evicts the oldest suspension for one retry before re-suspendin
     await f.drive(sid, 2);
     expect(f.calls).toHaveLength(2);
     expect(refusalReasons()).toEqual(["quota_exhausted", "quota_exhausted"]);
+    await f.drive("other-999", 1);
+    expect(f.calls).toHaveLength(3);
   } finally {
     resetCaptureRefusals();
     await f.cleanup();

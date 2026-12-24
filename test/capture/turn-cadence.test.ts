@@ -8,6 +8,10 @@ import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { mkdirSync, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import {
+  recordSessionModel,
+  resetSessionModels,
+} from "../../src/capture/session-model.ts";
 import { resetCaptureCursors } from "../../src/capture/policy.ts";
 import { guarded } from "../../src/core/hooks.ts";
 import { resetState, session } from "../../src/core/state.ts";
@@ -28,6 +32,8 @@ import type { SessionUsage } from "../../src/host/observations.ts";
 import { registerHooks } from "../../src/runtime/events.ts";
 import {
   configureAutoCapture,
+  rememberRefusal,
+  resetCaptureRefusals,
   resetCaptureCooldowns,
   resetTurnCadenceState,
 } from "../../src/runtime/capture.ts";
@@ -70,7 +76,11 @@ afterEach(() => {
   removeStore(root);
 });
 
-function cadenceFixture(cadence: unknown, onGenerate?: () => Promise<void>) {
+function cadenceFixture(
+  cadence: unknown,
+  onGenerate?: () => Promise<void>,
+  beforeBind?: () => void,
+) {
   const dir = join(root, "project");
   mkdirSync(dir, { recursive: true });
   const identity = createSessionContext(
@@ -100,7 +110,14 @@ function cadenceFixture(cadence: unknown, onGenerate?: () => Promise<void>) {
     // undefined means the key is absent, which is what production sees
     // for an unconfigured user; the parse defaults that to on at 5.
     cadence === undefined ? {} : { captureEveryNTurns: cadence },
-    { instanceDir: dir, gateContext: identity.gateContext, guarded },
+    {
+      instanceDir: dir,
+      gateContext: (sid) => {
+        beforeBind?.();
+        return identity.gateContext(sid);
+      },
+      guarded,
+    },
   );
   return { capture, calls };
 }
@@ -401,6 +418,57 @@ describe("cadence state shared across registrations", () => {
     }
   });
 
+  test("a failed binding leaves the next fresh receipt free to capture", async () => {
+    let fail = true;
+    const f = cadenceFixture(1, undefined, () => {
+      if (fail) throw new Error("binding failed");
+    });
+    try {
+      expect(() =>
+        f.capture.onTurnCapture?.("writer", receipt("first")),
+      ).toThrow("binding failed");
+      fail = false;
+      await f.capture.onTurnCapture?.("writer", receipt("second"));
+      expect(f.calls).toHaveLength(1);
+    } finally {
+      await f.capture.cleanup?.();
+    }
+  });
+
+  test("a burst drains back to bounded cadence history without another arrival", async () => {
+    const f = cadenceFixture(1);
+    function tick(i: number) {
+      const sid = `burst-${i}`;
+      // Keep each pass on the synchronous refusal path, before transcript I/O.
+      recordSessionModel(sid, { providerID: "fixture", id: "capture" });
+      rememberRefusal(sid, {
+        ref: "fixture/capture",
+        reason: "quota_exhausted",
+        at: Date.now(),
+      });
+      return f.capture.onTurnCapture?.(sid, {
+        ...receipt("first"),
+        sessionID: sid,
+      });
+    }
+    try {
+      // No yield until all passes own their entries.
+      const passes = Array.from({ length: 2002 }, (_, i) => tick(i));
+      expect(passes.every(Boolean)).toBe(true);
+      await Promise.all(passes);
+      // A recent replay is suppressed. The oldest receipt was evicted.
+      expect(tick(1000)).toBeUndefined();
+      const retry = tick(999);
+      expect(retry).toBeDefined();
+      await retry;
+      expect(f.calls).toHaveLength(0);
+    } finally {
+      resetSessionModels();
+      resetCaptureRefusals();
+      await f.capture.cleanup?.();
+    }
+  });
+
   test("cadence eviction preserves an in-flight pass across registrations", async () => {
     const started = Promise.withResolvers<void>();
     const release = Promise.withResolvers<void>();
@@ -418,7 +486,7 @@ describe("cadence state shared across registrations", () => {
       expect(a.calls).toHaveLength(1);
 
       // One tick per session crosses the eviction threshold without firing.
-      for (let i = 0; i < 2001; i++) send(`other-${i}`, "first");
+      for (let i = 0; i < 2002; i++) send(`other-${i}`, "first");
       expect(send("other-0", "second")).toBeUndefined();
       // A later stage may coalesce two passes. Neither tick may dispatch one.
       expect(send("writer", "turn-3")).toBeUndefined();
