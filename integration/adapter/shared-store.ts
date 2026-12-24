@@ -17,7 +17,7 @@ assert(
 assert.equal("Bun" in globalThis, mode !== "exchange");
 // Keep the runner's spelling of Windows short paths across both runtimes.
 const work = process.argv[3];
-assert(work && isAbsolute(work));
+assert(work && isAbsolute(work), "expected an absolute work directory");
 assert.equal(process.env.OPENCODE_MEMORY_DIR, join(work, "shared-memory"));
 const directory = join(work, mode === "foreign" ? "other" : "project");
 const tools = new Map<string, MemoryTool>();
@@ -89,7 +89,10 @@ try {
       observedResults: [],
       appendSystem: (text) => system.push(text),
     });
-    const recall = await invoke("memory_recall", { query });
+    const recall = await invoke("memory_recall", {
+      query,
+      limit: Object.keys(facts).length,
+    });
     const expected = {
       exchange: ["juniper", "marigold"],
       restart: ["juniper", "marigold", "spruce", "violet"],
