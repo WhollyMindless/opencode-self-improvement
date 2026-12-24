@@ -18,6 +18,7 @@ import {
 import { sessionIdentityEvent, sessionUsageEvent } from "./observations.ts";
 import {
   compactDeliveries,
+  containsAdmission,
   fallbackPrompt,
   injectMetadataRelevance,
   latestPrompt,
@@ -53,8 +54,7 @@ export function createOpenCodeLifecycle(
     async register(handlers) {
       const controller = new AbortController();
       const deliveredRelevance: RelevanceDeliveries = new Map();
-      const pending = new Set<ContextEvent>();
-      const superseded = new WeakSet<ContextEvent>();
+      const pending = new Map<ContextEvent, unknown>();
       const compacting = new Map<string, number>();
       const hooks: Array<{ dispose?: () => Promise<void> | void }> = [];
       let cleanup: Promise<void> | undefined;
@@ -118,26 +118,47 @@ export function createOpenCodeLifecycle(
             };
             // A context overlapping compaction cannot repopulate old history.
             const sid = event.sessionID;
-            if (sid && !compacting.has(sid)) pending.add(event);
+            if (sid && compacting.has(sid)) event.replayOnly = true;
+            else if (sid) {
+              // A shorter snapshot can arrive after a longer one starts.
+              // Prefer transcript order when the longer one contains both.
+              for (const [other, messages] of pending) {
+                if (
+                  other.sessionID === sid &&
+                  prompt &&
+                  other.promptID !== prompt.id &&
+                  !other.replayOnly &&
+                  containsAdmission(messages, prompt.id)
+                ) {
+                  event.replayOnly = true;
+                  break;
+                }
+              }
+              pending.set(event, raw?.messages);
+            }
             try {
               await handlers.context(event);
-              if (pending.has(event) && event.relevance !== undefined) {
+              if (
+                pending.has(event) &&
+                !event.replayOnly &&
+                event.relevance !== undefined
+              ) {
                 // Insertion order identifies older requests still reading this
                 // session. They can replay history but must not prune it.
-                for (const earlier of pending) {
+                for (const earlier of pending.keys()) {
                   if (earlier === event) break;
-                  if (earlier.sessionID === sid) superseded.add(earlier);
+                  if (earlier.sessionID === sid) earlier.replayOnly = true;
                 }
               }
             } finally {
               if (!pending.delete(event)) {
                 event.relevance = undefined;
-                superseded.add(event);
+                event.replayOnly = true;
               }
             }
             // render replaces the two collections on the session object.
             const saved = sid && deliveredRelevance.get(sid);
-            const ledger = superseded.has(event)
+            const ledger = event.replayOnly
               ? new Map(sid && saved ? [[sid, { ...saved }]] : [])
               : deliveredRelevance;
             injectMetadataRelevance(
@@ -146,7 +167,7 @@ export function createOpenCodeLifecycle(
               event.sessionID,
               ledger,
               event.isRelevanceLive,
-              event.resumedFromPrompt,
+              event.resumedFromPrompt || event.freshPrompt,
             );
           }),
         );
@@ -168,8 +189,11 @@ export function createOpenCodeLifecycle(
             const sessionID = string(raw?.sessionID);
             compactDeliveries(deliveredRelevance, sessionID);
             if (sessionID) {
-              for (const event of pending)
-                if (event.sessionID === sessionID) pending.delete(event);
+              for (const event of pending.keys())
+                if (event.sessionID === sessionID) {
+                  event.replayOnly = true;
+                  pending.delete(event);
+                }
               compacting.set(sessionID, (compacting.get(sessionID) ?? 0) + 1);
             }
             try {

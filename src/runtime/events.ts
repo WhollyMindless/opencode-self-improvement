@@ -284,7 +284,9 @@ export async function registerHooks(
         // this hot path.
         if (typeof sid === "string") bindSessionProvisional(sid, instanceDir);
         const selected =
-          typeof sid === "string" && event.promptText !== undefined
+          !event.replayOnly &&
+          typeof sid === "string" &&
+          event.promptText !== undefined
             ? sessions.selectPrompt(
                 sid,
                 event.promptText,
@@ -292,20 +294,15 @@ export async function registerHooks(
                 !!event.metadataTransport,
               )
             : undefined;
-        try {
-          if (event.appendSystem || event.metadataTransport)
-            event.isRelevanceLive = await sessions.deliver(
-              sid,
-              event.appendSystem ?? (() => {}),
-              !event.metadataTransport,
-              selected?.digestOnly,
-            );
-        } finally {
-          selected?.release?.();
-        }
-        // Another prompt may have arrived during delivery. Replay only
-        // validated history when the new block belongs to a different turn.
-        const current = !selected || selected.current();
+        if (event.appendSystem || event.metadataTransport)
+          event.isRelevanceLive = await sessions.deliver(
+            sid,
+            event.appendSystem ?? (() => {}),
+            !event.metadataTransport,
+            event.replayOnly || selected?.digestOnly,
+          );
+        const current = !event.replayOnly && (!selected || selected.current());
+        event.freshPrompt = current && selected?.fresh;
         event.relevance = current ? sessions.relevance(sid) : "";
         event.resumedFromPrompt = current && !!selected?.resumed;
         event.revalidateRelevance =

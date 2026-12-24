@@ -671,6 +671,264 @@ describe("prompt cache transport persisted-state regressions", () => {
     seed(BETA, "zebra migration uses the atlas");
   }
 
+  test.each([false, true])(
+    "queued fallback waits for its visible prompt (ids %p)",
+    async (ids) => {
+      seedTopics();
+      const loaded = await loadPlugin(liveRoot);
+      const sid = "ses-visible-fallback";
+      const turn = async (text: string, id: string) => {
+        const message = userMessage(id, text);
+        if (!ids) delete message.id;
+        await loaded.sessionHooks.prompt({
+          sessionID: sid,
+          messageID: message.id,
+          prompt: { text },
+          metadata: {},
+        });
+        return message;
+      };
+      try {
+        const a = await turn("alpha guidance", "u1");
+        const first = await send(loaded, sid, [a]);
+        expect(JSON.stringify(first.system)).toContain("old instructions");
+        const b = await turn("zebra migration", "u2");
+        const previous = [a, ...toolStep("read")];
+        const during = await send(loaded, sid, previous);
+        expect(during.system).toEqual(first.system);
+        expect(
+          JSON.stringify(await send(loaded, sid, [...previous, b])),
+        ).toContain("atlas");
+      } finally {
+        await loaded.cleanup();
+      }
+    },
+  );
+
+  test("after compaction an unmarked turn can lose its ID and still own its memory", async () => {
+    seedTopics();
+    const loaded = await loadPlugin(liveRoot);
+    const sid = "ses-noid-compact";
+    try {
+      const a = await admit(loaded, sid, "alpha guidance", "a");
+      const history = [userMessage("a", "alpha guidance", a.metadata)];
+      await send(loaded, sid, history);
+      await loaded.sessionHooks.compaction({
+        sessionID: sid,
+        messages: history,
+        system: [],
+      });
+      const raw = [userMessage("summary", "summary")];
+      for (const [id, text, needle] of [
+        ["b", "zebra migration", "atlas"],
+        ["c", "alpha guidance", "old instructions"],
+      ]) {
+        await admit(loaded, sid, text, id);
+        const visible = userMessage(id, text);
+        delete visible.id;
+        raw.push(visible);
+        const result = await send(loaded, sid, raw);
+        expect(JSON.stringify(result.system)).toContain(needle);
+        expect(await send(loaded, sid, raw)).toEqual(result);
+      }
+    } finally {
+      await loaded.cleanup();
+    }
+  });
+
+  test("a queued turn preserves the current prompt's correction hold", async () => {
+    seedTopics();
+    const loaded = await loadPlugin(liveRoot);
+    const sid = "ses-queue-correction";
+    try {
+      const a = await admit(loaded, sid, "alpha guidance", "a");
+      const history = [userMessage("a", "alpha guidance", a.metadata)];
+      const first = await send(loaded, sid, history);
+      expect(JSON.stringify(first.messages)).toContain("old instructions");
+      await admit(loaded, sid, "zebra migration", "b");
+      await loaded["tool.execute.after"](
+        {
+          tool: "grep",
+          sessionID: sid,
+          callID: "fix",
+          args: { pattern: "alpha" },
+        },
+        { output: "1 match" },
+      );
+      const update = await loaded.tools.memory_update.execute(
+        {
+          type: "pattern",
+          scope: "security",
+          query: "alpha guidance",
+          content: "alpha guidance uses corrected instructions",
+        },
+        { sessionID: sid, id: "fix" },
+      );
+      expect(update.content).toStartWith("Updated pattern");
+      const tool = await send(loaded, sid, [...history, ...toolStep("fix")]);
+      expectAppended(first.messages, tool.messages);
+      expect(JSON.stringify(tool)).not.toContain("atlas");
+    } finally {
+      await loaded.cleanup();
+    }
+  });
+
+  test.each([false, true])(
+    "extra host text cannot change the admitted topic (queued %p)",
+    async (queued) => {
+      seedTopics();
+      const loaded = await loadPlugin(liveRoot);
+      const sid = "ses-extra-text";
+      try {
+        const history: Message[] = [];
+        if (queued) {
+          const prior = await admit(loaded, sid, "unrelated", "prior");
+          history.push(userMessage("prior", "unrelated", prior.metadata));
+          await send(loaded, sid, history);
+          history.push(reply("previous"));
+        }
+        const a = await admit(loaded, sid, "alpha guidance", "a");
+        const question = userMessage("a", "alpha guidance", a.metadata);
+        question.content = [
+          textPart("alpha guidance"),
+          textPart("zebra migration"),
+        ];
+        history.push(question);
+        const first = await send(loaded, sid, history);
+        expect(JSON.stringify(first.messages)).toContain("old instructions");
+        expect(JSON.stringify(first.messages)).not.toContain("atlas");
+        await admit(loaded, sid, "unrelated", "b");
+        const tool = await send(loaded, sid, [...history, ...toolStep("read")]);
+        expectAppended(first.messages, tool.messages);
+        expect(JSON.stringify(tool)).not.toContain("atlas");
+      } finally {
+        await loaded.cleanup();
+      }
+    },
+  );
+
+  test("a different session cannot supersede a context with the same prompt id", async () => {
+    seedTopics();
+    const loaded = await loadPlugin(liveRoot);
+    const a = await admit(loaded, "ses-a", "alpha guidance", "u1");
+    const b = await admit(loaded, "ses-b", "zebra migration", "u1");
+    const load = storeFiles.loadWithBlocks;
+    let other: Awaited<ReturnType<typeof send>> | undefined;
+    const read = spyOn(storeFiles, "loadWithBlocks").mockImplementationOnce(
+      async () => {
+        const snapshot = await load();
+        other = await send(loaded, "ses-b", [
+          userMessage("u1", "zebra migration", b.metadata),
+        ]);
+        return snapshot;
+      },
+    );
+    try {
+      const history = [userMessage("u1", "alpha guidance", a.metadata)];
+      const first = await send(loaded, "ses-a", history);
+      expect(JSON.stringify(other?.messages)).toContain("atlas");
+      expect(JSON.stringify(first.messages)).toContain("old instructions");
+      expect(JSON.stringify(first.messages)).not.toContain("atlas");
+      expectAppended(
+        first.messages,
+        (await send(loaded, "ses-a", [...history, ...toolStep("read")]))
+          .messages,
+      );
+    } finally {
+      read.mockRestore();
+      await loaded.cleanup();
+    }
+  });
+
+  test("a first marked delivery survives a trailing notice", async () => {
+    seedTopics();
+    const loaded = await loadPlugin(liveRoot);
+    const sid = "ses-notice-first";
+    try {
+      const b = await admit(loaded, sid, "zebra migration", "u2");
+      const question = userMessage("u2", "zebra migration", b.metadata);
+      const history = [
+        question,
+        userMessage("notice", "background task finished"),
+      ];
+      const first = await send(loaded, sid, history);
+      expect(JSON.stringify(first.messages[0])).toContain("atlas");
+      expect(first.messages[1]).toEqual(history[1]);
+      expect(await send(loaded, sid, history)).toEqual(first);
+    } finally {
+      await loaded.cleanup();
+    }
+  });
+
+  test("an older prefix arriving during the new prompt's read cannot displace it", async () => {
+    seedTopics();
+    const loaded = await loadPlugin(liveRoot);
+    const sid = "ses-reverse";
+    const a = await admit(loaded, sid, "alpha guidance", "u1");
+    const history = [userMessage("u1", "alpha guidance", a.metadata)];
+    const first = await send(loaded, sid, history);
+    history.push(...toolStep("read"));
+    const b = await admit(loaded, sid, "zebra migration", "u2");
+    const next = [...history, userMessage("u2", "zebra migration", b.metadata)];
+    const load = storeFiles.loadWithBlocks;
+    let previous: Awaited<ReturnType<typeof send>> | undefined;
+    const read = spyOn(storeFiles, "loadWithBlocks").mockImplementationOnce(
+      async () => {
+        const snapshot = await load();
+        previous = await send(loaded, sid, history);
+        return snapshot;
+      },
+    );
+    try {
+      const current = await send(loaded, sid, next);
+      expect(previous?.messages).toEqual([
+        ...first.messages,
+        ...history.slice(1),
+      ]);
+      expect(JSON.stringify(current.messages.at(-1))).toContain("atlas");
+      expect(await send(loaded, sid, next)).toEqual(current);
+    } finally {
+      read.mockRestore();
+      await loaded.cleanup();
+    }
+  });
+
+  test("a request during the compaction anchor read cannot spend a waiting id", async () => {
+    seedTopics();
+    const loaded = await loadPlugin(liveRoot);
+    const sid = "ses-fence";
+    const a = await admit(loaded, sid, "alpha guidance", "u1");
+    const history = [userMessage("u1", "alpha guidance", a.metadata)];
+    await send(loaded, sid, history);
+    history.push(...toolStep("tool"));
+    const b = await admit(loaded, sid, "zebra migration", "u2");
+    const next = [...history, userMessage("u2", "zebra migration", b.metadata)];
+    const load = storeFiles.loadAll;
+    let overlapping: Awaited<ReturnType<typeof send>> | undefined;
+    const read = spyOn(storeFiles, "loadAll").mockImplementationOnce(
+      async (...args) => {
+        const snapshot = await load(...args);
+        overlapping = await send(loaded, sid, next);
+        return snapshot;
+      },
+    );
+    try {
+      await loaded.sessionHooks.compaction({
+        sessionID: sid,
+        messages: history,
+        system: [],
+      });
+      expect(overlapping?.messages).toEqual(next);
+      expect((await send(loaded, sid, history)).messages).toEqual(history);
+      expect(
+        JSON.stringify((await send(loaded, sid, next)).messages.at(-1)),
+      ).toContain("atlas");
+    } finally {
+      read.mockRestore();
+      await loaded.cleanup();
+    }
+  });
+
   test.each(["withdrawal", "reload"])(
     "an unmarked prompt cannot put its relevance on a previous prompt after %s",
     async (scenario) => {
@@ -719,36 +977,39 @@ describe("prompt cache transport persisted-state regressions", () => {
     await loaded.cleanup();
   });
 
-  test("a queued prompt cannot change the active tool request before it appears", async () => {
-    seedTopics();
-    const loaded = await loadPlugin(liveRoot);
-    const sid = "ses-queued-topic";
-    try {
-      const a = await admit(loaded, sid, "alpha guidance", "u1");
-      const history = [userMessage("u1", "alpha guidance", a.metadata)];
-      const first = await send(loaded, sid, history);
-      expect(JSON.stringify(first.messages)).toContain("old instructions");
-      const b = await admit(loaded, sid, "zebra migration", "u2");
-      history.push(...toolStep("tool1"));
-      const tool = await send(loaded, sid, history);
-      expect(tool.system).toEqual(first.system);
-      expect(tool.messages).toEqual([...first.messages, ...history.slice(1)]);
-      expect(JSON.stringify(tool)).not.toContain("atlas");
-      expect(await send(loaded, sid, history)).toEqual(tool);
-
-      history.push(
-        reply("a2"),
-        userMessage("u2", "zebra migration", b.metadata),
-      );
-      const next = await send(loaded, sid, history);
-      expect(next.system).toEqual(first.system);
-      expectAppended(tool.messages, next.messages);
-      expect(JSON.stringify(next.messages.at(-1))).toContain("atlas");
-      expect(await send(loaded, sid, history)).toEqual(next);
-    } finally {
-      await loaded.cleanup();
-    }
-  });
+  test.each(["queue", "steer"])(
+    "%s delivers the new topic only when its prompt appears",
+    async (mode) => {
+      seedTopics();
+      const loaded = await loadPlugin(liveRoot);
+      const sid = "ses-queued-topic";
+      try {
+        const a = await admit(loaded, sid, "alpha guidance", "u1");
+        const history = [userMessage("u1", "alpha guidance", a.metadata)];
+        const first = await send(loaded, sid, history);
+        expect(JSON.stringify(first.messages)).toContain("old instructions");
+        const b = await admit(loaded, sid, "zebra migration", "u2");
+        history.push(...toolStep("tool1"));
+        const prefix = [...first.messages, ...history.slice(1)];
+        if (mode === "queue") {
+          const tool = await send(loaded, sid, history);
+          expect(tool.system).toEqual(first.system);
+          expect(tool.messages).toEqual(prefix);
+          expect(JSON.stringify(tool)).not.toContain("atlas");
+          expect(await send(loaded, sid, history)).toEqual(tool);
+          history.push(reply("a2"));
+        }
+        history.push(userMessage("u2", "zebra migration", b.metadata));
+        const next = await send(loaded, sid, history);
+        expect(next.system).toEqual(first.system);
+        expectAppended(prefix, next.messages);
+        expect(JSON.stringify(next.messages.at(-1))).toContain("atlas");
+        expect(await send(loaded, sid, history)).toEqual(next);
+      } finally {
+        await loaded.cleanup();
+      }
+    },
+  );
 
   test.each(["first", "tool", "verified"])(
     "a queued admission preserves the %s request during a context read",

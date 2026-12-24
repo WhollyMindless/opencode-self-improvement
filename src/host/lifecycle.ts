@@ -42,6 +42,10 @@ export interface ContextEvent {
    * check each prior delivery, even when the current epoch did not change.
    */
   revalidateRelevance?: boolean;
+  /** Overlapping snapshot that may replay history but cannot select a new turn. */
+  replayOnly?: boolean;
+  /** This request is the first appearance of a waiting, marked prompt. */
+  freshPrompt?: boolean;
   /** Visible user turn, with or without relevance metadata. */
   promptID?: string;
   promptText?: string;

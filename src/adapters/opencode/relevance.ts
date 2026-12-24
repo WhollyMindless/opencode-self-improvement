@@ -76,6 +76,13 @@ function isEligibleAdmission(message: unknown): boolean {
 
 // OpenCode also sends background completions as unmarked user messages.
 // Only a prompt with its own admission marker can own relevance.
+export function containsAdmission(messages: unknown, id: string): boolean {
+  return (
+    Array.isArray(messages) &&
+    messages.some((m) => m?.id === id && isEligibleAdmission(m))
+  );
+}
+
 function latestAdmission(messages: unknown): number {
   return Array.isArray(messages)
     ? messages.findLastIndex(isEligibleAdmission)
@@ -152,6 +159,7 @@ export function fallbackPrompt(messages: unknown) {
   const message = messages.findLast(
     (m) => objectRecord(m)?.role === "user" && !isRelevanceUpdate(m),
   );
+  if (!message) return;
   return {
     id: typeof message?.id === "string" ? message.id : undefined,
     text: messageText(message),
@@ -225,7 +233,7 @@ function render(
   current: string,
   session: SessionDeliveries,
   isLive: (text: string) => boolean,
-  resumedFromPrompt: boolean,
+  canSettleOwner: boolean,
 ): unknown[] {
   // Only retain deliveries that still belong to the reconstructed history.
   const previous = session.prompts;
@@ -246,8 +254,8 @@ function render(
   let shown = "";
   let anchor = "";
   let offset = 0;
-  // An unmarked prompt and a background notice look alike. Only a cold
-  // resume can establish that the current block belongs to the older prompt.
+  // A notice may follow the owner's first delivery. A confirmed admission
+  // or cold resume can settle it, but later updates must stay detached.
   const detached =
     messages.findLastIndex((m) => objectRecord(m)?.role === "user") !== owner;
 
@@ -261,7 +269,7 @@ function render(
     }
     const settle =
       index === messages.length - 1 ||
-      (detached && resumedFromPrompt && index === owner && sent === undefined);
+      (detached && canSettleOwner && index === owner && sent === undefined);
     let text = settle ? current : "";
     // Relevance already in the conversation needs no second copy.
     if (text === shown) text = "";
@@ -321,7 +329,7 @@ export function injectMetadataRelevance(
   sessionID: string | undefined,
   deliveries: RelevanceDeliveries,
   isLive: (text: string) => boolean = () => false,
-  resumedFromPrompt = false,
+  canSettleOwner = false,
 ): void {
   if (!Array.isArray(rawMessages)) return;
   let outgoing = withoutGenerated(rawMessages);
@@ -339,14 +347,7 @@ export function injectMetadataRelevance(
     const valid = (text: string) =>
       text === "" || text === current || isLive(text);
     const history = outgoing;
-    outgoing = render(
-      history,
-      owner,
-      current,
-      session,
-      valid,
-      resumedFromPrompt,
-    );
+    outgoing = render(history, owner, current, session, valid, canSettleOwner);
     // Apply eviction to this request as well as to any retry of it. If a
     // removed block was the only copy of current relevance, append it anew.
     if (
@@ -368,7 +369,7 @@ export function injectMetadataRelevance(
         current,
         session,
         valid,
-        resumedFromPrompt,
+        canSettleOwner,
       );
     }
   }

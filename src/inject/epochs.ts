@@ -30,6 +30,7 @@ import { currentHarness } from "../telemetry/harness.ts";
 import { readLedger } from "../telemetry/ledger.ts";
 import {
   captureEvidenceContext,
+  contentHash,
   type EvidenceContext,
   record,
 } from "../telemetry/record.ts";
@@ -291,11 +292,12 @@ export function createInjectionEpochs({
   // that compaction discarded, even if both prompts have the same text.
   const latestPrompt = new Map<
     string,
-    { text: string; id?: string; active: number }
+    { text: string; id?: string; visible: boolean }
   >();
-  // Admission can precede a compaction. Keep only the IDs that haven't
-  // appeared in context yet, never their pre-compaction relevance.
-  const waiting = new Map<string, Set<string>>();
+  // Keep only identities across compaction, never old relevance. Hosts
+  // without prompt IDs can confirm a queued turn by its visible text.
+  type Admission = { fingerprint: string; length: number };
+  const waiting = new Map<string, Map<string, Admission>>();
   // Compaction can resume a tool loop without another prompt. Its first
   // delivery starts a new frontier, never a relevance epoch or a ledger hit.
   const postCompact = new Map<string, { hold?: DigestHold }>();
@@ -1102,46 +1104,56 @@ export function createInjectionEpochs({
     // Setup touches the LRU at the same points as identity/usage handling.
     touch: (sid: string): void => sessions.touch(sid),
     async prompt(sid: string, text: string, id?: string): Promise<void> {
-      // The next context carries the queued prompt's own text and id.
-      // Let a request already reading the store finish with its visible turn.
-      if (id) {
-        const ids = waiting.get(sid) ?? new Set<string>();
-        ids.add(id);
-        if (ids.size > 64) ids.delete(ids.values().next().value!);
-        waiting.set(sid, ids);
-        if (latestPrompt.get(sid)?.active || postCompact.has(sid)) return;
+      // Do not change a confirmed turn until the host actually sends
+      // its successor. A legacy host without messages still scores here.
+      const last = latestPrompt.get(sid);
+      if (id || last?.visible) {
+        const keys = waiting.get(sid) ?? new Map<string, Admission>();
+        const fingerprint = contentHash(text);
+        keys.set(id ? "id:" + id : "text:" + fingerprint, {
+          fingerprint,
+          length: text.length,
+        });
+        if (keys.size > 64) keys.delete(keys.keys().next().value!);
+        waiting.set(sid, keys);
+        if (last || postCompact.has(sid)) return;
       }
       postCompact.delete(sid);
-      latestPrompt.set(sid, { text, id, active: 0 });
+      latestPrompt.set(sid, { text, id, visible: false });
       await refreshEpoch(sid);
     },
-    // A queued prompt may already own the session while the host is still
-    // sending tool results for an earlier prompt. Score the visible owner.
     selectPrompt(sid: string, text: string, id?: string, marked = true) {
       const last = latestPrompt.get(sid);
-      const fresh = !!id && !!waiting.get(sid)?.delete(id);
-      if (fresh) postCompact.delete(sid);
-      const hidden = {
-        resumed: false,
-        current: () => false,
-        digestOnly: true,
-        release: undefined,
-      };
-      if (postCompact.has(sid)) return hidden;
-      if (!marked && !fresh) {
-        if (!last?.id) return;
-        if (last.id !== id && last.text !== text) return hidden;
-        id = last.id;
+      const keys = waiting.get(sid);
+      let key = id && "id:" + id;
+      if (!marked && keys?.size && (!key || !keys.has(key))) {
+        // A rebuilt history may omit or replace the original ID. Use the
+        // text only to recognize an admission, never to recover old bytes.
+        const fingerprint = contentHash(text);
+        key = [...keys].findLast(
+          ([, entry]) => entry.fingerprint === fingerprint,
+        )?.[0];
       }
-      const turn =
-        last && (!id || last.id === id) ? last : { text, id, active: 0 };
+      const admitted = key ? keys?.get(key) : undefined;
+      const fresh = admitted !== undefined;
+      if (key && fresh) keys?.delete(key);
+      if (keys?.size === 0) waiting.delete(sid);
+      if (fresh) postCompact.delete(sid);
+      const same =
+        last && ((!!id && id === last.id) || (!marked && last.text === text));
+      if (postCompact.has(sid) || (!marked && !fresh && !same))
+        return { current: () => false, digestOnly: true };
+      // Keep admission text stable when a host adds parts to the message.
+      if (admitted && text[admitted.length] === "\n") {
+        const prefix = text.slice(0, admitted.length);
+        if (contentHash(prefix) === admitted.fingerprint) text = prefix;
+      }
+      const turn = same ? last : { text, id, visible: true };
+      turn.visible = true;
       latestPrompt.set(sid, turn);
-      turn.active++;
       return {
-        release: () => {
-          turn.active--;
-        },
         digestOnly: false,
+        fresh: marked && fresh,
         resumed: marked && !last && !fresh,
         current: () =>
           latestPrompt.get(sid) === turn &&
