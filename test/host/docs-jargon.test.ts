@@ -98,18 +98,17 @@ function check(file: string, source: string) {
     const line = source.slice(0, hit.index).split("\n").length;
     missing.push(`${file}:${line} ${term}`);
   }
-  // Token senses are a separate review signal even if the first use is defined.
-  const usage =
-    /\b(?:input|output|completion|prompt|reasoning|billing|capture|generated|estimated|per|[0-9]+[km]?)[\s-]+tokens?\b|\btokens\s+(?:per\s+request|used:\s*\d+)\b|\btokens?\s+(?:budget|count|usage|cost|estimate|limit|billing|\((?:a |an )?(?:billing unit|unit of text|piece of text))\b/i;
+  // Count each credential phrase once. In "access tokens per request",
+  // the same occurrence must not also supply the model-usage signal.
   const credential =
-    /\b(?:access|api|auth|authentication|bearer|login|secret|viewer|startup)[\s-]+tokens?\b|\btokens?\s+(?:authentication|as credentials?|to log in|\((?:a |an )?(?:credential|secret|access key))\b/i;
-  // A session can report model usage or require a sign-in credential.
-  const modelUsage =
-    usage.test(text) || /\breported\s+session\s+tokens?\b/i.test(text);
-  const credentials =
-    credential.test(text) ||
-    /\bsession\s+tokens?\s+(?:expires?|to sign in)\b/i.test(text);
-  return { missing, mixed: modelUsage && credentials };
+    /\b(?:access|api|auth|authentication|bearer|login|secret|viewer|startup)[\s-]+tokens?\b|\bsession\s+tokens?\s+(?:expires?|to sign in|in (?:the |a )?headers?)\b|\btokens?\s+(?:authentication|as credentials?|to log in|\((?:a |an )?(?:credential|secret|access key))\b/gi;
+  const rest = text.replace(credential, "#");
+  const usage =
+    /\b(?:input|output|completion|prompt|reasoning|billing|capture|generated|estimated|per|[0-9]+[km]?)[\s-]+tokens?\b|\btokens\s+(?:per\s+request\b|used\s*(?::\s*\d+\b|\|))|\btokens?\s+(?:budget|count|usage|cost|estimate|limit|billing|\((?:a |an )?(?:billing unit|unit of text|piece of text))\b/i;
+  const sessionUsage =
+    /\breported\s+session\s+tokens?\b|\bsession\s+tokens?\b[^.!?\n]{0,40}\b(?:usage|estimates?|billing|costs?)\b/i;
+  const mixed = rest !== text && (usage.test(rest) || sessionUsage.test(rest));
+  return { missing, mixed };
 }
 
 test("every glossary target names a term and explains it", () => {
@@ -198,6 +197,20 @@ test("mixed token senses count independently of first use", () => {
     missing: [],
     mixed: true,
   });
+});
+
+test.each([
+  ["Send access tokens per request. Send API tokens per request.", false],
+  ["Send access tokens per request. Count input tokens.", true],
+  ["Count input tokens. Send your session token in the header.", true],
+  ["Send a bearer token.\n\n| Tokens used | 5 |", true],
+  [
+    "Track harness activity, session tokens and capture estimates. Use a bearer token to sign in.",
+    true,
+  ],
+  ["Send your session tokens in the header.", false],
+])("distinguishes token contexts in %s", (text, mixed) => {
+  expect(check("README.md", text).mixed).toBe(mixed);
 });
 
 const files = [
