@@ -220,11 +220,15 @@ const turnCadenceState = new Map<string, TurnCadenceEntry>();
 function turnCadenceEntry(sid: string): TurnCadenceEntry {
   let entry = turnCadenceState.get(sid);
   if (!entry) {
-    // Sessions churn and a long-lived server must not grow one entry per
-    // session forever; oldest-inserted go first (the cooldown's rule).
+    // Evict the oldest idle entries. A running pass still owns its flag
+    // and the receipts marked seen while it runs, across all registrations.
     if (turnCadenceState.size > 2000) {
-      for (const k of [...turnCadenceState.keys()].slice(0, 1000))
+      let removed = 0;
+      for (const [k, candidate] of turnCadenceState) {
+        if (candidate.inFlight) continue;
         turnCadenceState.delete(k);
+        if (++removed === 1000) break;
+      }
     }
     entry = {
       count: 0,
@@ -258,7 +262,7 @@ const refusedModels = new Map<string, RefusalEntry>();
 // reuses the cooldown's, the only backoff window this repo has.
 const RATE_LIMIT_BACKOFF_MS = CAPTURE_COOLDOWN_MS;
 
-function rememberRefusal(sid: string, entry: RefusalEntry): void {
+export function rememberRefusal(sid: string, entry: RefusalEntry): void {
   // Sessions churn and a long-lived server must not grow one entry per
   // session forever; oldest-inserted go first (the cooldown's rule).
   if (refusedModels.size > 2000) {
@@ -1895,11 +1899,11 @@ export function configureAutoCapture(
           if (entry.inFlight) return;
           entry.count += 1;
           if (entry.count % captureEveryNTurns !== 0) return;
-          entry.inFlight = true;
           // Same sync freeze as the other triggers: the gate context is
           // resolved before the first await, so a session move mid-pass
           // cannot re-stamp receipts.
           const opGate = bindCapture(sid);
+          entry.inFlight = true;
           return track(
             runPass(sid, "turn", opGate).finally(() => {
               entry.inFlight = false;

@@ -70,7 +70,7 @@ afterEach(() => {
   removeStore(root);
 });
 
-function cadenceFixture(cadence: unknown) {
+function cadenceFixture(cadence: unknown, onGenerate?: () => Promise<void>) {
   const dir = join(root, "project");
   mkdirSync(dir, { recursive: true });
   const identity = createSessionContext(
@@ -87,6 +87,7 @@ function cadenceFixture(cadence: unknown) {
     },
     async generateText(input) {
       calls.push(input);
+      if (onGenerate) await onGenerate();
       return JSON.stringify([
         { type: "context", scope: "batch", content: FACT, status: "settled" },
       ]);
@@ -395,6 +396,46 @@ describe("cadence state shared across registrations", () => {
       expect(a.calls).toHaveLength(1);
       expect(b.calls).toHaveLength(0);
     } finally {
+      await a.capture.cleanup?.();
+      await b.capture.cleanup?.();
+    }
+  });
+
+  test("cadence eviction preserves an in-flight pass across registrations", async () => {
+    const started = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const a = cadenceFixture(2, () => {
+      started.resolve();
+      return release.promise;
+    });
+    const b = cadenceFixture(2);
+    const send = (sid: string, id: string) =>
+      b.capture.onTurnCapture?.(sid, { ...receipt(id), sessionID: sid });
+    try {
+      await a.capture.onTurnCapture?.("writer", receipt("turn-1"));
+      const pass = a.capture.onTurnCapture?.("writer", receipt("turn-2"));
+      await Promise.race([started.promise, pass]);
+      expect(a.calls).toHaveLength(1);
+
+      // One tick per session crosses the eviction threshold without firing.
+      for (let i = 0; i < 2001; i++) send(`other-${i}`, "first");
+      expect(send("other-0", "second")).toBeUndefined();
+      // A later stage may coalesce two passes. Neither tick may dispatch one.
+      expect(send("writer", "turn-3")).toBeUndefined();
+      expect(send("writer", "turn-4")).toBeUndefined();
+      release.resolve();
+      await pass;
+      expect(a.calls.length + b.calls.length).toBe(1);
+      expect(ev(readEvidenceLog(), "auto_capture_start")).toHaveLength(1);
+
+      // Dropped receipts stay seen, and a fresh boundary still fires.
+      await send("writer", "turn-4");
+      await send("writer", "turn-5");
+      expect(b.calls).toHaveLength(0);
+      await send("writer", "turn-6");
+      expect(b.calls).toHaveLength(1);
+    } finally {
+      release.resolve();
       await a.capture.cleanup?.();
       await b.capture.cleanup?.();
     }
