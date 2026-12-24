@@ -272,7 +272,7 @@ function captureStateLines(c: CaptureHealth): string[] {
         "  auto-capture: switch_mismatch — captureOnCompact is on but autoCapture is false; nothing fires",
       ];
     case "on": {
-      // A cut is never erased by a later benign receipt: both alive
+      // A cut is never erased by a later benign receipt: all alive
       // renderings carry the window's cut count, the loss before the cap
       // note (severity before recency, as in the ranking below); the inert
       // branch names the same loss in its own sentence instead.
@@ -296,7 +296,7 @@ function captureStateLines(c: CaptureHealth): string[] {
         return [
           `  auto-capture: ${
             CAPTURE_REFUSAL_LINES[c.lastTerminal.reason as CaptureRefusalReason]
-          }`,
+          }${cutClause}`,
         ];
       if (
         c.lastTerminal &&
@@ -326,7 +326,7 @@ function captureStateLines(c: CaptureHealth): string[] {
         //      loss;
         //   4. nothing ran at all.
         // A completion anywhere in the window (a `capture_lag` receipt, a
-        // promoted row, a refusal) keeps the line alive above, and both
+        // promoted row, a refusal) keeps the line alive above, and all
         // alive renderings carry the window's `cutPasses` count there — a
         // later success no longer masks an earlier cut. This branch runs
         // only when the window holds no completion at all, so it names the
