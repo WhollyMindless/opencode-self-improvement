@@ -33,8 +33,8 @@ import { registerHooks } from "../../src/runtime/events.ts";
 import {
   configureAutoCapture,
   rememberRefusal,
-  resetCaptureRefusals,
   resetCaptureCooldowns,
+  resetCaptureRefusals,
   resetTurnCadenceState,
 } from "../../src/runtime/capture.ts";
 import { ev, readEvidenceLog } from "../helpers/logfmt.ts";
@@ -61,6 +61,8 @@ beforeEach(() => {
   setRepoScope(null);
   resetState();
   resetCaptureCooldowns();
+  resetCaptureRefusals();
+  resetSessionModels();
   resetTurnCadenceState(); // cadence state is module-level too, for the same reason as the cooldown
   resetCaptureCursors();
 });

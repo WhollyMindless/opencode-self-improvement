@@ -1843,7 +1843,7 @@ export function configureAutoCapture(
       // session. No time cooldown: the counter IS the cadence (that is the
       // knob under measurement).
       //
-      // The cadence state - counter, freshness memory, in-flight flag - is
+      // The cadence state - counter, seen receipts, active passes - is
       // module-level and shared by every registration, like the cooldown:
       // the host bus delivers each receipt to every live registration, and
       // per-closure state made two registrations strangers (one turn
