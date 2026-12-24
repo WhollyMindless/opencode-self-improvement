@@ -192,6 +192,9 @@ describe("Feature: shared memory across harnesses", () => {
       });
       expect(fact.content).toStartWith("Kept for this session only:");
       expect(await writer.request("author", QUERY)).toInclude(sessionFact);
+      const sibling = await writer.request("sibling", QUERY);
+      expect(sibling).toInclude(PROJECT);
+      expect(sibling).not.toInclude(sessionFact);
 
       const foreign = await run(outsider, [
         call("recall", "memory_recall", { query: QUERY }),
