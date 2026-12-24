@@ -284,17 +284,25 @@ export async function registerHooks(
         // this hot path.
         if (typeof sid === "string") bindSessionProvisional(sid, instanceDir);
         const selected =
-          event.metadataTransport &&
-          typeof sid === "string" &&
-          event.promptText !== undefined
-            ? sessions.selectPrompt(sid, event.promptText, event.promptID)
+          typeof sid === "string" && event.promptText !== undefined
+            ? sessions.selectPrompt(
+                sid,
+                event.promptText,
+                event.promptID,
+                !!event.metadataTransport,
+              )
             : undefined;
-        if (event.appendSystem || event.metadataTransport)
-          event.isRelevanceLive = await sessions.deliver(
-            sid,
-            event.appendSystem ?? (() => {}),
-            !event.metadataTransport,
-          );
+        try {
+          if (event.appendSystem || event.metadataTransport)
+            event.isRelevanceLive = await sessions.deliver(
+              sid,
+              event.appendSystem ?? (() => {}),
+              !event.metadataTransport,
+              selected?.digestOnly,
+            );
+        } finally {
+          selected?.release?.();
+        }
         // Another prompt may have arrived during delivery. Replay only
         // validated history when the new block belongs to a different turn.
         const current = !selected || selected.current();

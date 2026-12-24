@@ -18,6 +18,7 @@ import {
 import { sessionIdentityEvent, sessionUsageEvent } from "./observations.ts";
 import {
   compactDeliveries,
+  fallbackPrompt,
   injectMetadataRelevance,
   latestPrompt,
   type RelevanceDeliveries,
@@ -53,6 +54,7 @@ export function createOpenCodeLifecycle(
       const controller = new AbortController();
       const deliveredRelevance: RelevanceDeliveries = new Map();
       const pending = new Set<ContextEvent>();
+      const superseded = new WeakSet<ContextEvent>();
       const compacting = new Map<string, number>();
       const hooks: Array<{ dispose?: () => Promise<void> | void }> = [];
       let cleanup: Promise<void> | undefined;
@@ -104,28 +106,45 @@ export function createOpenCodeLifecycle(
           await ctx.session?.hook("context", async (raw: any) => {
             if (controller.signal.aborted) return;
             const prompt = latestPrompt(raw?.messages);
+            const visible = prompt ?? fallbackPrompt(raw?.messages);
             const event: ContextEvent = {
               sessionID: string(raw?.sessionID),
               model: modelRef(raw?.model),
               observedResults: observedToolResults(raw?.messages),
               appendSystem: appendSystem(raw),
               metadataTransport: !!prompt,
-              promptID: prompt?.id,
-              promptText: prompt?.text,
+              promptID: visible?.id,
+              promptText: visible?.text,
             };
             // A context overlapping compaction cannot repopulate old history.
             const sid = event.sessionID;
             if (sid && !compacting.has(sid)) pending.add(event);
             try {
               await handlers.context(event);
+              if (pending.has(event) && event.relevance !== undefined) {
+                // Insertion order identifies older requests still reading this
+                // session. They can replay history but must not prune it.
+                for (const earlier of pending) {
+                  if (earlier === event) break;
+                  if (earlier.sessionID === sid) superseded.add(earlier);
+                }
+              }
             } finally {
-              if (!pending.delete(event)) event.relevance = undefined;
+              if (!pending.delete(event)) {
+                event.relevance = undefined;
+                superseded.add(event);
+              }
             }
+            // render replaces the two collections on the session object.
+            const saved = sid && deliveredRelevance.get(sid);
+            const ledger = superseded.has(event)
+              ? new Map(sid && saved ? [[sid, { ...saved }]] : [])
+              : deliveredRelevance;
             injectMetadataRelevance(
               raw?.messages,
               event.relevance,
               event.sessionID,
-              deliveredRelevance,
+              ledger,
               event.isRelevanceLive,
               event.resumedFromPrompt,
             );

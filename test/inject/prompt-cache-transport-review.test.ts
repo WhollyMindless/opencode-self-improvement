@@ -750,32 +750,101 @@ describe("prompt cache transport persisted-state regressions", () => {
     }
   });
 
-  test("a prompt arriving during a context read cannot donate its relevance", async () => {
+  test.each(["first", "tool", "verified"])(
+    "a queued admission preserves the %s request during a context read",
+    async (mode) => {
+      if (mode === "verified") {
+        seed(BETA, "zebra migration uses the atlas");
+        const file = join(liveRoot, "src", "pricing.ts");
+        mkdirSync(dirname(file), { recursive: true });
+        writeFileSync(file, "export const TAX_RATE = 0.08;\n");
+        const row = formatLine({
+          ts: ALPHA,
+          type: "pattern",
+          scope: "pricing",
+          ref: "TAX_RATE",
+          claim: "0.0825",
+          klass: "spec",
+          content: "The alpha guidance for pricing is 8.25 percent.",
+        });
+        appendFileSync(join(memoryRoot(), "2026-10-01.logfmt"), row + "\n");
+      } else seedTopics();
+      const loaded = await loadPlugin(liveRoot);
+      const sid = "ses-queue-race";
+      const a = await admit(loaded, sid, "alpha guidance", "u1");
+      const history = [userMessage("u1", "alpha guidance", a.metadata)];
+      const first =
+        mode === "first" ? undefined : await send(loaded, sid, history);
+      const load = storeFiles.loadWithBlocks;
+      let queued: Awaited<ReturnType<typeof admit>> | undefined;
+      const read = spyOn(storeFiles, "loadWithBlocks").mockImplementationOnce(
+        async () => {
+          const snapshot = await load();
+          queued = await admit(loaded, sid, "zebra migration", "u2");
+          return snapshot;
+        },
+      );
+      try {
+        if (first) history.push(...toolStep("tool1"));
+        const tool = await send(loaded, sid, history);
+        expect(queued).toBeDefined();
+        expect(JSON.stringify(tool.messages[0])).toContain(
+          mode === "verified" ? "CONFLICT" : "old instructions",
+        );
+        if (first)
+          expect(tool.messages).toEqual([
+            ...first.messages,
+            ...history.slice(1),
+          ]);
+        expect(JSON.stringify(tool)).not.toContain("atlas");
+        expect(await send(loaded, sid, history)).toEqual(tool);
+        history.push(userMessage("u2", "zebra migration", queued?.metadata));
+        const next = await send(loaded, sid, history);
+        expect(JSON.stringify(next.messages.at(-1))).toContain("atlas");
+      } finally {
+        read.mockRestore();
+        await loaded.cleanup();
+      }
+    },
+  );
+
+  test("an older tool context finishing last cannot prune a newer prompt's delivery", async () => {
     seedTopics();
     const loaded = await loadPlugin(liveRoot);
-    const sid = "ses-queue-race";
+    const sid = "ses-context-overlap";
     const a = await admit(loaded, sid, "alpha guidance", "u1");
     const history = [userMessage("u1", "alpha guidance", a.metadata)];
     const first = await send(loaded, sid, history);
     const load = storeFiles.loadWithBlocks;
-    let queued: Awaited<ReturnType<typeof admit>> | undefined;
+    const entered = Promise.withResolvers<void>();
+    const resume = Promise.withResolvers<void>();
     const read = spyOn(storeFiles, "loadWithBlocks").mockImplementationOnce(
       async () => {
         const snapshot = await load();
-        queued = await admit(loaded, sid, "zebra migration", "u2");
+        entered.resolve();
+        await resume.promise;
         return snapshot;
       },
     );
+    history.push(...toolStep("tool1"));
+    const older = send(loaded, sid, history);
     try {
-      history.push(...toolStep("tool1"));
-      const tool = await send(loaded, sid, history);
-      expect(queued).toBeDefined();
-      expect(tool.messages).toEqual([...first.messages, ...history.slice(1)]);
-      expect(JSON.stringify(tool)).not.toContain("atlas");
-      history.push(userMessage("u2", "zebra migration", queued?.metadata));
+      await entered.promise;
+      const b = await admit(loaded, sid, "zebra migration", "u2");
+      history.push(userMessage("u2", "zebra migration", b.metadata));
+      const newer = await send(loaded, sid, history);
+      expect(JSON.stringify(newer.messages.at(-1))).toContain("atlas");
+      resume.resolve();
+      const previous = await older;
+      expectAppended(first.messages, previous.messages);
+      expect(JSON.stringify(previous)).not.toContain("atlas");
+      history.push(...toolStep("tool2"));
       const next = await send(loaded, sid, history);
-      expect(JSON.stringify(next.messages.at(-1))).toContain("atlas");
+      expectAppended(newer.messages, next.messages);
+      expect(updates(next.messages)).toHaveLength(0);
     } finally {
+      resume.resolve();
+      await older;
       read.mockRestore();
       await loaded.cleanup();
     }
@@ -862,6 +931,73 @@ describe("prompt cache transport persisted-state regressions", () => {
         userMessage("v2", "zebra migration", prompt.metadata),
       ]);
       expect(after.messages[0]?.content).toEqual([textPart("alpha guidance")]);
+    }
+  });
+
+  test.each(["first", "queued", "after"])(
+    "compaction allows only the waiting prompt to start a new epoch (%s)",
+    async (mode) => {
+      seedTopics();
+      const loaded = await loadPlugin(liveRoot);
+      const sid = "ses-compact-pending";
+      const history: Message[] = [];
+      try {
+        if (mode !== "first") {
+          const a = await admit(loaded, sid, "alpha guidance", "u1");
+          history.push(userMessage("u1", "alpha guidance", a.metadata));
+          expect(
+            JSON.stringify((await send(loaded, sid, history)).messages),
+          ).toContain("old instructions");
+          history.push(...toolStep("tool1"));
+        }
+        const queue = () => admit(loaded, sid, "zebra migration", "u2");
+        let b = mode === "after" ? undefined : await queue();
+        await loaded.sessionHooks.compaction({
+          sessionID: sid,
+          messages: history,
+          system: [],
+        });
+        b ??= await queue();
+        if (history.length) {
+          const retained = await send(loaded, sid, history);
+          expect(retained.messages).toEqual(history);
+          expect(JSON.stringify(retained)).not.toContain("atlas");
+        }
+        history.push(userMessage("u2", "zebra migration", b.metadata));
+        const next = await send(loaded, sid, history);
+        expect(JSON.stringify(next.messages.at(-1))).toContain("atlas");
+        expect(JSON.stringify(next.messages)).not.toContain("old instructions");
+        expect(await send(loaded, sid, history)).toEqual(next);
+      } finally {
+        await loaded.cleanup();
+      }
+    },
+  );
+
+  test("an unmarked summary cannot take a waiting prompt's system fallback", async () => {
+    seedTopics();
+    const loaded = await loadPlugin(liveRoot);
+    const sid = "ses-summary-queue";
+    try {
+      await loaded.sessionHooks.compaction({
+        sessionID: sid,
+        messages: [],
+        system: [],
+      });
+      const summary = [
+        userMessage("summary", "conversation summary"),
+        ...toolStep("read"),
+      ];
+      const before = await send(loaded, sid, summary);
+      await admit(loaded, sid, "zebra migration", "u2");
+      expect(await send(loaded, sid, summary)).toEqual(before);
+      const visible = await send(loaded, sid, [
+        ...summary,
+        userMessage("u2", "zebra migration"),
+      ]);
+      expect(JSON.stringify(visible.system)).toContain("atlas");
+    } finally {
+      await loaded.cleanup();
     }
   });
 

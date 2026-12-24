@@ -289,7 +289,13 @@ export function createInjectionEpochs({
   // prompt. It is evicted together with the epoch and session ledgers.
   // Object identity distinguishes a reissued prompt from a pending refresh
   // that compaction discarded, even if both prompts have the same text.
-  const latestPrompt = new Map<string, { text: string; id?: string }>();
+  const latestPrompt = new Map<
+    string,
+    { text: string; id?: string; active: number }
+  >();
+  // Admission can precede a compaction. Keep only the IDs that haven't
+  // appeared in context yet, never their pre-compaction relevance.
+  const waiting = new Map<string, Set<string>>();
   // Compaction can resume a tool loop without another prompt. Its first
   // delivery starts a new frontier, never a relevance epoch or a ledger hit.
   const postCompact = new Map<string, { hold?: DigestHold }>();
@@ -329,6 +335,7 @@ export function createInjectionEpochs({
     epoch.delete(sid);
     postCompact.delete(sid);
     latestPrompt.delete(sid);
+    waiting.delete(sid);
     knowledgeChannels.delete(sid);
     sessionStats.delete(sid);
     measuredTurns.delete(sid);
@@ -1021,6 +1028,7 @@ export function createInjectionEpochs({
     sid: string | undefined,
     push: (text: string) => void,
     includeKnowledge = true,
+    digestOnly = false,
   ): Promise<(text: string) => boolean> => {
     const channel = includeKnowledge ? "system" : "user";
     const previousChannel = sid ? knowledgeChannels.get(sid) : undefined;
@@ -1040,7 +1048,7 @@ export function createInjectionEpochs({
       const rows = await loadInjectionRows(sid);
       visible = rows.mems;
       if (interrupted()) continue;
-      if (attempt === 0 && sid !== undefined && turn) {
+      if (!digestOnly && attempt === 0 && sid !== undefined && turn) {
         await refreshEpoch(sid, rows, !includeKnowledge);
         if (interrupted()) continue;
         ep = epoch.get(sid);
@@ -1094,19 +1102,47 @@ export function createInjectionEpochs({
     // Setup touches the LRU at the same points as identity/usage handling.
     touch: (sid: string): void => sessions.touch(sid),
     async prompt(sid: string, text: string, id?: string): Promise<void> {
+      // The next context carries the queued prompt's own text and id.
+      // Let a request already reading the store finish with its visible turn.
+      if (id) {
+        const ids = waiting.get(sid) ?? new Set<string>();
+        ids.add(id);
+        if (ids.size > 64) ids.delete(ids.values().next().value!);
+        waiting.set(sid, ids);
+        if (latestPrompt.get(sid)?.active || postCompact.has(sid)) return;
+      }
       postCompact.delete(sid);
-      latestPrompt.set(sid, { text, id });
+      latestPrompt.set(sid, { text, id, active: 0 });
       await refreshEpoch(sid);
     },
     // A queued prompt may already own the session while the host is still
     // sending tool results for an earlier prompt. Score the visible owner.
-    selectPrompt(sid: string, text: string, id?: string) {
-      if (postCompact.has(sid)) return { resumed: false, current: () => false };
+    selectPrompt(sid: string, text: string, id?: string, marked = true) {
       const last = latestPrompt.get(sid);
-      const turn = last && (!id || last.id === id) ? last : { text, id };
+      const fresh = !!id && !!waiting.get(sid)?.delete(id);
+      if (fresh) postCompact.delete(sid);
+      const hidden = {
+        resumed: false,
+        current: () => false,
+        digestOnly: true,
+        release: undefined,
+      };
+      if (postCompact.has(sid)) return hidden;
+      if (!marked && !fresh) {
+        if (!last?.id) return;
+        if (last.id !== id && last.text !== text) return hidden;
+        id = last.id;
+      }
+      const turn =
+        last && (!id || last.id === id) ? last : { text, id, active: 0 };
       latestPrompt.set(sid, turn);
+      turn.active++;
       return {
-        resumed: !last,
+        release: () => {
+          turn.active--;
+        },
+        digestOnly: false,
+        resumed: marked && !last && !fresh,
         current: () =>
           latestPrompt.get(sid) === turn &&
           epoch.get(sid)?.prompt === turn.text,

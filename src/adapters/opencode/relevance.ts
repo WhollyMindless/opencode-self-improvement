@@ -145,6 +145,19 @@ export function latestPrompt(messages: unknown) {
   return { id: message.id as string, text: messageText(message) };
 }
 
+// A host can drop the admission metadata. Only the visible user turn
+// can receive the system fallback, never a waiting prompt.
+export function fallbackPrompt(messages: unknown) {
+  if (!Array.isArray(messages)) return;
+  const message = messages.findLast(
+    (m) => objectRecord(m)?.role === "user" && !isRelevanceUpdate(m),
+  );
+  return {
+    id: typeof message?.id === "string" ? message.id : undefined,
+    text: messageText(message),
+  };
+}
+
 function rememberSession(
   deliveries: RelevanceDeliveries,
   sessionID: string | undefined,

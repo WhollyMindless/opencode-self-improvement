@@ -42,7 +42,7 @@ export interface ContextEvent {
    * check each prior delivery, even when the current epoch did not change.
    */
   revalidateRelevance?: boolean;
-  /** Identity and text of the admitted prompt visible in this request. */
+  /** Visible user turn, with or without relevance metadata. */
   promptID?: string;
   promptText?: string;
   /** This request rebuilt the current relevance from promptText after a reload. */
