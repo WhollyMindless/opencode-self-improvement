@@ -4,7 +4,8 @@ import {
   harnessActivityLines,
   summarizeHarnessActivity,
 } from "../../src/status/harness-stats.ts";
-import { captureCost } from "../../src/status/metrics.ts";
+import { captureLines } from "../../src/status/report.ts";
+import { captureCost, captureHealth } from "../../src/status/metrics.ts";
 
 const now = Date.parse("2026-12-12T10:00:00Z");
 const from = now - 30 * 86_400_000;
@@ -37,6 +38,29 @@ const pair = [
   receipt("first", "failed"),
   receipt("retry", "completed", { trigger: "turn" }),
 ];
+
+test("a completed SDK call does not establish that capture finished", () => {
+  const lines = [
+    formatLine({
+      ev: "plugin_load",
+      ts: new Date(now - 2000).toISOString(),
+      capture: "on",
+    }),
+    formatLine({
+      ev: "auto_capture_start",
+      ts: new Date(now - 1100).toISOString(),
+      sid: "s",
+      trigger: "idle",
+    }),
+    receipt("attempt", "completed", { sid: "s" }),
+  ];
+  const stats = summarizeHarnessActivity(lines, [], 30, now);
+  expect(stats.total.inference.completed).toBe(1);
+  expect(stats.total.capture.calls).toBe(0);
+  expect(captureLines(captureHealth(lines, 30, now))[0]).toContain(
+    "no capture outcome",
+  );
+});
 
 test("SDK outcomes use distinct attempts, latest terminal and original dispatch window", () => {
   const lines = [
@@ -155,20 +179,45 @@ test("provider routes retain version and namespace syntax but hide token-shaped 
     "vertex/claude-sonnet-4@20250514",
     "cloudflare/@cf/meta/llama-3.1-8b-instruct",
     "azure/deployment+1",
+    "google-vertex-anthropic/claude-opus-4-6@default",
+    "requesty/model@eu",
+    "openrouter/~model-latest",
   ];
   const lines = [
     ...models,
     "demo/gsk_0123456789abcdefABC",
     "demo/AKIA0123456789ABCDEF",
     "demo/user@example.com",
+    "demo/sk_live_0123456789abcdef",
+    "demo/~/weights",
+    "demo/glpat-0123456789abcdefghij",
+    "demo/C:/Users/hidden/weights",
+    "demo/../etc/keys",
+    "demo//home/user/weights",
     "demo/" + "abcdef1234567890".repeat(3),
   ].map((selected, i) => receipt(String(i), "completed", { selected }));
   const report = harnessActivityLines(
     summarizeHarnessActivity(lines, [], 30, now),
   ).join("\n");
   for (const model of models) expect(report).toContain(model);
-  expect(report).toContain("turn-end · unknown × 4");
-  expect(report).not.toMatch(/gsk_|abcdef1234567890|AKIA|example.com/);
+  expect(report).toContain("turn-end · unknown × 10");
+  expect(report).not.toMatch(
+    /gsk_|abcdef1234567890|AKIA|example.com|glpat|sk_live|weights|etc/,
+  );
+});
+
+test("outcomes identify which provider and purpose failed", () => {
+  const lines = [
+    receipt("a", "failed", { selected: "first/model" }),
+    receipt("b", "completed", { selected: "second/model" }),
+    receipt("c", "started", { selected: "first/model", trigger: "compaction" }),
+  ];
+  const report = harnessActivityLines(
+    summarizeHarnessActivity(lines, [], 30, now),
+  ).join("\n");
+  expect(report).toContain("turn-end · first/model × 1 (1 failed)");
+  expect(report).toContain("turn-end · second/model × 1 (1 completed)");
+  expect(report).toContain("compaction · first/model × 1 (1 unknown)");
 });
 
 test("store counts retain private calls without exposing session, scope or untrusted labels", () => {

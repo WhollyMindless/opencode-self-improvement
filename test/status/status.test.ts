@@ -947,7 +947,7 @@ describe("captureHealth arrival receipts", () => {
     expect(
       captureLines(captureHealth([heartbeat, start(at(2))], 30, nowMs)),
     ).toEqual([
-      "  auto-capture: ARMED — a pass reached adapter preparation but recorded no verdict.",
+      "  auto-capture: ARMED — a pass reached adapter preparation but recorded no capture outcome.",
     ]);
   });
 });
@@ -1030,7 +1030,7 @@ describe("captureHealth cut-pass reporting", () => {
     expect(h.cutPasses).toBe(1);
     const lines = captureLines(h);
     expect(lines).toEqual([
-      "  auto-capture: ARMED — a pass reached adapter preparation but recorded no verdict.",
+      "  auto-capture: ARMED — a pass reached adapter preparation but recorded no capture outcome.",
     ]);
     expect(lines.join("\n")).not.toMatch(/cut pass/i);
   });

@@ -316,7 +316,7 @@ function captureStateLines(c: CaptureHealth): string[] {
         // from another instance must not overwrite an earlier loss. These can
         // coexist in one 30-day window (different sessions and instances), so
         // precedence is fixed:
-        //   1. a pass reached adapter preparation but recorded no verdict (lastStarted)
+        //   1. a pass reached adapter preparation but recorded no capture outcome (lastStarted)
         //      — the strongest evidence of an interrupted pass;
         //   2. a delivered event was skipped by nothing yet produced no pass
         //      (arrivedWithoutStart) — the arrival receipt makes this an
@@ -333,7 +333,7 @@ function captureStateLines(c: CaptureHealth): string[] {
         // loss in its own sentence and the count must not repeat it here.
         if (c.lastStarted)
           return [
-            "  auto-capture: ARMED — a pass reached adapter preparation but recorded no verdict.",
+            "  auto-capture: ARMED — a pass reached adapter preparation but recorded no capture outcome.",
           ];
         if (c.arrivedWithoutStart)
           return [

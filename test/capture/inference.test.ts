@@ -32,7 +32,14 @@ const defaultModel = { providerID: "demo", id: "model" };
 const receipt = () => readEvidenceLog().filter((x) => x.ev === "inference");
 
 async function run(
-  mode: "missing" | "lookup" | "rejected" | "cancelled" | "success" | "skip",
+  mode:
+    | "missing"
+    | "lookup"
+    | "race"
+    | "rejected"
+    | "cancelled"
+    | "success"
+    | "skip",
   sid: string,
   model = defaultModel,
 ) {
@@ -40,7 +47,9 @@ async function run(
   let calls = 0;
   const invoke = async () => {
     calls++;
-    if (mode === "rejected") throw new Error("synthetic rejection");
+    if (mode === "race") queueMicrotask(() => cancel.abort());
+    if (mode === "race" || mode === "rejected")
+      throw new Error("synthetic rejection");
     if (mode === "cancelled") {
       cancel.abort();
       return "late result";
@@ -146,6 +155,17 @@ test("OpenCode preflight, generation and parsing produce distinct observations",
     expect(
       readEvidenceLog().find((r) => r.ev === "capture_cost")?.attempt,
     ).toBe(rows[0]?.attempt);
+  } finally {
+    resetSessionModels();
+    resetTurnCadenceState();
+    resetCaptureCooldowns();
+  }
+});
+
+test("a host abort winning the runtime race yields one cancelled call", async () => {
+  try {
+    expect(await run("race", "race")).toBe(1);
+    expect(receipt().map((r) => r.outcome)).toEqual(["started", "cancelled"]);
   } finally {
     resetSessionModels();
     resetTurnCadenceState();

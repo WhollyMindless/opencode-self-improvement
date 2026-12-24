@@ -82,19 +82,26 @@ export function inferenceStats(
     });
   }
 
-  const counts = {
+  const makeCounts = () => ({
     completed: 0,
     failed: 0,
     cancelled: 0,
     timed_out: 0,
     unknown: 0,
-  };
-  const groups = new Map<string, number>();
+  });
+  const counts = makeCounts();
+  const groups = new Map<string, { total: number; outcomes: typeof counts }>();
   const byHarness = new Map<string, number>();
   for (const harness of harnesses) byHarness.set(harness, 0);
   for (const { outcome, group, harness } of attempts.values()) {
     counts[outcome]++;
-    groups.set(group, (groups.get(group) ?? 0) + 1);
+    const entry = groups.get(group) ?? {
+      total: 0,
+      outcomes: makeCounts(),
+    };
+    entry.total++;
+    entry.outcomes[outcome]++;
+    groups.set(group, entry);
     byHarness.set(harness, (byHarness.get(harness) ?? 0) + 1);
   }
   let host = 0;
@@ -120,7 +127,7 @@ export function inferenceStats(
     initiated: attempts.size,
     ...counts,
     breakdown: [...groups].sort(
-      (a, b) => b[1] - a[1] || a[0].localeCompare(b[0]),
+      (a, b) => b[1].total - a[1].total || a[0].localeCompare(b[0]),
     ),
     overhead:
       host && Number.isSafeInteger(host) ? (attempts.size / host) * 100 : null,
@@ -140,7 +147,13 @@ export function inferenceLines(s: ReturnType<typeof inferenceStats>): string[] {
       "    purpose · selected provider/model: " +
         s.breakdown
           .slice(0, 10)
-          .map(([k, n]) => `${k} × ${n}`)
+          .map(([name, { total, outcomes }]) => {
+            const summary = Object.entries(outcomes)
+              .filter(([, n]) => n > 0)
+              .map(([key, n]) => `${n} ${key.replace("_", " ")}`)
+              .join(", ");
+            return `${name} × ${total} (${summary})`;
+          })
           .join(", ") +
         (s.breakdown.length > 10
           ? ` (+${s.breakdown.length - 10} more groups)`

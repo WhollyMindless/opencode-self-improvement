@@ -61,8 +61,10 @@ store totals under `private`. The display lists the ten largest groups.
 
 Each observed dispatch has its own opaque attempt ID. Repeated receipts
 for that ID count once per harness. A reply counts as completed even if
-parsing or storage fails. A rejected call, a cancellation and a deadline
-expiry are separate outcomes. An unmatched start is unknown and a late
+parsing or storage fails. Outcomes follow the result observed by the
+capture request. When an SDK response races a cancellation or deadline,
+the first result received by the request wins. A cancelled request can
+still consume provider resources. An unmatched start is unknown and a late
 reply cannot reverse a timeout. Hidden SDK retries and provider billing
 are outside this measurement. A missing estimate cannot establish zero cost.
 

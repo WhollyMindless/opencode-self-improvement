@@ -10,11 +10,11 @@ const dispatch = channel("opencode-self-improvement:inference:dispatch");
 
 export function selectedModel(value: unknown): string {
   return typeof value === "string" &&
-    /^[a-zA-Z0-9._-]{1,64}\/[a-zA-Z0-9._:/@+-]{1,128}$/.test(value) &&
-    !value.includes("://") &&
-    // Accept scoped names and numeric version suffixes, never email addresses.
-    !/[^/]@(?![0-9]+$)/.test(value) &&
-    !/(?:gsk_|hf_|sk-|github_pat_|gh[pousr]_)[a-z0-9_-]{16,}|[a-z0-9]{32,}/i.test(
+    /^[a-zA-Z0-9._-]{1,64}\/[a-zA-Z0-9._:/@+~-]{1,128}$/.test(value) &&
+    !/(?:^|\/)\.{1,2}(?:\/|$)|[:/~]\/|\/$/.test(value) &&
+    // Accept scoped names and known version or region suffixes.
+    !/[^/]@(?!(?:[0-9]+|default|eu|us|apac)$)/i.test(value) &&
+    !/(?:glpat-|gsk_|hf_|[sr]k_(?:live|test)_|sk-|github_pat_|gh[pousr]_)[a-z0-9_-]{16,}|[a-z0-9]{32,}/i.test(
       value,
     ) &&
     !containsSecret(value)

@@ -53,7 +53,8 @@ export function rowsPerDay(
  * Capture latency from `capture_lag` evidence lines: how stale the newest
  * message was when the capture model was asked. Lag-less lines (a session with
  * no timestamped message) are counted in `n` only through their outcome, never
- * as a zero lag.
+ * as a zero lag. The standalone helper accepts undated lines. Status requires
+ * a valid timestamp within the reporting window.
  */
 export function captureLag(
   lines: string[],
