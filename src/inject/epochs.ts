@@ -13,8 +13,11 @@ import {
 } from "../status/payload.ts";
 import { summarizeStore } from "../status/store-summary.ts";
 import { writeStatus } from "../status/write.ts";
-import { blockedTs } from "../store/blocklist.ts";
-import { loadAll, malformedCount } from "../store/files/load.ts";
+import {
+  loadAll,
+  loadWithBlocks,
+  malformedCount,
+} from "../store/files/load.ts";
 import type { Memory } from "../store/model/memory.ts";
 import { isInjectable } from "../store/model/predicates.ts";
 import { isVisibleTo, readerFromSid } from "../store/model/visibility.ts";
@@ -31,7 +34,7 @@ import {
   deriveMemoryRefs,
   type MemoryRefs,
 } from "./attribution.ts";
-import { systemDigest } from "./digest.ts";
+import { frontierRows, systemDigest } from "./digest.ts";
 import { storeVersion } from "./version.ts";
 
 interface InjectionEpochOptions {
@@ -53,6 +56,15 @@ interface InjectionEpochOptions {
 interface Correction {
   previous: Memory;
   next: Memory;
+}
+
+interface DigestHold {
+  repo?: string;
+  frozenStoreAt: string;
+  empty: boolean;
+  summary?: string;
+  ridingRows: Set<string>;
+  corrections: Map<string, Correction>;
 }
 
 // Physical line position and retirement metadata can change without editing
@@ -120,6 +132,60 @@ function restoreCorrections(
   return { predecessors, tips };
 }
 
+function newestRowId(store: Memory[], blocked: ReadonlySet<string>): string {
+  let newest = "";
+  for (const row of store) if (row.ts > newest) newest = row.ts;
+  for (const ts of blocked) if (ts > newest) newest = ts;
+  return newest;
+}
+
+function foreignWrites(
+  mems: Memory[],
+  store: Memory[],
+  mine: ReadonlySet<string>,
+  boundary?: string,
+) {
+  // Foreign rows are isolated even when a held predecessor is revoked (the
+  // reader's own hold breaks, but that says nothing about foreign writes):
+  // a foreign pure addition is pulled, never pushed, revoked or not.
+  const foreignAdds =
+    boundary !== undefined
+      ? new Set(
+          mems
+            .filter((m) => !mine.has(m.ts) && m.ts > boundary)
+            .map((m) => m.ts),
+        )
+      : new Set<string>();
+  // Foreign PURE additions: foreign rows that are not the active successor of
+  // any row present at the freeze. A foreign row that continues a pre-freeze
+  // supersession chain is a correction — corrections stay visible and bust on
+  // purpose — so it is not a pure addition, no matter how many hops the chain
+  // runs (blue -> green -> silver). Only pure additions are held out when an
+  // unrelated change forces a rebuild (a block, a retirement), so blocking one
+  // row cannot smuggle a withheld foreign write into the delivered bytes.
+  const foreignPureAdds = new Set<string>();
+  if (boundary !== undefined && foreignAdds.size) {
+    const byTs = new Map(store.map((r) => [r.ts, r]));
+    const corrections = new Set<string>();
+    for (const a of store) {
+      if (a.ts > boundary) continue;
+      let cur: Memory | undefined = a;
+      const seen = new Set<string>();
+      while (cur?.superseded_by && !seen.has(cur.ts)) {
+        seen.add(cur.ts);
+        cur = byTs.get(cur.superseded_by);
+      }
+      if (cur) corrections.add(cur.ts);
+    }
+    for (const ts of foreignAdds) {
+      if (!corrections.has(ts)) {
+        foreignPureAdds.add(ts);
+      }
+    }
+  }
+  return { foreignAdds, foreignPureAdds };
+}
+
 export function createInjectionEpochs({
   budget,
   frontierBudget: openBudget,
@@ -132,8 +198,8 @@ export function createInjectionEpochs({
   // frontier + convergence), the prompt-dependent relevance block rendered
   // beside it, and the store fingerprint both were rendered from. The core is
   // the byte key; the block is compared as its own target, so the reason an
-  // epoch moved says which half moved. Both halves ride the same system
-  // delivery.
+  // epoch moved says which half moved. The stable core uses the system channel;
+  // the relevance block uses that channel only when deliver includes it.
   // Recomputed on the first prompt of a tracked session, when injectable rows
   // change, or when a new prompt re-scores the block (see the
   // prompt/context/compaction hooks).
@@ -143,6 +209,7 @@ export function createInjectionEpochs({
   // own additions and qualifying updates — see refreshEpoch. The
   // shared LRU below may evict the whole session state; a later prompt starts
   // it fresh.
+  const knowledgeChannels = new Map<string, "system" | "user">();
   const epoch = new Map<
     string,
     {
@@ -215,7 +282,12 @@ export function createInjectionEpochs({
   // Latest user prompt per tracked session. A changed store is re-scored
   // against it even when the change happened during a tool loop with no new
   // prompt. It is evicted together with the epoch and session ledgers.
-  const latestPrompt = new Map<string, string>();
+  // Object identity distinguishes a reissued prompt from a pending refresh
+  // that compaction discarded, even if both prompts have the same text.
+  const latestPrompt = new Map<string, { text: string }>();
+  // Compaction can resume a tool loop without another prompt. Its first
+  // delivery starts a new frontier, never a relevance epoch or a ledger hit.
+  const postCompact = new Map<string, { hold?: DigestHold }>();
   // Recomputes since server start: every epoch move records one, so the
   // surfaces can show why the delivery moved. Reaching a move means delivered
   // bytes changed; the two counts below split WHICH input moved them — the
@@ -250,7 +322,9 @@ export function createInjectionEpochs({
   // Epoch, prompt, facts, counters, and host measurements are evicted together.
   const sessions = new SessionLru(SESSION_CAP, (sid) => {
     epoch.delete(sid);
+    postCompact.delete(sid);
     latestPrompt.delete(sid);
+    knowledgeChannels.delete(sid);
     sessionStats.delete(sid);
     measuredTurns.delete(sid);
     sessionFacts.delete(sid);
@@ -280,10 +354,11 @@ export function createInjectionEpochs({
       recomputes: epochRecomputes,
       block: ep.block,
       blockChars: ep.block.length,
-      // Every memory byte actually riding the system prompt: the stable core
-      // plus the turn tail (the relevance block).
+      // Only bytes on the system channel belong in sectionChars. The relevance
+      // block still counts in stats when the adapter delivers it as user content.
       sectionChars:
-        ep.parts.reduce((n, part) => n + part.length, 0) + ep.block.length,
+        ep.parts.reduce((n, part) => n + part.length, 0) +
+        (knowledgeChannels.get(sid) === "user" ? 0 : ep.block.length),
       budget,
       store: summarizeStore(all, led, malformedCount()).counts,
       stats: statsFor(sid),
@@ -304,9 +379,9 @@ export function createInjectionEpochs({
   // session's repo into this one's system prompt.
   const loadInjectionRows = async (sid?: string) => {
     const reader = readerFromSid(sid);
-    const store = await loadAll();
+    const { rows: store, blocked } = await loadWithBlocks();
     const mems = store.filter((m) => isInjectable(m) && isVisibleTo(m, reader));
-    return { mems, store, reader };
+    return { mems, store, reader, blocked };
   };
   // The volatile facts section, rendered byte-deterministically from
   // insertion order, plus the generation rendered — stamped onto the epoch so
@@ -336,11 +411,11 @@ export function createInjectionEpochs({
   // would actually see and never by a proxy (issue). The relevance block is
   // deliberately NOT in the key: it is compared as its own target, so a
   // selection-set change is accounted as a prompt move rather than as a store
-  // move. Both halves are pushed, so both are delivered bytes.
+  // move. The block is delivered on whichever channel `deliver` selects.
   const buildMemorySection = async (
     sid: string | undefined,
     mems: Memory[],
-    promptOverride?: string,
+    prompt: string,
   ): Promise<{
     parts: string[];
     block: string;
@@ -364,9 +439,6 @@ export function createInjectionEpochs({
       { system: parts },
       { rows: mems, frontierBudget: openBudget },
     );
-    const prompt =
-      promptOverride ??
-      (sid === undefined ? "" : (latestPrompt.get(sid) ?? ""));
     // Widen the candidate pool, then cap: the budget decides what rides.
     // The guided cap rides user-stated rows ahead of the lexical picks;
     // the char budget below still bounds the whole block. The conflict check
@@ -452,6 +524,8 @@ export function createInjectionEpochs({
     built: Awaited<ReturnType<typeof buildMemorySection>>,
     evidenceContext: EvidenceContext | undefined,
   ): Promise<void> => {
+    const current = epoch.get(sid);
+    if (current) current.reason = "prompt_reveal";
     const at = new Date().toISOString();
     await record(
       "epoch_recompute",
@@ -483,12 +557,16 @@ export function createInjectionEpochs({
     sid: string,
     rows?: Awaited<ReturnType<typeof loadInjectionRows>>,
   ): Promise<void> => {
-    if (!latestPrompt.has(sid)) return;
+    const turn = latestPrompt.get(sid);
+    if (!turn) return;
+    const obsolete = () => latestPrompt.get(sid) !== turn;
+    const prompt = turn.text;
     const evidenceContext = captureEvidenceContext(sid);
-    const { mems, store, reader } = rows ?? (await loadInjectionRows(sid));
+    const { mems, store, reader, blocked } =
+      rows ?? (await loadInjectionRows(sid));
     const version = await storeVersion(mems);
+    if (obsolete()) return;
     const cached = epoch.get(sid);
-    const prompt = latestPrompt.get(sid) ?? "";
     const factsGen = sessionFacts.get(sid)?.gen ?? 0;
     const restored = cached?.corrections.size
       ? restoreCorrections(cached.corrections, cached.ridingRows, store, reader)
@@ -514,7 +592,8 @@ export function createInjectionEpochs({
       cached.factsGen === factsGen
     )
       return;
-    let built = await buildMemorySection(sid, mems);
+    let built = await buildMemorySection(sid, mems, prompt);
+    if (obsolete()) return;
     // When the core and relevance block both match, adopt the latest
     // fingerprint and prompt while keeping the delivered bytes.
     if (
@@ -551,44 +630,12 @@ export function createInjectionEpochs({
     // the freeze is always strictly past it, even in the same millisecond the
     // bytes froze — a wall-clock tie would let the row slip through and bust.
     const mine = authoredFor(sid);
-    // Foreign rows are isolated even when a held predecessor is revoked (the
-    // reader's own hold breaks, but that says nothing about foreign writes):
-    // a foreign pure addition is pulled, never pushed, revoked or not.
-    const foreignAdds = cached
-      ? new Set(
-          mems
-            .filter((m) => !mine.has(m.ts) && m.ts > cached.frozenStoreAt)
-            .map((m) => m.ts),
-        )
-      : new Set<string>();
-    // Foreign PURE additions: foreign rows that are not the active successor of
-    // any row present at the freeze. A foreign row that continues a pre-freeze
-    // supersession chain is a correction — corrections stay visible and bust on
-    // purpose — so it is not a pure addition, no matter how many hops the chain
-    // runs (blue -> green -> silver). Only pure additions are held out when an
-    // unrelated change forces a rebuild (a block, a retirement), so blocking one
-    // row cannot smuggle a withheld foreign write into the delivered bytes.
-    const foreignPureAdds = new Set<string>();
-    if (cached && foreignAdds.size) {
-      const boundary = cached.frozenStoreAt;
-      const byTs = new Map(store.map((r) => [r.ts, r]));
-      const corrections = new Set<string>();
-      for (const a of store) {
-        if (a.ts > boundary) continue;
-        let cur: Memory | undefined = a;
-        const seen = new Set<string>();
-        while (cur?.superseded_by && !seen.has(cur.ts)) {
-          seen.add(cur.ts);
-          cur = byTs.get(cur.superseded_by);
-        }
-        if (cur) corrections.add(cur.ts);
-      }
-      for (const ts of foreignAdds) {
-        if (!corrections.has(ts)) {
-          foreignPureAdds.add(ts);
-        }
-      }
-    }
+    const { foreignAdds, foreignPureAdds } = foreignWrites(
+      mems,
+      store,
+      mine,
+      cached?.frozenStoreAt,
+    );
     if (cached && !revoked) {
       const extra = new Set(
         mems
@@ -683,6 +730,7 @@ export function createInjectionEpochs({
             else if (remaining.has(row)) counterfactual.push(row);
           }
           const back = await buildMemorySection(sid, counterfactual, prompt);
+          if (obsolete()) return;
           // The held comparison matches the SELECTION bytes. When a volatile
           // fact joined or left the map since these bytes froze, the
           // delivered block differs while the held selection reproduces
@@ -731,6 +779,7 @@ export function createInjectionEpochs({
           counterfactual,
           cached.prompt,
         );
+        if (obsolete()) return;
         if (
           back.prefix === cached.prefix &&
           back.coreBlock === cached.coreBlock
@@ -755,13 +804,10 @@ export function createInjectionEpochs({
       built = await buildMemorySection(
         sid,
         mems.filter((m) => !foreignPureAdds.has(m.ts)),
+        prompt,
       );
     }
-    // Use ledger: the rows that actually rode the block, credited with
-    // the terms the prompt and those rows shared (never the prompt itself).
-    // Only once the build is ADOPTED — a discarded rebuild must not credit
-    // rows that were already offered under the frozen epoch.
-    await noteHits(sid, built.rode, prompt);
+    if (obsolete()) return;
     const at = new Date().toISOString();
     // The freeze line for the foreign-adds check: the newest row that existed at
     // this freeze, never moving backwards. A later append is bumped past it, so
@@ -771,11 +817,7 @@ export function createInjectionEpochs({
     // blocked at the freeze would sit above the line and its un-blocking would
     // read as a new foreign write and freeze the restored row out. And the max
     // with the previous line stops the boundary regressing when the store shrinks.
-    const blocked = await blockedTs();
-    let storeHighWater = "";
-    for (const row of store)
-      if (row.ts > storeHighWater) storeHighWater = row.ts;
-    for (const b of blocked) if (b > storeHighWater) storeHighWater = b;
+    const storeHighWater = newestRowId(store, blocked);
     const frozenStoreAt =
       cached && cached.frozenStoreAt > storeHighWater
         ? cached.frozenStoreAt
@@ -807,6 +849,10 @@ export function createInjectionEpochs({
       reason,
       refs: built.refs,
     });
+    // No yield between adopting the checked build and starting its credit.
+    // A prompt can interrupt the write, but cannot discard a credited build.
+    await noteHits(sid, built.rode, prompt);
+    if (obsolete()) return;
     await record(
       "epoch_recompute",
       {
@@ -851,50 +897,170 @@ export function createInjectionEpochs({
     await flushStatus(sid);
   };
 
+  // A withdrawal or interrupted refresh must not promote an unrelated
+  // sibling addition that the previous delivery held back.
+  function withoutForeignAdditions(
+    sid: string,
+    mems: Memory[],
+    store: Memory[],
+    boundary: string,
+  ): Memory[] {
+    const { foreignPureAdds } = foreignWrites(
+      mems,
+      store,
+      authoredFor(sid),
+      boundary,
+    );
+    return mems.filter((m) => !foreignPureAdds.has(m.ts));
+  }
+
+  function digestRows(
+    sid: string,
+    window: { hold?: DigestHold },
+    {
+      mems,
+      store,
+      reader,
+      blocked,
+    }: Awaited<ReturnType<typeof loadInjectionRows>>,
+  ): Memory[] {
+    const repo = reader.kind === "repo" ? reader.scope.path : undefined;
+    const held = window.hold?.repo === repo ? window.hold : undefined;
+    if (held) {
+      // Re-read each anchor from visible rows. Only a verified chain of
+      // this session's updates can stand in for a retired anchor.
+      const { corrections, ridingRows } = held;
+      const restored = corrections.size
+        ? restoreCorrections(corrections, ridingRows, store, reader)
+        : null;
+      const open = mems.filter(
+        (m) => m.status === "open" && ridingRows.has(m.ts),
+      );
+      if (restored) open.push(...restored.predecessors.values());
+      if (
+        open.length === ridingRows.size &&
+        new Set(open.map((m) => m.ts)).size === ridingRows.size
+      ) {
+        // A pre-freeze row can regain visibility without being a new write.
+        // Let it compete for a slot alongside the validated anchors.
+        for (const row of mems) {
+          if (row.ts > held.frozenStoreAt || ridingRows.has(row.ts)) continue;
+          held.empty = false;
+          if (row.status === "open") open.push(row);
+        }
+        if (!open.length) return held.empty ? [] : mems;
+        if (open.length === ridingRows.size) return open;
+        const frontier = frontierRows(open);
+        held.ridingRows = new Set(frontier.map((m) => m.ts));
+        return frontier;
+      }
+      mems = withoutForeignAdditions(sid, mems, store, held.frozenStoreAt);
+    }
+    window.hold = {
+      repo,
+      frozenStoreAt: held?.frozenStoreAt ?? newestRowId(store, blocked),
+      empty: mems.length === 0,
+      ridingRows: new Set(frontierRows(mems).map((m) => m.ts)),
+      corrections: new Map(),
+    };
+    return mems;
+  }
+
   // Push each part in the original order. Accounting follows delivery so a
   // throwing host callback leaves request accounting unchanged.
   const deliver = async (
     sid: string | undefined,
     push: (text: string) => void,
+    includeKnowledge = true,
   ): Promise<void> => {
-    const rows = await loadInjectionRows(sid);
-    if (typeof sid === "string") await refreshEpoch(sid, rows);
-    // Deliver the frozen core followed by the relevance block on the system
-    // channel. Without a tracked epoch, build the digest for this request.
-    const ep = typeof sid === "string" ? epoch.get(sid) : undefined;
-    if (ep) {
-      for (const text of ep.parts) push(text);
-    } else {
+    const channel = includeKnowledge ? "system" : "user";
+    const previousChannel = sid ? knowledgeChannels.get(sid) : undefined;
+    if (sid) knowledgeChannels.set(sid, channel);
+    const boundary =
+      sid === undefined ? undefined : epoch.get(sid)?.frozenStoreAt;
+    let ep: ReturnType<typeof epoch.get>;
+    // After an interruption only a fresh digest can ride. A second
+    // compaction replaces the window even when there is still no prompt.
+    for (let attempt = 0; ; attempt++) {
+      const turn = sid === undefined ? undefined : latestPrompt.get(sid);
+      const window = sid === undefined ? undefined : postCompact.get(sid);
+      const interrupted = () =>
+        sid !== undefined &&
+        (latestPrompt.get(sid) !== turn || postCompact.get(sid) !== window);
+      const rows = await loadInjectionRows(sid);
+      if (interrupted()) continue;
+      if (attempt === 0 && sid !== undefined && turn) {
+        await refreshEpoch(sid, rows);
+        if (interrupted()) continue;
+        ep = epoch.get(sid);
+        if (ep) {
+          for (const text of ep.parts) push(text);
+          break;
+        }
+      }
+      if (attempt > 0 && sid !== undefined && !window && boundary !== undefined)
+        rows.mems = withoutForeignAdditions(
+          sid,
+          rows.mems,
+          rows.store,
+          boundary,
+        );
       const parts: string[] = [];
+      const mems = window && sid ? digestRows(sid, window, rows) : rows.mems;
       await systemDigest(
         { sessionID: sid },
         { system: parts },
-        { rows: rows.mems, frontierBudget: openBudget },
+        {
+          rows: mems,
+          hold: window?.hold,
+          frontierBudget: openBudget,
+        },
       );
+      if (interrupted()) continue;
       for (const text of parts) push(text);
+      break;
     }
-    // This epoch's relevance-ranked memory, also on the system channel —
-    // the UI never renders system parts, unlike appended prompt text.
+    // The relevance block rides system only when includeKnowledge is true;
+    // metadataTransport hosts receive the same block through user content.
     const knowledge = ep?.block;
-    if (knowledge) push(knowledge);
+    if (includeKnowledge && knowledge) push(knowledge);
     // Count AT THE INJECTION DECISION so badge/panel numbers match exactly
-    // what rode this request (a later abort still rode the bytes — known
-    // and documented). Abstained = the epoch exists but its block is empty.
+    // what rode this request on either channel (a later abort still rode the
+    // bytes — known and documented). Abstained = the epoch exists but its block
+    // is empty.
     if (typeof sid === "string") {
       const st = statsFor(sid);
       st.requests++;
       st.epochRequests++;
       if (knowledge) st.cumChars += knowledge.length;
-      else if (epoch.has(sid)) st.abstained++;
+      else if (ep) st.abstained++;
     }
+    if (sid && previousChannel !== channel) await flushStatus(sid);
   };
 
   return {
     // Setup touches the LRU at the same points as identity/usage handling.
     touch: (sid: string): void => sessions.touch(sid),
     async prompt(sid: string, text: string): Promise<void> {
-      latestPrompt.set(sid, text);
+      postCompact.delete(sid);
+      latestPrompt.set(sid, { text });
       await refreshEpoch(sid);
+    },
+    async resume(sid: string, text: string): Promise<boolean> {
+      if (latestPrompt.has(sid) || postCompact.has(sid)) return false;
+      latestPrompt.set(sid, { text });
+      await refreshEpoch(sid);
+      return true;
+    },
+    relevance(sid: string | undefined): string {
+      return (
+        (typeof sid === "string" ? epoch.get(sid)?.block : undefined) ?? ""
+      );
+    },
+    shouldRevalidateRelevance(sid: string | undefined): boolean {
+      return (
+        typeof sid === "string" && epoch.get(sid)?.reason === "store_changed"
+      );
     },
     // Fix A (FINDINGS 2026-11-08 §4b): a guided row promoted AFTER a session
     // froze its bytes could never enter the hint lane — the bench's run 5
@@ -930,6 +1096,11 @@ export function createInjectionEpochs({
     invalidate(sid: string): void {
       epoch.delete(sid);
       latestPrompt.delete(sid);
+      knowledgeChannels.delete(sid);
+      if (sid && sid !== "?") {
+        sessions.touch(sid);
+        postCompact.set(sid, {});
+      }
       // The epoch's destruction is also the facts' end: compaction replaces
       // the transcript they belong to, and a fact that outlived its own
       // justification would be asserted to a model that never heard it made.
@@ -937,7 +1108,7 @@ export function createInjectionEpochs({
     },
     refresh: refreshEpoch,
     noteCorrection(sid: string, previous: Memory, next: Memory): void {
-      const cached = epoch.get(sid);
+      const cached = epoch.get(sid) ?? postCompact.get(sid)?.hold;
       if (
         cached &&
         (cached.ridingRows.has(previous.ts) ||

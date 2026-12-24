@@ -224,7 +224,30 @@ export function captureLines(c: CaptureHealth): string[] {
         `  auto-capture: ${CAPTURE_DROP_LINES[c.lastDropped.reason]}; last lost ${ago(c.lastDropped.at)}`,
       ]
     : [];
-  return [...captureStateLines(c), ...lost];
+  const lines = [...captureStateLines(c), ...lost];
+  if (c.state === "on") {
+    if (c.lastNoModel)
+      lines.push(
+        "  Capture skipped because there was no model available. Set captureModel to provider/id or choose a session model.",
+      );
+    if (c.settings) {
+      const { policy, timeoutMs, every, onCompact, triggers } = c.settings;
+      const selection = {
+        explicit: "Using the configured captureModel.",
+        session_only:
+          "With captureModel unset, capture uses the session model.",
+        session_then_host_lookup:
+          "With captureModel unset, capture uses the session model or asks the host to resolve one.",
+        session_then_host_default:
+          "With captureModel unset, capture uses the session model or, if none is recorded, the host default.",
+      }[policy];
+      lines.push(
+        `  Automatic capture can make an extra model call. ${selection}`,
+        `  Eligible triggers (${triggers}) · autoCapture=true · captureOnCompact=${onCompact} · captureEveryNTurns=${every} · captureRequestTimeoutMs=${timeoutMs}`,
+      );
+    }
+  }
+  return lines;
 }
 
 /** The evidence ladder alone, without the host-queue loss line. */
@@ -334,6 +357,10 @@ function captureStateLines(c: CaptureHealth): string[] {
       ];
     }
     default:
+      if (c.ambiguousSetup)
+        return [
+          "  auto-capture: unknown — multiple setups share the same timestamp and cannot be ordered",
+        ];
       // A heartbeat whose capture value this build does not recognize lands
       // here too (an old copy reading a newer plugin's state, or the
       // reverse). Only a window with no heartbeat that NAMED a state — absent

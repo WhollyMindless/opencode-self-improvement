@@ -56,6 +56,7 @@ import {
   parseCandidatesDecoded,
   parseModelRef,
 } from "../capture/candidates.ts";
+import { touchedFiles } from "../capture/triggers.ts";
 import {
   claimVerdictFromContent,
   materializePremiseCertificate,
@@ -325,6 +326,13 @@ export function configureAutoCapture(
   let onCompactCapture: CompactCapture | undefined;
   let onTurnCapture: TurnCapture | undefined;
   let captureCleanup: (() => Promise<void>) | undefined;
+  let settings:
+    | {
+        requestTimeoutMs: number;
+        captureEveryNTurns: number;
+        lookupSource: "session" | "host_default" | "host_resolved";
+      }
+    | undefined;
   if (options.autoCapture !== false) {
     const captureModelOpt = options.captureModel;
     // an OMITTED captureModel does not disable the subscription. It
@@ -396,7 +404,7 @@ export function configureAutoCapture(
       !captureEveryNTurns
     ) {
       console.warn(
-        `[opencode-self-improvement] captureEveryNTurns ${JSON.stringify(turnCadenceRaw)} is not a positive integer; turn-cadence capture is off.`,
+        "[opencode-self-improvement] captureEveryNTurns is not a positive integer. Turn-cadence capture is off.",
       );
     }
     const modelRef = omitted ? null : parseModelRef(captureModelOpt);
@@ -421,14 +429,14 @@ export function configureAutoCapture(
       seatLimitRaw === undefined ? 1 : seatLimitValid ? seatLimitValue : 0;
     if (seatLimitRaw !== undefined && !seatLimitValid) {
       console.warn(
-        `[opencode-self-improvement] captureSeatLimit ${JSON.stringify(seatLimitRaw)} is not a non-negative integer; the cross-process seat gate is off (every capture pass runs ungated).`,
+        "[opencode-self-improvement] captureSeatLimit is not a non-negative integer. The cross-process seat gate is off (every capture pass runs ungated).",
       );
     }
     if (!omitted && !modelRef) {
       // Invalid explicit model: skip registering the whole subscription
       // rather than guess (and warn once, at setup).
       console.warn(
-        `[opencode-self-improvement] autoCapture is on but captureModel ${JSON.stringify(captureModelOpt)} is invalid (expected "provider/id"); auto-capture disabled.`,
+        '[opencode-self-improvement] autoCapture is on but captureModel is invalid (expected "provider/id"). Auto-capture disabled.',
       );
     } else if (
       !host.turnEndEvents ||
@@ -441,6 +449,14 @@ export function configureAutoCapture(
     } else {
       const controller = new AbortController();
       const requestTimeoutMs = captureRequestTimeout(options);
+      // Legacy adapters can resolve a session snapshot through defaultModel.
+      // A lookup alone cannot distinguish that from a host default.
+      const source = host.defaultModelSource;
+      const lookupSource =
+        source === "session" || source === "host_default"
+          ? source
+          : "host_resolved";
+      settings = { requestTimeoutMs, captureEveryNTurns, lookupSource };
       const inFlight = new Set<Promise<unknown>>();
       let turnEndSeen = 0;
       let passesStarted = 0;
@@ -658,9 +674,12 @@ export function configureAutoCapture(
         // line below can carry model= (cost attributable to a named model —
         // the real answer to the cost-surprise concern that justified the
         // required captureModel). Resolution itself is token-free.
+        // Freeze the source with the selection. The session may change while
+        // the host resolves its default or the pass waits for a seat.
+        const inherited = modelRef ? null : sessionModel(sid);
         const model =
           modelRef ??
-          sessionModel(sid) ??
+          inherited ??
           (await pass.request.run(() => host.defaultModel?.(sid)));
         // The resolved ref rides the pass: the refusal writer in runPass keys
         // the suppression state by it.
@@ -692,7 +711,12 @@ export function configureAutoCapture(
           }
           await recordBestEffort(
             "auto_capture_refused",
-            { session: sid, trigger, reason: "no_model" },
+            {
+              session: sid,
+              trigger,
+              reason: "no_model",
+              model_source: "unavailable",
+            },
             true,
             sid,
             captureGate.evidenceContext,
@@ -997,18 +1021,31 @@ export function configureAutoCapture(
         // foreign owner, ENOSPC) must never abort the pass before its model
         // call — observability cannot be allowed to cause the loss it exists to
         // detect.
+        const modelSource = modelRef
+          ? "explicit"
+          : inherited
+            ? "session"
+            : lookupSource;
         passesStarted++;
         pass.started = true;
         recordSyncBestEffort(
           "auto_capture_start",
           {
             trigger,
-            ...(modelTag ? { model: modelTag } : {}),
+            model: modelTag,
+            model_source: modelSource,
+            default_reason:
+              modelSource === "host_default"
+                ? "no_recorded_session_model"
+                : undefined,
           },
           true,
           sid,
           captureGate.evidenceContext,
         );
+        // File keys snapshot at submission: edits landing DURING generation
+        // must not replace the paths the captured row files.
+        const submittedFiles = touchedFiles(sid);
         // The flag the catch site reads: set immediately before the call,
         // cleared the moment it returns, so an error thrown after a healthy
         // answer is not a refusal either. run() throws nothing but
@@ -1419,6 +1456,8 @@ export function configureAutoCapture(
             claim,
           );
           const original = c.original;
+          // Capture-time file keys (POC): the files this session touched,
+          // snapshotted at pass submission. Deterministic — never a model claim.
           const durable: string[] = [];
           let outcome: Awaited<ReturnType<typeof runWriteGate>>;
           try {
@@ -1429,6 +1468,7 @@ export function configureAutoCapture(
                 content: c.content,
                 ...(c.status ? { status: c.status } : {}),
                 ...(c.kw ? { kw: c.kw } : {}),
+                ...(submittedFiles.length ? { files: submittedFiles } : {}),
                 ...(c.ref ? { ref: c.ref } : {}),
                 ...(c.claim ? { claim: c.claim } : {}),
                 ...(c.klass ? { klass: c.klass } : {}),
@@ -1875,5 +1915,5 @@ export function configureAutoCapture(
       "[opencode-self-improvement] captureOnCompact is on but autoCapture is false; compaction capture stays disabled (autoCapture is the master switch).",
     );
   }
-  return { onCompactCapture, onTurnCapture, cleanup: captureCleanup };
+  return { onCompactCapture, onTurnCapture, cleanup: captureCleanup, settings };
 }

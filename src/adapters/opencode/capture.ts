@@ -120,6 +120,7 @@ export function createOpenCodeCapture(
             return typeof out === "string" ? out : (out?.text ?? "");
           }
         : undefined,
+    defaultModelSource: "host_default",
     defaultModel: async () => {
       const api = ctx.model?.default;
       const d =

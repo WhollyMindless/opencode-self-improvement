@@ -251,7 +251,12 @@ async function setupAttributedMemory(
     });
     onCompactCapture = capture.onCompactCapture;
     onTurnCapture = capture.onTurnCapture;
-    await recordStartup(captureHost, options);
+    await recordStartup(
+      captureHost,
+      () => host.capabilities,
+      options,
+      capture.settings,
+    );
     return runtime;
   } catch (error) {
     try {

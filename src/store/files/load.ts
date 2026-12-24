@@ -78,6 +78,13 @@ export function toMemory(
             .map((k) => k.trim())
             .filter((k) => k.length > 0)
         : undefined,
+    files:
+      typeof fields.files === "string" && fields.files
+        ? fields.files
+            .split(",")
+            .map((f) => f.trim())
+            .filter((f) => f.length > 0)
+        : undefined,
     superseded_by:
       typeof fields.superseded_by === "string"
         ? fields.superseded_by
@@ -208,6 +215,11 @@ export async function filesHoldingTs(
 }
 
 export async function loadAll({ readOnly = false } = {}): Promise<Memory[]> {
+  return (await loadWithBlocks({ readOnly })).rows;
+}
+
+// A freeze boundary must include the same blocked IDs that filtered this read.
+export async function loadWithBlocks({ readOnly = false } = {}) {
   malformedRows = 0; // per-load telemetry: the most recent read wins
   const root = readOnly ? memoryRoot({ readOnly: true }) : undefined;
   const blocked = await blockedTs(root);
@@ -219,7 +231,7 @@ export async function loadAll({ readOnly = false } = {}): Promise<Memory[]> {
       if (m && !blocked.has(m.ts)) out.push(m);
     });
   }
-  return out;
+  return { rows: out, blocked };
 }
 
 export async function loadScope(

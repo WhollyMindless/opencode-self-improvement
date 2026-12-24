@@ -20,6 +20,13 @@ import { type TransformOutput } from "./pull.ts";
 // also held to its own frontierBudget, with any omission shown in the block.
 const OPEN_THREAD_LIMIT = 3;
 
+export function frontierRows(mems: Memory[]): Memory[] {
+  return mems
+    .filter((m) => m.status === "open")
+    .sort((a, b) => cmpTs(b.ts, a.ts))
+    .slice(0, OPEN_THREAD_LIMIT);
+}
+
 const frontierInjectedSessions = new Set<string>();
 // the "once per process" set is bounded by the shared session cap. An
 // evicted session is shown the frontier block once more on a later prompt —
@@ -32,6 +39,7 @@ export interface DigestOptions {
   // Rows the caller already loaded for this request (shared with the epoch).
   rows?: Memory[];
   frontierBudget?: number;
+  hold?: { ridingRows: ReadonlySet<string>; summary?: string };
 }
 
 export async function systemDigest(
@@ -70,10 +78,10 @@ export async function systemDigest(
       "are also auto-injected when your message matches.",
   );
 
-  const open = mems
-    .filter((m) => m.status === "open")
-    .sort((a, b) => cmpTs(b.ts, a.ts))
-    .slice(0, OPEN_THREAD_LIMIT);
+  // A settled row can reopen mid-loop. Keep the standing header while
+  // memories remain visible, without introducing a frontier that was absent.
+  if (opts.hold?.ridingRows.size === 0) return;
+  const open = frontierRows(mems);
   if (!open.length) return;
 
   // The frontier renders rows itself (inside cappedFrontier), so it runs the
@@ -98,7 +106,11 @@ export async function systemDigest(
   // Aggregate of past sessions' convergence (one line, gated on data existing;
   // I3: it is a derived fact, never the raw log). Gives the next session the
   // signal to recall-first and stop re-deriving.
-  const conv = await recentConvergenceSummary();
+  // A recall can change the aggregate mid-loop. Even an empty first
+  // summary is part of the prefix, so keep the first result until reset.
+  const summary = opts.hold?.summary ?? (await recentConvergenceSummary());
+  if (opts.hold) opts.hold.summary ??= summary;
+  const conv = opts.hold?.summary ?? summary;
   if (conv) output.system.push(`\nConvergence tracking: ${conv}`);
 
   if (frontierInjectedSessions.has(sid)) return;

@@ -173,8 +173,9 @@ export const register: ToolRegister = (editor, deps) => {
               // replaced, so updating an imported row can no longer
               // launder away its provenance or issue link. kw follows
               // the same rule with an override: omitted keeps the
-              // target's, provided replaces. The carry completes to the
-              // five fields of the viewer precedent: STATUS (an
+              // target's, provided replaces. files carry unconditionally —
+              // a prose edit must not kill a row's file keys. The carry
+              // completes to the fields of the viewer precedent: STATUS (an
               // open frontier row stays open) and REPO (updating a
               // global row from one repository must not re-house it out
               // of every other repository's view — "an edit must never
@@ -186,6 +187,7 @@ export const register: ToolRegister = (editor, deps) => {
               // "already standing" on a row holding ["old-alias"].
               const requested = {
                 kw: args.kw ?? target.kw,
+                files: target.files,
                 // A model-authored successor cannot attest that the user
                 // stated its prose, even when it replaces a captured row.
                 tags: nonCaptureTags(target.tags),
@@ -199,6 +201,7 @@ export const register: ToolRegister = (editor, deps) => {
                   scope: args.scope,
                   content: args.content,
                   kw: requested.kw,
+                  files: requested.files,
                   tags: requested.tags,
                   issue: requested.issue,
                   status: requested.status,
@@ -328,6 +331,7 @@ export const register: ToolRegister = (editor, deps) => {
                     // preserve, and the reverse would leak).
                     if (
                       sameStrList(requested.kw, survivor.kw) &&
+                      sameStrList(requested.files, survivor.files) &&
                       sameStrList(requested.tags, survivor.tags) &&
                       requested.issue === survivor.issue &&
                       requested.status === (survivor.status ?? "settled") &&
@@ -365,6 +369,10 @@ export const register: ToolRegister = (editor, deps) => {
                       if (!sameStrList(requested.kw, survivor.kw))
                         differs.push(
                           `kw [${(requested.kw ?? []).join(", ") || "-"}] vs [${(survivor.kw ?? []).join(", ") || "-"}]`,
+                        );
+                      if (!sameStrList(requested.files, survivor.files))
+                        differs.push(
+                          `files [${(requested.files ?? []).join(", ") || "-"}] vs [${(survivor.files ?? []).join(", ") || "-"}]`,
                         );
                       if (!sameStrList(requested.tags, survivor.tags))
                         differs.push(
