@@ -22,6 +22,8 @@ import { formatLine } from "../../src/core/logfmt/format.ts";
 import { systemDigest } from "../../src/inject/digest.ts";
 import { blockedTs } from "../../src/store/blocklist.ts";
 import { loadAll, memoryFiles } from "../../src/store/files/load.ts";
+import { rejectedFile } from "../../src/store/tombstones/rejection.ts";
+import { tombstone } from "../../src/store/tombstones/tombstone.ts";
 import { startViewer, type ViewerServer } from "../../src/viewer/server.ts";
 import { removeStore } from "../helpers/remove-store.ts";
 
@@ -105,6 +107,32 @@ describe("viewer read + hermeticity", () => {
     expect(data.memories[0].content).toContain("table_manager.save");
     expect(data.memories[0].blocked).toBe(false);
     expect(data.roots.memoryRoot).toBe(memoryRoot());
+  });
+
+  test("viewer counts stale and untracked rejections without exposing signatures", async () => {
+    await tombstone("current limit 1,024", {
+      source: "forget",
+      reason: "old limit",
+    });
+    await tombstone("current policy", {
+      source: "block",
+      reason: "old policy",
+    });
+    for (const row of [
+      { ch: "old", num: "01234567.89abcdef" },
+      { ch: "future", num: "01234567", num_v: "unknown" },
+      { ch: "empty", num: "" },
+      { ch: "untracked" },
+    ]) {
+      appendFileSync(rejectedFile(), `${formatLine(row)}\n`);
+    }
+    const data = await get("/api/data");
+    expect(data.rejections).toHaveLength(6);
+    expect(data.rejectionFigures).toEqual({ stale: 2, untracked: 1 });
+    for (const row of data.rejections) {
+      for (const key of ["num", "num_v", "sig", "pol"])
+        expect(row).not.toHaveProperty(key);
+    }
   });
 });
 

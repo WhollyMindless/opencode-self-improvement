@@ -45,6 +45,7 @@ import { prune } from "../../src/store/files/prune.ts";
 import { REDACTED_SECRET, redactSecrets } from "../../src/store/secrets.ts";
 import {
   findRejection,
+  probeRejection,
   rejectedFile,
 } from "../../src/store/tombstones/rejection.ts";
 import {
@@ -343,6 +344,7 @@ describe("the tombstone holds hashes, never values", () => {
     });
     expect(second.recorded).toBe(false);
     expect(await tombstones()).toHaveLength(1);
+    expect((await tombstones())[0]).toMatchObject({ num: [], num_v: "1" });
   });
 
   // A bulk forget is the common shape (prune deletes by scope+type, not by row),
@@ -369,6 +371,7 @@ describe("the tombstone holds hashes, never values", () => {
 
     const all = await tombstones();
     expect(all).toHaveLength(40);
+    expect(all.every((t) => t.num_v === "1")).toBe(true);
     // Every one of them must be individually matched by the gate, which is the
     // whole point: a rejection that failed to parse rejects nothing.
     const refused: number[] = [];
@@ -577,6 +580,84 @@ describe("a near-match releases a changed value, not only a rewording", () => {
     // written from now on carries both signatures.
     expect((await findRejection(DAYS_IS))?.kind).toBe("near");
     expect((await promote(DAYS_IS)).reason).toBe("previously_rejected");
+  });
+});
+
+describe("persisted figure grammar", () => {
+  const claim = (value: string) =>
+    `the production service limits daily audit records per archive to ${value}`;
+  const opts = { reason: "policy", source: "forget" };
+
+  test.each([
+    ["1,024", "1024", "1 and 024"],
+    ["1.5.", "1.5", "1.6"],
+  ])(
+    "current signatures distinguish a correction from a restatement of %s",
+    async (figure, same, changed) => {
+      await tombstone(claim(figure), opts);
+      resetTombstoneCache();
+      expect((await findRejection(claim(same)))?.kind).toBe("near");
+      expect((await probeRejection(claim(changed))).vetoed?.differs).toBe(
+        "numeric_value",
+      );
+    },
+  );
+
+  test.each([
+    ["1,024", "1 and 024"],
+    ["1.5.", "1.5"],
+  ])(
+    "unversioned %s cannot decide a numeric near-match",
+    async (figure, candidate) => {
+      // For these isolated figures the old digit-bearing word tokens were
+      // exactly the sketch tokens, including the split comma and trailing dot.
+      await writeRawTombstone(claim(figure), "old", {
+        num: sketchOf(figure),
+        pol: [],
+      });
+      const before = readFileSync(rejectedFile(), "utf8");
+      expect((await findRejection(claim(figure)))?.kind).toBe("exact");
+      expect(await probeRejection(claim(candidate))).toEqual({});
+      expect((await promote(claim(candidate))).action).toBe("promoted");
+      expect((await tombstone(claim(figure), opts)).recorded).toBe(false);
+      expect(readFileSync(rejectedFile(), "utf8")).toBe(before);
+    },
+  );
+
+  test("an incompatible row cannot mask a weaker current match or lose exact priority", async () => {
+    await writeRawTombstone(claim("1,024"), "unknown", {
+      num_v: "1-future",
+      num: sketchOf("1024"),
+      pol: [],
+    });
+    const before = readFileSync(rejectedFile(), "utf8");
+    const candidate = claim("1024");
+    expect(await probeRejection(candidate)).toEqual({});
+    const current = `${candidate} under the updated nightly retention policy`;
+    expect(jac(sketchOf(candidate), sketchOf(current))).toBeLessThan(
+      jac(sketchOf(candidate), sketchOf(claim("1,024"))),
+    );
+    await tombstone(current, opts);
+    expect(readFileSync(rejectedFile(), "utf8").startsWith(before)).toBe(true);
+    expect((await findRejection(candidate))?.tombstone.reason).toBe("policy");
+    expect((await findRejection(claim("1,024")))?.kind).toBe("exact");
+  });
+
+  test("omissions, additions and polarity still work without two figure sets", async () => {
+    const mode =
+      "the service must enable anonymous access for production control endpoints";
+    await writeRawTombstone(`${mode} until 2028`, "old", {
+      num: sketchOf("2028"),
+      pol: ["pos"],
+    });
+    expect((await findRejection(mode))?.kind).toBe("near");
+    expect(
+      (await probeRejection(mode.replace("enable", "disable"))).vetoed?.differs,
+    ).toBe("polarity");
+    await writeRawTombstone(mode, "empty", { num: [], pol: ["pos"] });
+    expect((await findRejection(`${mode} until 2029`))?.tombstone.reason).toBe(
+      "empty",
+    );
   });
 });
 
@@ -793,7 +874,7 @@ function jac(a: string[], b: string[]): number {
 async function writeRawTombstone(
   content: string,
   reason: string,
-  sigs: { num?: string[]; pol?: string[] } = {},
+  sigs: { num_v?: string; num?: string[]; pol?: string[] } = {},
 ): Promise<void> {
   const file = rejectedFile();
   await mkdir(dirname(file), { recursive: true });
@@ -805,6 +886,7 @@ async function writeRawTombstone(
       source: "forget",
       rejected_at: new Date().toISOString(),
       sig: sketchOf(content).join("."),
+      num_v: sigs.num_v,
       ...(sigs.num ? { num: sigs.num.join(".") } : {}),
       ...(sigs.pol ? { pol: sigs.pol.join(".") } : {}),
     })}\n`,

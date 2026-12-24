@@ -4,6 +4,7 @@ import { memoryRoot } from "../../core/config/paths.ts";
 import { contentHash } from "../../telemetry/record.ts";
 import {
   differsIn,
+  hasStaleFigures,
   NEAR_FLOOR,
   NEAR_MIN_SHARED,
   sketchOf,
@@ -75,6 +76,10 @@ export async function probeRejection(content: string): Promise<RejectionProbe> {
   let vetoed: VetoedMatch | undefined;
   for (const t of all) {
     if (t.sig.length < NEAR_MIN_SHARED) continue;
+    // With figures on both sides, a stale signature can make a correction
+    // look identical. Dropping just the hashes would let the sketch block it.
+    // With an empty side, only the sketch and polarity can decide as usual.
+    if (values.num.length && hasStaleFigures(t)) continue;
     const { score, shared } = jaccardShared(sig, t.sig);
     if (shared < NEAR_MIN_SHARED || score < NEAR_FLOOR) continue;
     const differs = differsIn(values, { num: t.num ?? [], pol: t.pol ?? [] });

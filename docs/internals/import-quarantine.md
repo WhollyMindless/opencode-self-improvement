@@ -22,6 +22,14 @@ The viewer is a trusted admin editor: its edits and deleted-entry restores do no
 
 Existing stores are not rescanned. A byte-identical import that collapses into an existing row does not retroactively tag that row. Export preserves quarantined rows and their tags to avoid data loss; an exported released row can be quarantined again when re-import promotes it on another machine.
 
+## Rejections across figure grammar changes
+
+The viewer counts rejections across the whole store, even when the list is filtered. **Stale figures** counts rows with numeric hashes whose grammar version is missing or differs from the current one. **Untracked figures** counts older rows with no numeric signature at all. A row that tracked numbers and found none belongs to neither count. The counts cover readable rejection rows and reveal no numeric hashes.
+
+Exact replays still block. When both statements contain figures, a stale row cannot block a near-match or report a numeric correction. This avoids mistaking separate values `1` and `024` for a rejected `1,024`. It also lets a rewording such as `1.5` for `1.5.` through unless another rejection applies. With the current grammar, both spellings of the decimal agree. When either side has no figures, the usual token overlap and polarity rules apply. For untracked rows a changed number alone still cannot override a near-match.
+
+New rows in `rejected.logfmt` record the figure grammar in `num_v`. Existing lines stay unchanged, including unstamped rows written with the current grammar. Rejecting identical content again keeps the original row. Rejecting a new wording records a new signature.
+
 ## The file format, and what an import will believe
 
 A header line (`{_export, version, exportedAt, count}`) followed by one JSON object per line (`{ts,type,scope,content,status,tags,issue}`), active rows only.
