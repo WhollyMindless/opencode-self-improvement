@@ -40,7 +40,7 @@ Negative controls (the metric must rank, not always pass):
 | prod (shipped) | 49% | 50% |
 | prod + authored kw | 64% | 66% |
 | naive (previous) | 50% | 60% |
-| prod + shuffled kw (control: same tokens, wrong meanings), must be lower than prod | 29% | 49% |
+| prod + shuffled kw (control: same alias inventory, reassigned) | 29% | 49% |
 | constant (control), must be lower than prod | 3% | 7% |
 | anti-naive (control), must be lower than prod | 12% | 20% |
 
@@ -82,7 +82,7 @@ Negative controls (the metric must rank, not always pass):
 | prod (shipped) | 50% | 51% |
 | prod + authored kw | 65% | 66% |
 | naive (previous) | 50% | 59% |
-| prod + shuffled kw (control: same tokens, wrong meanings), must be lower than prod | 32% | 38% |
+| prod + shuffled kw (control: same alias inventory, reassigned) | 32% | 38% |
 | constant (control), must be lower than prod | 3% | 6% |
 | anti-naive (control), must be lower than prod | 0% | 0% |
 
@@ -124,7 +124,7 @@ Negative controls (the metric must rank, not always pass):
 | prod (shipped) | 50% | 51% |
 | prod + authored kw | 66% | 67% |
 | naive (previous) | 50% | 59% |
-| prod + shuffled kw (control: same tokens, wrong meanings), must be lower than prod | 32% | 39% |
+| prod + shuffled kw (control: same alias inventory, reassigned) | 32% | 39% |
 | constant (control), must be lower than prod | 3% | 6% |
 | anti-naive (control), must be lower than prod | 0% | 0% |
 

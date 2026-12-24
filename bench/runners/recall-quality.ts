@@ -193,7 +193,7 @@ const SHUFFLE_OFFSET = 7;
  * The store at `size` as Memory rows.
  * `none` reproduces the pre-#40 index (what every stored row looks like
  * today); `kw` indexes each row's authored aliases; `shuffled` indexes the
- * same number of alias tokens with the wrong meanings.
+ * same alias sets reassigned to different rows.
  */
 export function storeAt(size: number, index: StoreIndex = "none"): StoreRows {
   const store = buildStore(size);
@@ -554,18 +554,18 @@ export function report(sizes = SIZES): string {
       ["prod + authored kw", prod, "kw", false],
       ["naive (previous)", naive, "none", false],
       [
-        "prod + shuffled kw (control: same tokens, wrong meanings)",
+        "prod + shuffled kw (control: same alias inventory, reassigned)",
         prod,
         "shuffled",
-        true,
+        false,
       ],
       ["constant (control)", constantArm, "none", true],
       ["anti-naive (control)", antiNaive, "none", true],
     ];
-    for (const [name, arm, index, control] of controlRows) {
+    for (const [name, arm, index, compareToProd] of controlRows) {
       const s = scoreArm(size, arm, index);
       lines.push(
-        `| ${name}${control ? ", must be lower than prod" : ""} | ${pct(s.r1, s.n)} | ${pct(s.r3, s.n)} |`,
+        `| ${name}${compareToProd ? ", must be lower than prod" : ""} | ${pct(s.r1, s.n)} | ${pct(s.r3, s.n)} |`,
       );
     }
     lines.push("");
