@@ -1,10 +1,12 @@
 # When is another capture call worth it?
 
 Proposal for [#595](https://github.com/abogartz/opencode-self-improvement/issues/595).
-**Keep the defaults.** In two paired replays, opting into `captureDelta` saved
-one of three calls each time with the same final memories. Compaction still
-read the original material. That second look sometimes mattered in the script.
-We have no estimate of how often it matters in use.
+**Keep the defaults.** With one scripted OpenCode model, `captureDelta`
+saved one call in each of three paired replays. Two pairs kept the same
+memories. In the third, the first answer missed a fact. The default
+cadence recovered it, while delta skipped the retry. The session ended
+before compaction could give it another chance. We have no field estimate
+of how often that happens.
 
 ## Scripted OpenCode results
 
@@ -15,21 +17,25 @@ counters and reads back the exact auto-captured rows eligible for injection.
 Retention here means those rows after cleanup per initiated call. It says
 nothing about later recall, correctness or survival through consolidation.
 
-| Replay | Turn-end | Cadence | Compaction | Retained / calls | Estimated tokens |
+| Replay | Turn-end calls | Cadence calls | Compaction calls | Retained / calls | Estimated tokens |
 | --- | ---: | ---: | ---: | ---: | ---: |
 | repeat | 1 | 1 | 1 | 1 / 3 | 3,639 |
 | delta | 1 | 0 | 1 | 1 / 2 | 2,414 |
 | extra | 1 | 1 | 1 | 2 / 3 | 3,688 |
 | delta-extra | 1 | 0 | 1 | 2 / 2 | 2,463 |
 | delta-miss | 1 | 0 | 1 | 1 / 2 | 2,347 |
+| miss-no-compact | 1 | 1 | 0 | 1 / 2 | 2,347 |
+| delta-miss-no-compact | 1 | 0 | 0 | 0 / 1 | 1,158 |
 
-All 12 calls completed and left seven eligible rows across five stores.
+All 15 calls completed and left eight eligible rows across seven stores.
 Each session supplied the same archive message A at two successive turn
-ends, five increasing cumulative usage snapshots, then one pre-compaction
-payload. The five-minute per-trigger cooldown
-discarded the second turn end in all five sessions. Cadence fired on each
-fifth fresh snapshot. Delta left an empty window in three runs, so those
-passes skipped before generation. The other two re-read A and added no rows.
+ends and five increasing cumulative usage snapshots. The five-minute
+per-trigger cooldown discarded the second turn end each time. Cadence
+fired on each fifth fresh snapshot. Delta found an empty window in four
+runs and skipped generation. The other three re-read A. Two generated
+duplicates. In `miss-no-compact` the initial answer was `[]` and the
+cadence call recovered A. The same empty answer advanced the delta
+cursor, so `delta-miss-no-compact` ended without A.
 
 All five compaction reviews contained A, even with delta enabled. A
 pre-compaction transcript of at least 200 characters bypasses the ordinary
@@ -37,7 +43,7 @@ delta slice. Compaction has its own cooldown. The transcript overlapped
 even when the prompt changed to include known memories. The host's own
 summary is separate from this review.
 
-Turn-end added four rows. Compaction added three. It picked up a new
+Turn-end added four rows, cadence one and compaction three. Compaction found a new
 rate-limit fact B in each `extra` payload and recovered A in `delta-miss`,
 where the first scripted answer was `[]`. Suppressing every repeat would
 lose that recovery. The script deliberately controls misses and recoveries.
@@ -56,10 +62,10 @@ HTTP retries cannot supply that denominator. Only the bounded OpenCode
 route was exercised. Session generation can inherit a different live model
 and more context. Uninstrumented adapters and lost receipts leave gaps.
 
-The table sums `ceil((prompt_chars + text_chars) / 4)` per answer. Removing
+The table sums `ceil((prompt_chars + text_chars) / 4)` per answer. In the repeat and extra pairs, skipping
 one cadence call saved 4,773 prompt and 124 answer characters, about 1,225
 tokens. Two runs gave the same counts and estimates. Dispatch to terminal
-receipt took 0–2 ms across those replays at millisecond resolution,
+receipt took 0–1 ms across those replays at millisecond resolution,
 excluding preparation and writes. This measures the stub.
 There were no provider usage, reasoning, cache, billing or hardware readings.
 Hidden retries and reasoning can consume quota or money, and local inference
@@ -69,16 +75,20 @@ usage, queue time, generation and end-to-end latency separately by model.
 ## Shutdown evidence
 
 Two additional tests park one turn-end call each with the same viable A.
-In `join`, releasing the answer during cooperative cleanup retained 1/1.
+In `join`, cleanup remained pending through the next tick with generation
+parked. Releasing the answer during cleanup retained 1/1.
 In `timeout`, withholding it past a deliberately short 1,000 ms request
 deadline retained 0/1, with one timeout and no token estimate. The latter
 is an induced deadline failure. Cancellation need not stop provider work.
 
 **Ordinary shutdown loss remains unknown.** [Earlier evidence](auto-capture-evidence.md)
 reports 12/12 scripted real-host runs reaching the write gate after a
-historical fix and variable timer survival in exit probes. The live sample has
-517 cost records across 93 sessions but no matched population of ordinary
-exits with known useful answers. None measures a current field loss rate.
+historical fix and variable timer survival in exit probes. One historical store had
+1,193 promotion events and 517 cost records, about 2.3 promotions per
+cost record. This aggregate ratio predates #802. It measures gate
+admissions and cannot establish lasting retention or usefulness per
+dispatch. Separately, lag receipts spanned 93 sessions. The sample
+cannot pair ordinary exits with known useful answers.
 A dropped queued turn, explicit shutdown cancellation, timeout, empty
 answer and missing terminal receipt are distinct. An unmatched dispatch
 stays unknown. A disposal heartbeat alone cannot establish lost work.
@@ -86,7 +96,8 @@ stays unknown. A disposal heartbeat alone cannot establish lost work.
 ## Proposed follow-up, subject to approval
 
 - **Frequency.** Keep cadence at five, separate cooldowns and full
-  pre-compaction review. Try existing delta mode for repeated material.
+  pre-compaction review. Use delta only where fewer calls justify missing
+  a second chance after an empty answer.
   Test sharing one in-flight review across triggers for the same
   session, binding, model and evidence window before adding cooldown knobs.
   Reconsider failed reviews, changed or replaced transcripts and new tool
@@ -97,6 +108,12 @@ stays unknown. A disposal heartbeat alone cannot establish lost work.
   permitted entry in the user's ranked list. Without a list apply the same
   checks to a host-designated lightweight model. Skip with a reason if
   unavailable. Never probe an expensive model first or infer cost from names.
+- **Dispatch.** Require an adapter that binds the authorized provider,
+  model and input scope when sending a lightweight or failover request.
+  Recheck permissions at that point. Skip and record why if the adapter
+  cannot enforce them. OpenCode's `session.generate` can inherit the
+  live session. The replay uses the bounded route, so it cannot verify
+  model selection on that session route.
 - **Failover and limits.** Default to none. If separately enabled, allow
   one distinct, explicitly authorized default or lightweight target on a
   transient provider failure only. Never bypass a pin, provider restriction,
@@ -116,7 +133,8 @@ stays unknown. A disposal heartbeat alone cannot establish lost work.
 
 Before changing defaults, replay paired workloads on pinned OpenCode, Pi,
 oh-my-pi and dsh adapters with their native hooks. Verify dispatch coverage
-against SDK traces, actual model and permissions, usage deduplication,
+against SDK traces, actual model and permissions (including a session
+model switch between selection and dispatch), usage deduplication,
 overlapping triggers, replaced transcripts, refusal and budget exhaustion.
 Compare retained gold facts and later recall alongside calls and resource
 use. Test cooperative exit, finite grants, cancellation and forced kills
@@ -127,18 +145,27 @@ Require reproducible savings without lost required facts before rollout.
 
 ## Reproduce
 
-From this repository with `bun install --frozen-lockfile` complete and the #802 commit
-available locally, use Bash and Bun (measured on Windows with Bun 1.4.4).
-The ignored archive uses the same lockfile. The fixture runs alone with
+The fixture needs the counters from #802. From this repository with
+`bun install --frozen-lockfile` complete, use Bash and Bun (measured on
+Windows with Bun 1.4.4). The fetch below is only needed if the pinned
+commit is missing. If the PR head moves, verify the pin before replay.
+The script extracts #802 inside the repository so Bun can use the parent
+`node_modules`. Both revisions use the same lockfile. The fixture runs with
 production gate settings overriding the test preload. No live model or
 existing store is needed. Output includes elapsed milliseconds in trigger order.
 
 ```bash
+(
 set -euo pipefail
 pin=560df9167f24550142945be544fa1d8f0a10bbb4
+git cat-file -e "$pin^{commit}" 2>/dev/null ||
+  git fetch https://github.com/abogartz/opencode-self-improvement.git refs/pull/802/head
+git cat-file -e "$pin^{commit}"
 dir=$(mktemp -d ./poc595.XXXXXX)
+trap 'rm -rf -- "$dir"' EXIT
 git archive "$pin" | tar -x -C "$dir"
 cp bench/fixtures/capture-policy.ts "$dir/test/capture/policy.test.ts"
 (cd "$dir" && OPENCODE_MEMORY_SYMPTOM=on OPENCODE_MEMORY_ORDER=on \
   bun test ./test/capture/policy.test.ts --timeout=20000)
+)
 ```

@@ -41,13 +41,16 @@ for (const arm of [
   "extra",
   "delta-extra",
   "delta-miss",
+  "miss-no-compact",
+  "delta-miss-no-compact",
   "join",
   "timeout",
 ]) {
   test(arm, async () => {
     const delta = arm.startsWith("delta");
     const extra = arm.endsWith("extra");
-    const missed = arm === "delta-miss";
+    const noCompact = arm.endsWith("-no-compact");
+    const missed = arm === "delta-miss" || noCompact;
     const timeout = arm === "timeout";
     const shutdown = arm === "join" || timeout;
     const sessionID = `ses-${arm}`;
@@ -78,6 +81,7 @@ for (const arm of [
         await waitFor(() =>
           lines("auto_capture_seen").some((r) => r.discard === "cooldown"),
         );
+        if (noCompact) generate.response = JSON.stringify([a]);
         for (let input = 1; input <= 5; input++) {
           events.push({
             type: "session.usage.updated",
@@ -92,33 +96,51 @@ for (const arm of [
               )
             : lines("auto_capture_finish").length === 2,
         );
-        expect(await retained()).toEqual(missed ? [] : [a.content]);
-        generate.response = JSON.stringify(extra ? [a, b] : [a]);
-        await plugin.sessionHooks.compaction({
-          sessionID,
-          system: [],
-          messages: extra
-            ? [...messages, { role: "user", content: b.content }]
-            : messages,
-        });
-        await waitFor(() =>
-          lines("auto_capture_finish").some((r) => r.trigger === "compaction"),
-        );
+        expect(await retained()).toEqual(missed && delta ? [] : [a.content]);
+        if (!noCompact) {
+          generate.response = JSON.stringify(extra ? [a, b] : [a]);
+          await plugin.sessionHooks.compaction({
+            sessionID,
+            system: [],
+            messages: extra
+              ? [...messages, { role: "user", content: b.content }]
+              : messages,
+          });
+          await waitFor(() =>
+            lines("auto_capture_finish").some(
+              (r) => r.trigger === "compaction",
+            ),
+          );
+        }
       }
     } finally {
-      const cleanup = plugin.cleanup();
-      if (!timeout) answer.resolve();
-      await cleanup;
-      answer.resolve();
+      const cleanup = Promise.resolve(plugin.cleanup());
+      try {
+        if (arm === "join") {
+          // Let cleanup run through the next tick while the SDK is parked.
+          const pending = await Promise.race([
+            cleanup.then(() => false),
+            Bun.sleep(0).then(() => true),
+          ]);
+          expect(pending).toBe(true);
+        }
+      } finally {
+        if (!timeout) answer.resolve();
+        await cleanup;
+        answer.resolve();
+      }
     }
-    const facts = timeout ? [] : extra ? [a.content, b.content] : [a.content];
+    const facts =
+      timeout || (noCompact && delta)
+        ? []
+        : extra
+          ? [a.content, b.content]
+          : [a.content];
     const rows = await retained();
     expect(rows).toEqual(facts.sort());
-    const triggers = shutdown
-      ? ["idle"]
-      : delta
-        ? ["idle", "compaction"]
-        : ["idle", "turn", "compaction"];
+    const triggers = ["idle"];
+    if (!shutdown && !delta) triggers.push("turn");
+    if (!shutdown && !noCompact) triggers.push("compaction");
     const sdk = lines("inference");
     const starts = sdk.filter((r) => r.outcome === "started");
     expect(starts.map((r) => r.trigger)).toEqual(triggers);
