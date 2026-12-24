@@ -339,8 +339,8 @@ export const MUTANTS: Mutant[] = [
   {
     id: "blocklist-poison-filter-off",
     file: "src/store/files/load.ts",
-    find: `if (m && !blocked.has(m.ts)) out.push(m);`,
-    replace: `if (m) out.push(m);`,
+    find: `if (blocked.has(m.ts)) return;`,
+    replace: "",
     invariant: "blocked (poisoned) rows are filtered from every read path",
     class: "guard",
   },

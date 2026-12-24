@@ -38,7 +38,7 @@ const RESERVED = new Set([
 
 let malformedRows = 0;
 
-/** Rows skipped as malformed by the most recent store read (approximate, in-process). */
+/** Invalid timestamps only, for the replay benchmark (approximate, in-process). */
 export function malformedCount(): number {
   return malformedRows;
 }
@@ -55,6 +55,7 @@ export function toMemory(
   if (typeof ts !== "string" || typeof type !== "string") return null;
   if (typeof scope !== "string") return null;
   if (!ISO_TS_RE.test(ts) || Number.isNaN(Date.parse(ts))) {
+    malformedRows++;
     if (warnMalformed && !malformedWarnedFiles.has(file)) {
       malformedWarnedFiles.add(file);
       console.warn(
@@ -219,6 +220,7 @@ export async function loadAll({ readOnly = false } = {}): Promise<Memory[]> {
 
 // A freeze boundary must include the same blocked IDs that filtered this read.
 export async function loadWithBlocks({ readOnly = false } = {}) {
+  malformedRows = 0; // per-load telemetry: the most recent read wins
   // Keep status counts with the rows that produced them across concurrent reads.
   const issues = { malformed: 0, missingContent: 0 };
   const root = readOnly ? memoryRoot({ readOnly: true }) : undefined;
@@ -238,7 +240,6 @@ export async function loadWithBlocks({ readOnly = false } = {}) {
       out.push(m);
     });
   }
-  malformedRows = issues.malformed;
   return { rows: out, blocked, issues };
 }
 
