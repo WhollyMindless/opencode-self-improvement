@@ -80,7 +80,7 @@ try {
         allowImportingTsExtensions: true,
         verbatimModuleSyntax: true,
       },
-      include: ["consumer.ts", "type-closure.ts"],
+      include: ["consumer.ts", "type-closure.ts", "shared-store.ts"],
     }),
   );
   const fixture = join(root, "integration/adapter/fixtures/api-0.1.0");
@@ -97,6 +97,10 @@ try {
   copyFileSync(
     join(root, "integration/adapter/type-closure.ts"),
     join(consumer, "type-closure.ts"),
+  );
+  copyFileSync(
+    join(root, "integration/adapter/shared-store.ts"),
+    join(consumer, "shared-store.ts"),
   );
   await run("Install consumer dependencies", [
     process.execPath,
@@ -130,6 +134,20 @@ try {
       ]);
     }
   }
+  // Separate smoke stores cannot catch runtimes that disagree on file names.
+  env.OPENCODE_MEMORY_DIR = join(work, "shared-memory");
+  const bun = [process.execPath, "shared-store.ts"];
+  await run("Bun writes project memory", [...bun, "write"]);
+  await run("Node reads project memory and writes global memory", [
+    "node",
+    "--import",
+    "tsx",
+    "shared-store.ts",
+    "exchange",
+  ]);
+  await run("Restarted Bun reads both memories", [...bun, "restart"]);
+  await run("Foreign project reads only global memory", [...bun, "foreign"]);
+
   const adapters = [];
   const consumerAlias = join(work, "consumer-alias");
   symlinkSync(
