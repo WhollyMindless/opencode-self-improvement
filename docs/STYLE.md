@@ -53,7 +53,9 @@ A text file with one JSON value on each line.
 
 ### Token
 
-A piece of text a model processes. Providers can count these units when billing you.
+A piece of text a model processes. Providers can count these units when
+billing you. In sign-in instructions, the same word can mean a secret
+credential that grants access. Call it an “access key” to avoid confusion.
 
 ### Seat
 
@@ -86,8 +88,10 @@ Before, from the [README benchmark](https://github.com/abogartz/opencode-self-im
 ```
 
 **After.** Can your agent use a fact you saved in an earlier conversation?
-In this task it wrote the required file in all five runs with the fact saved.
-With an empty memory directory it never wrote the file in five attempts.
+We [asked it to write a tax rate](https://github.com/abogartz/opencode-self-improvement/issues/391)
+to `out/declaration.json`. With an empty memory directory it never wrote
+the file in five attempts. After we saved the rate in that same directory
+as a memory, the agent wrote the correct value in all five runs.
 
 We tested the empty directory first and checked that the files the agent
 could read contained no answer. We ran `evo/Qwen3.8-Flash-Next-UD-Q4_K_XL`
@@ -110,8 +114,11 @@ those runs record a refusal before generation.
 **After.** In interactive and RPC modes, automatic capture sends your
 conversation to your chosen model in an extra request by default.
 It leaves out internal reasoning and raw tool results. It tries to remove
-credentials but can miss them. To turn it off, set `"autoCapture": false`
-in `oh-my-pi.json` and restart oh-my-pi.
+credentials but can miss them.
+
+To turn off automatic capture, open or create `oh-my-pi.json` in your
+memory directory. Set `"autoCapture": false` in the JSON object and
+restart oh-my-pi.
 
 **Using print or JSON mode on 19.2.1?** The default request needs more
 time than the application allows, so capture records a refusal before
@@ -123,8 +130,10 @@ Run `bun test ./test/host/docs-jargon.test.ts ./test/host/doc-links.test.ts`.
 The first test checks the README and every Markdown page under `docs/`.
 For a first use, write a short explanation in parentheses or link the
 term to this guide, for example `[session](STYLE.md#session)` from
-the docs index. Code samples do not count. The test also
-looks for pages using the same word for both model usage and credentials.
+the docs index. Each unexplained term counts once per page, including
+forms such as “riding” and “rode” under “ride”. Code samples do not count.
+The test separately counts pages that use “token” for both model usage
+and credentials, even if the first use has an explanation.
 These checks recognize writing patterns. Read the explanation yourself
 to make sure it helps.
 
