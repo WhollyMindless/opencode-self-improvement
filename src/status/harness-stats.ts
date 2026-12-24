@@ -1,5 +1,14 @@
+import {
+  type InferenceOptions,
+  inferenceStats,
+  inferenceLines,
+} from "./inference.ts";
 import { parseLine } from "../core/logfmt/format.ts";
-import { ambiguousCacheWrite, recordedHarness } from "../telemetry/harness.ts";
+import {
+  ambiguousCacheWrite,
+  harnessName,
+  recordedHarness,
+} from "../telemetry/harness.ts";
 import { captureCost, captureHealth, captureLag } from "./metrics.ts";
 
 export interface UsageTotals {
@@ -44,6 +53,8 @@ function summarize(
   hits: Entry[],
   days: number,
   now: number,
+  options: InferenceOptions,
+  meters: Iterable<string> = [harness],
 ) {
   const retrievals = { inject: 0, pull: 0, recall: 0 };
   for (const { fields } of hits) {
@@ -119,6 +130,13 @@ function summarize(
     usage,
     blockedWrites: evidence.filter((e) => e.fields.ev === "write_blocked")
       .length,
+    inference: inferenceStats(
+      evidence,
+      now - days * 86_400_000,
+      now,
+      options,
+      meters,
+    ),
     capture: captureCost(lines, days, now),
     captureLag: captureLag(lines, days, now),
     captureHealth: captureHealth(lines, days, now),
@@ -133,24 +151,35 @@ export interface HarnessActivity {
   harnesses: HarnessStats[];
 }
 
-/** Counts only: no project names, session IDs, prompts or memory text are exposed. */
+/** Store totals with reader-scoped model names. No session IDs or content. */
 export function summarizeHarnessActivity(
-  evidenceLines: readonly string[],
+  input: readonly string[] | (InferenceOptions & { lines: readonly string[] }),
   hitLines: readonly string[],
   days = 30,
   now = Date.now(),
 ): HarnessActivity {
+  const options = "lines" in input ? input : { lines: input };
   const cutoff = now - days * 86_400_000;
-  const evidence = entries(evidenceLines, cutoff, now);
+  const evidence = entries(options.lines, cutoff, now);
   const hits = entries(hitLines, cutoff, now);
   const groups = new Set([...evidence, ...hits].map((e) => e.harness));
+  for (const name of options.coverage?.keys() ?? [])
+    groups.add(harnessName(name));
   let earliest: number | undefined;
   for (const e of [...evidence, ...hits])
     if (earliest === undefined || e.time < earliest) earliest = e.time;
   return {
     days,
     since: earliest === undefined ? null : new Date(earliest).toISOString(),
-    total: summarize("all harnesses", evidence, hits, days, now),
+    total: summarize(
+      "all harnesses",
+      evidence,
+      hits,
+      days,
+      now,
+      options,
+      groups,
+    ),
     harnesses: [...groups].sort().map((name) =>
       summarize(
         name,
@@ -158,6 +187,7 @@ export function summarizeHarnessActivity(
         hits.filter((e) => e.harness === name),
         days,
         now,
+        options,
       ),
     ),
   };
@@ -188,7 +218,8 @@ export function harnessActivityLines(activity: HarnessActivity): string[] {
         : "    reported session tokens: not reported",
     );
     lines.push(
-      `    observed captures ${group.capture.calls}; ~${group.capture.estTokens} tokens estimated separately; captured rows ${group.captureHealth.rows}`,
+      ...inferenceLines(group.inference),
+      `    capture estimates ${group.capture.calls}; ~${group.capture.estTokens} tokens estimated separately; captured rows ${group.captureHealth.rows}`,
     );
     if (group.harness !== "all harnesses")
       lines.push(
@@ -200,6 +231,7 @@ export function harnessActivityLines(activity: HarnessActivity): string[] {
       );
   }
   lines.push(
+    "  SDK observations exclude hidden retries. Legacy and uninstrumented calls may be missing. Overhead requires complete matching host-only counts.",
     "  Retrieval credits are throttled; retained counts are floors, not lifetime totals. Session totals may include work before this window; unreported sessions are excluded.",
     "  Output includes reasoning where the host supplies no separate split; mixed totals cannot establish the answer/reasoning split.",
     "  Legacy records without a harness are OpenCode. New unattributed activity is unknown. Memory inventory and ownership remain shared.",

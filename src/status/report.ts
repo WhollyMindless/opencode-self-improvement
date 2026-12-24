@@ -535,16 +535,13 @@ export function renderMemoryReport(input: {
       `capture lag p50 ${fmtMs(store.captureLag.p50)} / p95 ${fmtMs(store.captureLag.p95)}`,
     );
   }
-  // capture is a separate model call outside every session's usage, so
-  // anything that reads session numbers reports it as free. Render it even at
-  // zero, with the reason, because "0" and "never ran" are different facts and
-  // the plugin billed it as the first for its whole history.
+  // Estimates require an answer. A missing estimate says nothing about dispatch.
   if (store.captureCost) {
     const c = store.captureCost;
     sizing.push(
       c.calls
         ? `capture ~${fmtCount(c.estTokens)} tok est. over ${c.calls} call${c.calls === 1 ? "" : "s"} (${fmtCount(c.promptChars)} in / ${fmtCount(c.textChars)} out, ${c.sessions} session${c.sessions === 1 ? "" : "s"}) — estimate, no provider receipt`
-        : "capture 0 tok — no capture call in the window",
+        : "capture token estimate unavailable — no completed estimate in the window",
     );
   }
   if (sizing.length) out.push(`  ${sizing.join(" · ")}`);

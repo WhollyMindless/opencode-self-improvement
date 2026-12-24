@@ -201,7 +201,7 @@ export async function record(
 
 /**
  * Strict synchronous counterpart to `record`. Use ONLY where a write must land before
- * the process can be cut — currently the capture-start receipt. It does not
+ * the process can be cut — including capture starts and SDK receipts. It does not
  * yield, so the host's exit logic (also on the event loop) cannot preempt it,
  * and it leaves the model call's teardown window intact. Same line shape and
  * redaction as `record`, and the same file protections as `appendLog`: the
