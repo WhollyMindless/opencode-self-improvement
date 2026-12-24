@@ -70,8 +70,9 @@ write to count as dropped, and no handler failed. Recording a drop receipt
 or `hook_error` would misstate what happened. The refusal concerns this
 instance at shutdown, so we don't carry it forward as a status field or write
 to another store. This heartbeat leaves no record for `memory_status`, the
-viewer or exports. A separate failure at startup can still affect the drop
-counter if the plugin can't record the `hook_error` for `plugin_load`.
+viewer or exports. At startup, a failed `plugin_load` heartbeat prompts the
+plugin to write a `hook_error`. If that write also fails, it counts as a
+dropped write.
 
 For a relative `OPENCODE_MEMORY_DIR`, the warning names the absolute path
 requirement before the configured value. The 200-character limit on the
