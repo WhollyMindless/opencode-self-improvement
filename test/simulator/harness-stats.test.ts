@@ -90,6 +90,21 @@ test("mixed per-message reasoning coverage retains all completion tokens through
   });
 });
 
+test("Pi explains both report aliases and how to disable capture", async () => {
+  await runScenario("Pi memory controls", async (s) => {
+    const pi = s.host("pi", { directory: store.root, harness: "pi" });
+    await pi.start();
+    const text = (await pi.invoke("reader", "memory_status", {})).content;
+    expect(text).toContain("/memory and /memory-report");
+    expect(text).toContain("/memory off does not disable capture");
+    expect(text).toContain("autoCapture to false");
+    expect(text).toContain("OCSI memory directory");
+    expect(text).toContain("pi.json");
+    expect(text).toContain("PI_MEMORY_CONFIG");
+    expect(text).not.toContain("session panel");
+  });
+});
+
 test("stable accounting survives runtime replacement and missing reasoning stays unknown in mixed totals", async () => {
   await runScenario("restarted usage accounting", async (s) => {
     const oc = s.host("oc", { directory: store.root, harness: "opencode" });

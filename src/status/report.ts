@@ -575,7 +575,7 @@ export function renderMemoryReport(input: {
       out.push(
         "",
         "In Pi, /memory and /memory-report show OCSI status. /memory off does not disable capture.",
-        "Set autoCapture to false in pi.json (or the file named by PI_MEMORY_CONFIG) and restart Pi to disable automatic capture.",
+        "Edit pi.json in the OCSI memory directory (or the file named by PI_MEMORY_CONFIG). Set autoCapture to false and restart Pi.",
       );
       break;
     case "oh-my-pi":
