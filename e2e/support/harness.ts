@@ -14,7 +14,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { delimiter, dirname, join } from "node:path";
 
 export const REPO = join(import.meta.dir, "..", "..");
 
@@ -212,7 +212,10 @@ export function makeGuest(
   const bin = resolveOpencode();
   const env: Record<string, string> = {
     HOME: home,
-    PATH: `${dirname(bin)}:/usr/bin:/bin:/usr/sbin:/sbin`,
+    PATH:
+      process.platform === "win32"
+        ? dirname(bin)
+        : `${dirname(bin)}:/usr/bin:/bin:/usr/sbin:/sbin`,
     XDG_CONFIG_HOME: cfg,
     XDG_DATA_HOME: join(root, "data"),
     XDG_STATE_HOME: join(root, "state"),
@@ -227,15 +230,23 @@ export function makeGuest(
   return { root, memoryDir, projDir: proj, env };
 }
 
+// Ignore SDK binaries injected by package runners when looking for the user's CLI.
+export function findOpencode(): string | undefined {
+  const path = (process.env.PATH ?? "")
+    .split(delimiter)
+    .filter((dir) => dir && !/node_modules[\\/]\.bin[\\/]?$/i.test(dir))
+    .join(delimiter);
+  const bin = process.env.OPENCODE_BIN || Bun.which("opencode", { PATH: path });
+  return bin ? exeBehindCmdShim(bin) : undefined;
+}
+
 export function resolveOpencode(): string {
-  const bin = process.env.OPENCODE_BIN
-    ? process.env.OPENCODE_BIN
-    : (Bun.which("opencode") ?? undefined);
+  const bin = findOpencode();
   if (!bin)
     throw new Error(
       "opencode CLI not found — install it (or set OPENCODE_BIN). The terminal merge gate cannot run without a real host.",
     );
-  return exeBehindCmdShim(bin);
+  return bin;
 }
 
 // On Windows, PATH resolution usually lands on the npm cmd-shim (opencode.cmd),
