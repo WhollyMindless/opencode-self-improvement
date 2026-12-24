@@ -13,11 +13,7 @@ import {
 } from "../status/payload.ts";
 import { summarizeStore } from "../status/store-summary.ts";
 import { writeStatus } from "../status/write.ts";
-import {
-  loadAll,
-  loadWithBlocks,
-  malformedCount,
-} from "../store/files/load.ts";
+import { loadWithBlocks } from "../store/files/load.ts";
 import type { Memory } from "../store/model/memory.ts";
 import { isInjectable } from "../store/model/predicates.ts";
 import { isVisibleTo, readerFromSid } from "../store/model/visibility.ts";
@@ -344,7 +340,7 @@ export function createInjectionEpochs({
   const buildPayload = async (sid: string): Promise<StatusPayload | null> => {
     const ep = epoch.get(sid);
     if (!ep) return null;
-    const all = await loadAll();
+    const { rows: all, issues } = await loadWithBlocks();
     const led = await readLedger();
     return {
       harness: currentHarness(),
@@ -360,7 +356,7 @@ export function createInjectionEpochs({
         ep.parts.reduce((n, part) => n + part.length, 0) +
         (knowledgeChannels.get(sid) === "user" ? 0 : ep.block.length),
       budget,
-      store: summarizeStore(all, led, malformedCount()).counts,
+      store: summarizeStore(all, led, issues).counts,
       stats: statsFor(sid),
       measured: measuredTurns.get(sid) ?? null,
       attribution: attributeSession(callsFor(sid), ep.refs),

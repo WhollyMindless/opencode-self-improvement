@@ -55,11 +55,10 @@ export function toMemory(
   if (typeof ts !== "string" || typeof type !== "string") return null;
   if (typeof scope !== "string") return null;
   if (!ISO_TS_RE.test(ts) || Number.isNaN(Date.parse(ts))) {
-    malformedRows++;
     if (warnMalformed && !malformedWarnedFiles.has(file)) {
       malformedWarnedFiles.add(file);
       console.warn(
-        `[memory] malformed row skipped in ${file} (ts is not an ISO instant): ${JSON.stringify(ts.slice(0, 48))}`,
+        `[memory] malformed row skipped in ${file} (ts is not an ISO instant)`,
       );
     }
     return null;
@@ -220,18 +219,27 @@ export async function loadAll({ readOnly = false } = {}): Promise<Memory[]> {
 
 // A freeze boundary must include the same blocked IDs that filtered this read.
 export async function loadWithBlocks({ readOnly = false } = {}) {
-  malformedRows = 0; // per-load telemetry: the most recent read wins
+  // Keep status counts with the rows that produced them across concurrent reads.
+  const issues = { malformed: 0, missingContent: 0 };
   const root = readOnly ? memoryRoot({ readOnly: true }) : undefined;
   const blocked = await blockedTs(root);
   const out: Memory[] = [];
   for (const file of await memoryFiles(root)) {
     const lines = await readLines(file);
     lines.forEach((line, index) => {
-      const m = toMemory(parseLine(line) ?? {}, file, index, !readOnly);
-      if (m && !blocked.has(m.ts)) out.push(m);
+      const fields = parseLine(line) ?? {};
+      const m = toMemory(fields, file, index, !readOnly);
+      if (!m) {
+        issues.malformed++;
+        return;
+      }
+      if (blocked.has(m.ts)) return;
+      if (typeof fields.content !== "string") issues.missingContent++;
+      out.push(m);
     });
   }
-  return { rows: out, blocked };
+  malformedRows = issues.malformed;
+  return { rows: out, blocked, issues };
 }
 
 export async function loadScope(
