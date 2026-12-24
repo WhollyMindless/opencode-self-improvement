@@ -59,10 +59,10 @@ What is established, from tests and fixtures (no live store involved):
 ## When the store root is refused at shutdown
 
 If an armed instance saw no turn-end event and started no capture pass,
-it checks for the evidence directory before
-writing `auto_capture_dispose`. If the directory is missing, cleanup skips the
-write quietly so it won't recreate a removed store. A regular file in place of
-the store root can also make this check return false on Windows.
+it checks for the evidence directory before writing `auto_capture_dispose`.
+If the directory is missing, cleanup skips the write quietly so it won't
+recreate a removed store. A regular file in place of the store root can
+trigger a warning on POSIX systems and a silent skip on Windows.
 
 If resolving the root throws, cleanup warns on stderr and still completes.
 We keep this warning on the console only. The evidence writer never gets a
@@ -70,7 +70,8 @@ write to count as dropped, and no handler failed. Recording a drop receipt
 or `hook_error` would misstate what happened. The refusal concerns this
 instance at shutdown, so we don't carry it forward as a status field or write
 to another store. This heartbeat leaves no record for `memory_status`, the
-viewer or exports.
+viewer or exports. A separate failure at startup can still affect the drop
+counter if the plugin can't record the `hook_error` for `plugin_load`.
 
 For a relative `OPENCODE_MEMORY_DIR`, the warning names the absolute path
 requirement before the configured value. The 200-character limit on the
