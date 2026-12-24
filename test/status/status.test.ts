@@ -348,6 +348,31 @@ describe("cache math", () => {
 });
 
 describe("renderMemoryReport", () => {
+  function reportFor(captureHarness?: string) {
+    return renderMemoryReport({
+      captureHarness,
+      status: null,
+      store: payload().store,
+      blocked: [],
+    });
+  }
+
+  test("Pi explains both report aliases and how to disable capture", () => {
+    const text = reportFor("pi");
+    expect(text).toContain("/memory and /memory-report");
+    expect(text).toContain("/memory off does not disable capture");
+    expect(text).toContain("autoCapture to false");
+    expect(text).toContain("pi.json");
+    expect(text).toContain("PI_MEMORY_CONFIG");
+    expect(text).not.toContain("session panel");
+  });
+
+  test("other hosts get no unsupported slash commands", () => {
+    for (const host of ["dsh", "unknown", "future-host", undefined]) {
+      expect(reportFor(host)).not.toContain("/memory");
+    }
+  });
+
   test("no epoch: says so plainly", () => {
     const text = renderMemoryReport({
       status: null,

@@ -153,7 +153,15 @@ test("stable accounting survives runtime replacement and missing reasoning stays
     const lines = report.split("\n").map((line) => line.trim());
     expect(lines).toContain("configuration and activity for oh-my-pi");
     expect(lines).not.toContain("configuration and activity for opencode");
+    expect(report).toContain("/memory-report");
+    expect(report).toContain("/memory controls Oh My Pi");
+    expect(report).toContain("/memory clear leaves OCSI memories intact");
+    expect(report).not.toContain("session panel");
     const other = (await oc.invoke("oc", "memory_status", {})).content;
+    expect(other).toContain("OpenCode TUI");
+    expect(other).toContain("/memory opens the session panel");
+    expect(other).toContain("/memory-report");
+    expect(other).not.toContain("/memory clear");
     expect(other).toInclude("configuration and activity for opencode");
     expect(other).not.toInclude("configuration and activity for oh-my-pi");
     expect(lines).toContain(
