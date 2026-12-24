@@ -185,7 +185,7 @@ async function setupAttributedMemory(
   let onCompactCapture: CompactCapture | undefined;
   let onTurnCapture: TurnCapture | undefined;
 
-  const compaction = compactionCheck();
+  const compaction = compactionCheck(host);
   const lifecycle = await registerHooks(host.lifecycle, {
     observeCompaction: compaction.observe,
     guarded,

@@ -1,4 +1,5 @@
 import { expect, spyOn, test } from "bun:test";
+import type { LifecycleHandlers } from "../../src/host/lifecycle.ts";
 import { setupMemory } from "../../src/runtime/setup.ts";
 import { readEvidenceLog } from "../helpers/logfmt.ts";
 import { withTempStore } from "../helpers/temp-store.ts";
@@ -30,6 +31,8 @@ test("a shutdown declaration cannot substitute for a lifecycle disposer", async 
 
 for (const [section, key] of [
   ["context", "system"],
+  ["context", "toolResults"],
+  ["context", "observedToolResults"],
   ["context", "promptDependentCache"],
   ["shutdown", "cooperative"],
   ["shutdown", "forcedExit"],
@@ -138,6 +141,91 @@ test("tool transforms may run after setup and directory lookups are optional", a
     transform?.({ add: (tool) => names.push(tool.name) });
     expect(names).toHaveLength(14);
   } finally {
+    await runtime.dispose();
+  }
+});
+
+for (const key of [
+  "installCommands",
+  "fromTranscript",
+  "fromSession",
+] as const) {
+  test(`setup rejects a non-callable ${key}`, async () => {
+    const { host } = new TestHost("broken");
+    Object.assign(key === "installCommands" ? host : host.tools.directories, {
+      [key]: null,
+    });
+    await expect(setupMemory(host, config)).rejects.toThrow(key);
+  });
+}
+
+test("setup requires a directory port even when both lookups are absent", async () => {
+  const { host } = new TestHost("broken");
+  Object.assign(host.tools, { directories: null });
+  await expect(setupMemory(host, config)).rejects.toThrow("tools.directories");
+});
+
+test("a callable directory source can provide session lookup", async () => {
+  const { host } = new TestHost("callable");
+  host.tools.directories = Object.assign(() => {}, {
+    fromSession: async () => undefined,
+  });
+  const runtime = await setupMemory(host, config);
+  await runtime.dispose();
+});
+
+for (const key of [
+  "tools",
+  "identityEvents",
+  "usageReceipts",
+  "toolEvents",
+  "promptEvents",
+  "compaction",
+] as const) {
+  test(`setup rejects an invalid ${key} declaration`, async () => {
+    const d = new TestHost("broken");
+    Object.assign(d.host.capabilities, { [key]: "invalid" });
+    await expect(d.start()).rejects.toThrow(key);
+    expect(d.disposal.calls).toHaveLength(1);
+  });
+}
+
+test("late compaction checks follow the live declaration and tolerate getter failures", async () => {
+  const { host } = new TestHost("dynamic", { compaction: "combined" });
+  let compact!: LifecycleHandlers["compact"];
+  host.lifecycle.register = async (handlers) => {
+    compact = handlers.compact;
+    return { dispose: async () => {} };
+  };
+  const runtime = await setupMemory(host, config);
+  const warn = spyOn(console, "warn").mockImplementation(() => {});
+  const event = { sessionID: "reader", transcript: undefined };
+  try {
+    await compact(event);
+    Object.assign(host.capabilities, { compaction: "split" });
+    expect(runtime.capabilities.compaction).toBe("split");
+    await compact({ ...event, phase: "complete" });
+    expect(warn).not.toHaveBeenCalled();
+    await compact(event);
+    expect(warn.mock.calls[0]?.[0]).toContain(
+      "compaction declared split, observed combined",
+    );
+    Object.defineProperty(host, "capabilities", {
+      get() {
+        throw new Error("unreadable");
+      },
+    });
+    await compact(event);
+    await compact(event);
+    expect(warn).toHaveBeenCalledTimes(2);
+    expect(warn.mock.calls[1]?.[0]).toContain(
+      "Cannot verify memory host compaction declaration",
+    );
+    expect(
+      readEvidenceLog().filter((row) => row.ev === "t2_compaction"),
+    ).toHaveLength(5);
+  } finally {
+    warn.mockRestore();
     await runtime.dispose();
   }
 });

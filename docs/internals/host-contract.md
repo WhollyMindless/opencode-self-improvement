@@ -161,10 +161,15 @@ Both compaction modes use `LifecycleHandlers.compact`. An omitted phase means
 `combined` and either `prepare` or `complete` means `split`. If registration
 delivers a compaction event, setup rejects a conflicting declaration, including
 `unavailable`. With no event, the registration alone cannot distinguish the
-modes. A later mismatch warns once per observed mode per runtime. The actual
-phase still controls capture, anchor delivery and bookkeeping.
+modes. After setup the engine compares each phase with the live declaration
+and warns once per conflicting pair per runtime. An unreadable declaration
+also warns once. The actual phase still controls capture, anchor delivery and
+bookkeeping. Host conformance tests establish phase pairing, order and cancellation.
 
-The remaining guarantees need conformance tests against the host.
+`MemoryRuntime.capabilities` exposes live values for adapter inspection.
+Apart from observed compaction phases, setup checks the shape of non-capture
+declarations. A host can still report `tools: false` while registering tools.
+Conformance tests against the host must verify the remaining guarantees.
 
 - A tool registry can defer its editor callback until first use. Verify the
   installed definitions and their execution there.
