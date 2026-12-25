@@ -104,14 +104,12 @@ const QUOTE_CLASS_PLAIN = '["=]';
 export const MUTANTS: Mutant[] = [
   // ---- store lock (src/store/lock.ts) -------------------------------------------
   {
-    // #407 re-anchoring: the mutex is no longer an O_EXCL file, it is a SQLite
-    // transaction. The invariant is the same — the section must not run without
-    // the lock — and it is now killed by a real second process rather than by a
-    // flag on open().
+    // BEGIN DEFERRED keeps ROLLBACK valid without acquiring the writer lock.
+    // Removing BEGIN entirely would also trigger the broken-release path.
     id: "lock-no-transaction",
     file: "src/store/lock.ts",
-    find: `      db.run("BEGIN IMMEDIATE");`,
-    replace: `      // mutant: the section runs with no transaction and no lock`,
+    find: `db.exec("BEGIN IMMEDIATE");`,
+    replace: `db.exec("BEGIN DEFERRED");`,
     invariant:
       "the store lock is claimed before the section runs: the mutex is cross-process",
     class: "D2",
@@ -120,8 +118,8 @@ export const MUTANTS: Mutant[] = [
   {
     id: "lock-no-release",
     file: "src/store/lock.ts",
-    find: `      db.run("ROLLBACK");`,
-    replace: `      // mutant: the transaction is never given back`,
+    find: `      db.exec("ROLLBACK");`,
+    replace: `// mutant: the transaction is never given back`,
     invariant:
       "a section gives the lock back when it finishes, including when it throws",
     class: "D2",
@@ -204,8 +202,8 @@ export const MUTANTS: Mutant[] = [
   {
     id: "lock-wal-kept",
     file: "src/store/lock.ts",
-    find: `      const mode = journalMode(db);\n      if (mode === "delete") return;`,
-    replace: `      const mode = journalMode(db);\n      if (mode) return;`,
+    find: `if (mode === "delete") return true;`,
+    replace: `if (mode === "delete" || mode === "wal") return true;`,
     invariant:
       "a lock database is rollback journal mode; a legacy WAL one is converted",
     class: "guard",
@@ -237,15 +235,15 @@ export const MUTANTS: Mutant[] = [
   {
     id: "publish-rename-to-truncate",
     file: "src/core/logfmt/publish.ts",
-    // Re-anchored 2026-10-26: #89 moved the rename into handoverRename;
-    // the publish as it now stands still means hand-over-by-rename, so the
-    // mutation keeps its meaning - collapse the write+handover pair into a
-    // truncating write straight onto the destination.
     find: L(
-      `    await Bun.write(tmp, content);`,
+      `    await writePrivateBytes(tmp, content);`,
       `    await handoverRename(tmp, file, since);`,
     ),
-    replace: `    await Bun.write(file, content);`,
+    replace: L(
+      `    (await import("../permissions.ts")).preparePrivateFile(file);`,
+      `    await writePrivateBytes(file, content);`,
+      `    await unlink(tmp);`,
+    ),
     invariant: "whole-file publishes hand over by rename: readers (no lock)",
     class: "D2", // never observe the truncated middle
   },
@@ -284,14 +282,9 @@ export const MUTANTS: Mutant[] = [
   {
     id: "append-nolock",
     file: "src/store/files/append.ts",
-    // Re-anchored: the append site stopped being a bare `return` when its body
-    // grew a declared result type.
-    find: L(
-      "const outcome = await withStoreLock(",
-      "      file,",
-      "      async (): Promise<{",
-    ),
-    replace: `return ((...a: unknown[]) => (a[1] as () => Promise<unknown>)())(file, async () => {`,
+    // Keep the callback's result and the day rollover loop intact.
+    find: `const outcome = await withStoreLock(`,
+    replace: `const outcome = await (<T>(_: string, run: () => Promise<T>, _opts: unknown) => run())(`,
     invariant: "appends hold the store lock: none lands inside an RMW window",
     class: "D2",
     scenario: true,
@@ -465,29 +458,27 @@ export const MUTANTS: Mutant[] = [
   {
     id: "budget-overlong-breaks-scan",
     file: "src/inject/budget.ts",
-    find: `if (len + line.length + 1 > budget) continue; // skip over-long lines, keep scanning`,
-    replace: `if (len + line.length + 1 > budget) break; // skip over-long lines, keep scanning`,
-    invariant: "capToBudget skips over-long lines and keeps scanning the rest",
+    find: `if (cost > available) continue;`,
+    replace: `if (cost > available) break;`,
+    invariant:
+      "fittingLineIndices skips over-long lines and keeps scanning the rest",
     class: "pure",
   },
   {
     id: "budget-dangling-header",
     file: "src/inject/budget.ts",
-    find: `if (kept.every((l) => l.startsWith("## "))) return "";`,
-    replace: `if (false && kept.every((l) => l.startsWith("## "))) return "";`,
+    find: `if (result.every((line) => line.startsWith("## "))) return "";`,
+    replace: `if (false && result.every((line) => line.startsWith("## "))) return "";`,
     invariant: "a block trimmed down to headers is dropped, never injected",
     class: "pure",
   },
   {
     id: "budget-header-fit-boundary",
     file: "src/inject/budget.ts",
-    find: `if (lines[0].length > budget) return "";`,
-    replace: `if (lines[0].length >= budget) return "";`,
-    invariant:
-      "a header exactly the size of the budget still counts as fitting",
+    find: `if (header.length > budget) return "";`,
+    replace: `if (header.length >= budget) return "";`,
+    invariant: "a plain first line that exactly fills the budget is kept",
     class: "pure",
-    equivalent:
-      'when the header alone fills the budget, no content line can fit either way, and the dangling-header guard below returns "" for both builds: observable block content is identical for every (block, budget). An off-by-one at an unobservable boundary; pinning it would only pin the ">" token, not a behavior.',
   },
   // ---- repo identity (src/identity/repokey.ts) ----------------------------------------
   {
@@ -553,20 +544,12 @@ export const MUTANTS: Mutant[] = [
     scenario: true,
   },
   {
-    // The main lock had this policy branch duplicated (direct budget path +
-    // queue-abandon path); the original single mutant went ambiguous when
-    // both landed. Split into uniquely-anchored mutants.
-    // Re-anchored again for #216: the default IS fail now, so the old
-    // "force fail" mutation became a no-op and its invariant text was the
-    // retired proceed contract. The two seam mutants flip the shared policy
-    // to proceed — the regression #196 retired. Because both flip the seam,
-    // neither one reverts a single CALL SITE; the direct-site mutant below
-    // anchors the give-up inside holdFileLock itself, so a revert of that
-    // site alone (explicit-fail check instead of the policy) is caught.
+    // Exercise the shared policy and the queued and direct waits independently.
+    // Explicit fail and proceed options keep their original meaning.
     id: "lock-default-fail",
     file: "src/store/lock.ts",
-    find: `  return opts.onTimeout === "proceed" ? "proceed" : DEFAULT_ON_TIMEOUT;`,
-    replace: `  return opts.onTimeout === "proceed" ? "proceed" : "proceed";`,
+    find: `if (opts.onTimeout === "proceed") return fn();`,
+    replace: `if (opts.onTimeout !== "fail") return fn();`,
     invariant:
       "the store-lock timeout policy fails CLOSED by default: an omitted opts never proceeds unlocked",
     class: "D1",
@@ -574,24 +557,31 @@ export const MUTANTS: Mutant[] = [
   {
     id: "lock-default-fail-queued",
     file: "src/store/lock.ts",
-    find: `const DEFAULT_ON_TIMEOUT = "fail";`,
-    replace: `const DEFAULT_ON_TIMEOUT = "proceed";`,
+    find: L(
+      `    if (!(await waitForTurn(waiters, timeoutMs)))`,
+      `      return onLockTimeout(file, fn, opts, performance.now() - started);`,
+    ),
+    replace: L(
+      `    if (!(await waitForTurn(waiters, timeoutMs)))`,
+      `      return onLockTimeout(file, fn, { ...opts, onTimeout: opts.onTimeout ?? "proceed" }, performance.now() - started);`,
+    ),
     invariant:
-      "the fail-closed default constant is the policy seam shared by the budget and queue hand-off paths",
+      "a queued writer fails closed by default when its turn times out",
     class: "D1",
   },
   {
-    // Direct-site anchor (#216 rework): reverts ONLY the budget-deadline
-    // give-up inside holdFileLock to the pre-#216 explicit-fail check. The
-    // seam mutants above cannot show this — they flip both sites at once.
-    // Killed by "the default policy fails closed against another process's
-    // lock" in test/store/lock.test.ts (a fresh foreign lock file, no opts).
     id: "lock-default-fail-direct",
     file: "src/store/lock.ts",
-    find: `        opts.onEvent?.("timeout", now() - started);\n        if (timeoutPolicy(opts) === "fail") {`,
-    replace: `        opts.onEvent?.("timeout", now() - started);\n        if (opts.onTimeout === "fail") {`,
+    find: L(
+      `      if (remaining <= 0)`,
+      `        return onLockTimeout(file, fn, opts, performance.now() - started);`,
+    ),
+    replace: L(
+      `      if (remaining <= 0)`,
+      `        return onLockTimeout(file, fn, { ...opts, onTimeout: opts.onTimeout ?? "proceed" }, performance.now() - started);`,
+    ),
     invariant:
-      "the direct budget-deadline give-up resolves the fail-closed default, not an explicit-fail-only check",
+      "a writer fails closed by default when its SQLite wait times out",
     class: "D1",
   },
   {

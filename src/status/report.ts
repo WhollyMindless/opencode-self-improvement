@@ -564,9 +564,27 @@ export function renderMemoryReport(input: {
   }
   if (input.harnessActivity)
     out.push("", ...harnessActivityLines(input.harnessActivity));
-  out.push(
-    "",
-    "Terminal (CLI/TUI) users: /memory opens the session panel; /memory-report includes the harness activity breakdown.",
-  );
+  switch (input.captureHarness) {
+    case "opencode":
+      out.push(
+        "",
+        "In the OpenCode TUI, /memory opens the session panel. Use /memory-report for activity by host.",
+      );
+      break;
+    case "pi":
+      out.push(
+        "",
+        "In Pi, /memory and /memory-report show OCSI status. /memory off does not disable capture.",
+        "Edit pi.json in the OCSI memory directory (or the file named by PI_MEMORY_CONFIG). Set autoCapture to false and restart Pi.",
+      );
+      break;
+    case "oh-my-pi":
+      out.push(
+        "",
+        "Use /memory-report for OCSI status. /memory controls Oh My Pi's built-in memory.",
+        "/memory clear leaves OCSI memories intact.",
+      );
+      break;
+  }
   return out.join("\n");
 }
