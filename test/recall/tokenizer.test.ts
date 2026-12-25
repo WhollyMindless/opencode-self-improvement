@@ -150,21 +150,37 @@ describe("identifier tokenisation", () => {
     expect(scoreMemories("db_id", rows, 3)[0]).toBe(rows[0]);
   });
 
-  test("tokenisation cost stays linear on adversarial text", () => {
-    // A memory_remember call can plant a 4,000-char row; the scan is one pass
-    // with no backtracking. The bound is calibrated, not guessed: 20 calls on
-    // 4,000 uppercase characters cost ~34 ms with this scan and ~200 ms with
-    // the regex chain it replaces, so 150 ms fails the old path and every
-    // super-linear regression while staying clear of loaded-runner noise
-    // (a 40 ms budget tripped at 42 ms under load).
-    for (const evil of [
-      "A".repeat(4000),
-      "a-a-a-".repeat(1000),
-      "a".repeat(4000),
+  test("tokenisation cost per character stays bounded on letter runs and alternating hyphens", () => {
+    function elapsed(text: string, calls: number) {
+      const start = performance.now();
+      for (let i = 0; i < calls; i++) words(text);
+      return performance.now() - start;
+    }
+
+    // Give both batches the same number of characters. A linear scan costs
+    // about the same per batch. Quadratic rescanning costs about 40x as
+    // much on the longer inputs, as the old acronym regex did on capitals.
+    for (const short of [
+      "A".repeat(400),
+      "a-a-a-".repeat(100),
+      "a".repeat(400),
     ]) {
-      const t0 = performance.now();
-      for (let i = 0; i < 20; i++) words(evil);
-      expect(performance.now() - t0).toBeLessThan(150);
+      const factor = 40;
+      const long = short.repeat(factor);
+      const calls = 2;
+      elapsed(short, calls * factor);
+      elapsed(long, calls);
+      // Compare the fastest batch at each size to minimize scheduling noise.
+      let shortMs = Infinity;
+      let longMs = Infinity;
+      for (let i = 0; i < 7; i++) {
+        shortMs = Math.min(shortMs, elapsed(short, calls * factor));
+        longMs = Math.min(longMs, elapsed(long, calls));
+      }
+      expect(
+        longMs / shortMs,
+        `growth on ${short.slice(0, 6)}…: ${shortMs} ms vs ${longMs} ms`,
+      ).toBeLessThan(4);
     }
   });
 });
