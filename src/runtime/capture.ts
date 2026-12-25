@@ -75,12 +75,11 @@ import {
 import { lagSince } from "../capture/lag.ts";
 import {
   advanceCaptureCursor,
-  attestedGateFailures,
-  attestedFindings,
   captureCursor,
   captureSignalSince,
   deltaMessages,
   guidedStatementInWindow,
+  offerEvidence,
   prefixFingerprint,
   transcriptReplaced,
 } from "../capture/policy.ts";
@@ -943,15 +942,15 @@ export function configureAutoCapture(
         // not `[]`, means "this caller does not know about lessons" and leaves
         // the prompt byte-identical to before; an empty array is a statement
         // that nothing failed, and the prompt says so.
-        const attested = attestedGateFailures(session(sid), cursor.turn).map(
-          (f) =>
-            // Ledger args are raw tool input. A failing
-            // `bun test --token=sk-...` put the credential verbatim into the
-            // ATTESTED FAILURES block — the transcript scrub does not cover
-            // this input. Redact at construction, so the prompt renders the
-            // safe string AND the citation check compares against the same
-            // representation the model was shown (docs/adr/0006).
-            redactSecrets(f.arg ? `${f.cmd} — ${f.arg}` : f.cmd),
+        const evidence = offerEvidence(session(sid), cursor.turn);
+        const attested = evidence.failures.map((f) =>
+          // Ledger args are raw tool input. A failing
+          // `bun test --token=sk-...` put the credential verbatim into the
+          // ATTESTED FAILURES block — the transcript scrub does not cover
+          // this input. Redact at construction, so the prompt renders the
+          // safe string AND the citation check compares against the same
+          // representation the model was shown (docs/adr/0006).
+          redactSecrets(f.arg ? `${f.cmd} — ${f.arg}` : f.cmd),
         );
         // A lesson citation must copy a COMPLETE displayed field. Substring
         // presence cannot establish that the cited command ran:
@@ -972,18 +971,16 @@ export function configureAutoCapture(
         }
         // Redact and flatten complete ledger fields before truncating them.
         // The displayed observation is also the exact citation key.
-        const findings = attestedFindings(session(sid), cursor.turn).map(
-          ({ finding, arg }) => ({
-            observation: flattenMemoryText(redactSecrets(finding))
-              .trim()
-              .slice(0, MAX_FINDING_CITATION_CHARS)
-              .trimEnd(),
-            command: flattenMemoryText(redactSecrets(arg ?? ""))
-              .trim()
-              .slice(0, MAX_FINDING_COMMAND_CHARS)
-              .trimEnd(),
-          }),
-        );
+        const findings = evidence.findings.map(({ finding, arg }) => ({
+          observation: flattenMemoryText(redactSecrets(finding))
+            .trim()
+            .slice(0, MAX_FINDING_CITATION_CHARS)
+            .trimEnd(),
+          command: flattenMemoryText(redactSecrets(arg ?? ""))
+            .trim()
+            .slice(0, MAX_FINDING_COMMAND_CHARS)
+            .trimEnd(),
+        }));
         const findingSet = new Set(findings.map((f) => f.observation));
         // Fix-claim verification: whole-field membership keys of every
         // PASS run's recorded arg in this session's ledger. Built once per pass
@@ -1099,6 +1096,7 @@ export function configureAutoCapture(
         // scanner whether a span closed — a closed span is not an answer
         // (`Draft [analysis].` closes and decodes to nothing).
         let { candidates, decoded } = parseCandidatesDecoded(text, captureMax);
+        if (decoded) evidence.answered();
         // Deterministic guided pre-pass (POC, FINDINGS 2026-11-08 §4, option
         // `captureGuidedRules`): the user's own lines decide what is guided —
         // the model phrases it but cannot veto it, and a quote the user never

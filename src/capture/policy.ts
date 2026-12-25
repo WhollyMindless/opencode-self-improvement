@@ -99,6 +99,14 @@ export function resetCaptureCursors(): void {
   cursors.clear();
 }
 
+// Ledger entries a capture model has already answered for. The cursor above
+// cannot stand in for this: it moves only when captureDelta or captureOnSignal
+// is on, and it counts turns, so inside one long turn it would either repeat
+// an old observation or hide a new one. Identity is per entry, which lets the
+// same error be offered again when it really happens again. Weak, so an entry
+// leaves with the capped call ledger that owns it.
+const answeredEvidence = new WeakSet<object>();
+
 /**
  * Is this array still the transcript the cursor was counting?
  *
@@ -297,6 +305,7 @@ export function attestedGateFailures(
   // cannot be undone by two calls sharing a millisecond.
   s.calls.forEach((c, i) => {
     if (!c.gateCheck || c.status !== "FAIL" || !c.cmd) return;
+    if (answeredEvidence.has(c)) return;
     if (tracked && (c.turn ?? 0) <= sinceTurn) return;
     if (out.some((f) => f.cmd === c.cmd)) return;
     if (out.length >= 8) return;
@@ -340,6 +349,7 @@ export function attestedFindings(
     if (tracked && (c.turn ?? 0) <= sinceTurn) return;
     for (const f of c.findings) {
       if (out.length >= 8) return;
+      if (answeredEvidence.has(f)) continue;
       const key = findingKey(f);
       if (seen.has(key)) continue;
       seen.add(key);
@@ -350,4 +360,37 @@ export function attestedFindings(
     }
   });
   return out;
+}
+
+/**
+ * The ledger evidence one capture prompt offers, plus the receipt that retires
+ * it. `answered` covers exactly the entries present when the prompt was built,
+ * repeats of a listed one included: anything recorded while the model was
+ * working stays for the next pass, as does whatever the caps left out. Call it
+ * only for a readable answer. A pass that timed out, was refused or never
+ * decoded taught the store nothing, so its evidence must be offered again.
+ */
+export function offerEvidence(s: SessionState, sinceTurn: number) {
+  const failures = attestedGateFailures(s, sinceTurn);
+  const findings = attestedFindings(s, sinceTurn);
+  const commands = new Set(failures.map((f) => f.cmd));
+  const recorded = s.calls.flatMap((c) => c.findings ?? []);
+  const listed = new Set(findings.map((f) => f.finding));
+  const keys = new Set(
+    recorded.filter((f) => listed.has(`${f.type}: ${f.msg}`)).map(findingKey),
+  );
+  const entries: object[] = [
+    ...s.calls.filter(
+      (c) =>
+        c.gateCheck && c.status === "FAIL" && !!c.cmd && commands.has(c.cmd),
+    ),
+    ...recorded.filter((f) => keys.has(findingKey(f))),
+  ];
+  return {
+    failures,
+    findings,
+    answered(): void {
+      for (const entry of entries) answeredEvidence.add(entry);
+    },
+  };
 }
