@@ -1801,6 +1801,11 @@ describe("capToBudget", () => {
     expect(capToBudget(block, 21)).toBe(block);
   });
 
+  test("an exact fit keeps a plain first line but drops a lone heading", () => {
+    expect(capToBudget("header\naaaa", 6)).toBe("header");
+    expect(capToBudget("## abc\naaaa", 6)).toBe("");
+  });
+
   test("returns empty string when even the header line exceeds the budget", () => {
     expect(capToBudget("## Relevant durable memory\n- x", 10)).toBe("");
   });
