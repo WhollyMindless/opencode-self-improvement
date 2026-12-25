@@ -104,19 +104,22 @@ function check(file: string, source: string) {
   const usage =
     /\b(?:input|output|completion|prompt|reasoning|billing|capture|generated|estimated|per|[0-9]+[km]?)[\s-]+tokens?\b|\btokens\s+(?:per\s+request\b|used\s*\|)|\btokens?\s+(?:budgets?|count|usage|costs?|estimates?|limit|billing|\((?:a |an )?(?:billing unit|unit of text|piece of text))\b/i;
   const billing =
-    /\btokens\s+(?:(?:(?:are|were)\s+)?(?:used|counted)\s+)?(?:for|to\s+calculate)\s+billing\b/i;
-  // Credential instructions can count tokens too. Require a usage label
-  // with a standalone value, or wording about consumption or the model.
+    /\b(?:tokens\s+(?:(?:are|were)\s+)?(?:used|counted)|count(?:s|ed|ing)?\s+tokens)\s+(?:for|to\s+calculate)\s+billing\b(?!\s+access\b)/i;
+  // Allow suffixes on numeric labels ("5 per call"). A number word
+  // must stand alone since "one for staging" can list credentials.
   const quantity =
-    /\btokens\s+(?:used|consumed)\s*:\s*~?(?:\d+[km]?|zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|(?:thir|four|fif|six|seven|eigh|nine)teen|(?:twen|thir|for|fif|six|seven|eigh|nine)ty|hundreds?|thousands?|millions?|billions?|many|few)[ \t]*(?=$|[.!?;|])/im;
+    /\btokens\s+(?:used|consumed)\s*:\s*~?(?:\d+[km]?\b|(?:zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|(?:thir|four|fif|six|seven|eigh|nine)teen|(?:twen|thir|for|fif|six|seven|eigh|nine)ty(?:[- ](?:one|two|three|four|five|six|seven|eight|nine))?|hundreds?|thousands?|millions?|billions?|many|few)[ \t]*(?=$|[.!?;|]))/im;
+  // A server can consume credentials too. Look for a model-side subject.
+  const consumption =
+    /\b(?:model|reply|response|prompt|completion|request)\s+(?:used|consumed|generated)\s+(?:[\w-]+\s+){1,4}tokens?\b/i;
   const counts =
-    /\bconsumed\s+(?:[\w-]+\s+){1,4}tokens?\b|\bhow\s+many\s+tokens\s+(?:did|does|will)\s+(?:the\s+)?(?:model|reply|prompt)\b/i;
+    /\bhow\s+many\s+tokens\s+(?:(?:did|does|will)\s+(?:(?:the|your)\s+)?(?:model|reply|prompt)|(?:were|are)\s+(?:used|consumed))\b/i;
   const sessionUsage =
     /\breported\s+session\s+tokens?\b|\bsession\s+tokens\s+and\s+(?:capture\s+)?estimates?\b/i;
   const mixed =
     rest !== text &&
-    [usage, billing, quantity, counts, sessionUsage].some((pattern) =>
-      pattern.test(rest),
+    [usage, billing, quantity, consumption, counts, sessionUsage].some(
+      (pattern) => pattern.test(rest),
     );
   return { missing, mixed };
 }
@@ -173,13 +176,21 @@ test.each([
   "priced per token",
   "Tokens used: 5",
   "Tokens used: five",
+  "Tokens used: twenty-five.",
+  "Tokens used: 1,234.",
+  "Tokens used: 5 (estimated).",
+  "Tokens used: 12 per call.",
+  "Tokens used: 5, mostly input.",
   "Tokens used: ~5",
   "Tokens consumed: 5",
+  "The model used five tokens.",
   "The reply consumed five tokens.",
   "Tokens are used for billing.",
   "Tokens are used to calculate billing.",
   "Providers count tokens for billing.",
   "How many tokens did the model use?",
+  "How many tokens does your model use?",
+  "How many tokens were used?",
   "The reply consumed thousands of tokens.",
   "Tokens per request",
   "Session token costs",
@@ -191,6 +202,10 @@ test.each([
 
 test.each([
   "The server accepts two tokens.",
+  "The server consumed the refresh tokens.",
+  "The auth server consumed two tokens during sign-in.",
+  "Create tokens for billing admins.",
+  "Tokens used for billing access expire daily.",
   "Create two tokens, one for staging and one for production.",
   "Revoke many tokens at once.",
   "Count tokens issued by the auth server.",
