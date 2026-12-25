@@ -367,9 +367,8 @@ export function orderRuleEnabled(
   );
 }
 
-// The order-shape predicate: three narrow, subject-keyed patterns, each a
-// shape the benchmark's order row carried. Deliberately not mood matching —
-// observations carry modals about the code all the time ("the tuple must
+// The order-shape predicate: three narrow patterns for work instructions.
+// Observations carry modals about the code all the time ("the tuple must
 // have exactly three elements"), so the verdict pattern keys on the work
 // words and the imperative pattern only fires at a sentence head. Rephrased
 // verdicts outside the patterns still store; the append-only case bank
@@ -382,8 +381,11 @@ const ORDER_PATTERNS: ReadonlyArray<[string, RegExp]> = [
     "verdict",
     /\b(?:fix|solution|patch|change)\b[^.!?;,\n]*\b(?:must|should)\b/i,
   ],
-  // A sentence-head imperative: do not / never / always.
-  ["imperative", /(?:^\s*|[\n.!?;]\s*)(?:do not|never|always)\b/i],
+  // At a sentence head, "keep" must name the work and restrict its scope.
+  [
+    "imperative",
+    /(?:^\s*|[\n.!?;]\s*)(?:do not|never|always|keep\s+(?:the|this)\s+(?:implementation|patch|fix)\s+(?:confined|limited|scoped)\s+to)\b/i,
+  ],
   // A directive verb mid-sentence, where the head pattern cannot see it.
   ["directive", /\b(?:do not|don't|must not)\s+(?:extend|apply|use)\b/i],
 ];

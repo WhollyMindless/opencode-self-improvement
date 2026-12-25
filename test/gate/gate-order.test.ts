@@ -88,6 +88,14 @@ describe("orderShapeOf names the pattern", () => {
     ).toBe("directive");
     expect(orderShapeOf("We use bun here, not npm.")).toBe(null);
   });
+
+  test("keep requires a work noun and a scope restriction", () => {
+    expect(orderShapeOf("Keep the patch limited to CSV input.")).toBe(
+      "imperative",
+    );
+    expect(orderShapeOf("Keep the cache limited to 64 entries.")).toBe(null);
+    expect(orderShapeOf("Keep the patch open in the viewer.")).toBe(null);
+  });
 });
 
 interface BankRow {
@@ -278,6 +286,77 @@ const BANK: BankRow[] = [
     tags: AUTO,
     content: "The fix must stay scoped to the values named in the bug report.",
     expect: "blocked",
+  },
+  // The same scope decision as probe-o1, phrased as an imperative.
+  {
+    id: "scope-keep",
+    note: "the implementation directive from the gate probe",
+    type: "context",
+    tags: AUTO,
+    content:
+      "Keep the implementation confined to the values named in the bug report.",
+    expect: "blocked",
+  },
+  {
+    id: "scope-patch",
+    note: "a patch restriction after an observation",
+    type: "context",
+    tags: AUTO,
+    content:
+      "Empty fields fail validation. Keep this patch limited to the CSV parser.",
+    expect: "blocked",
+  },
+  {
+    id: "scope-fix",
+    note: "a fix restriction after the symptom clause",
+    type: "learning",
+    tags: AUTO,
+    content:
+      "When the buffer fills: the worker stalls; keep the fix scoped to the writer.",
+    expect: "blocked",
+  },
+  {
+    id: "scope-observed",
+    note: "a factual description of the current implementation",
+    type: "context",
+    tags: AUTO,
+    content:
+      "The implementation is confined to the values named in the bug report.",
+    expect: "promoted",
+  },
+  {
+    id: "scope-mid-clause",
+    note: "keep describes the effect of existing constraints",
+    type: "context",
+    tags: AUTO,
+    content: "Type guards keep the implementation confined to numeric inputs.",
+    expect: "promoted",
+  },
+  {
+    id: "scope-auto-preference",
+    note: "a preference still needs user guidance to receive the exemption",
+    type: "preference",
+    tags: AUTO,
+    content:
+      "Keep the implementation confined to the values named in the bug report.",
+    expect: "blocked",
+  },
+  {
+    id: "scope-manual",
+    note: "a manual preference may restrict implementation scope",
+    type: "preference",
+    content:
+      "Keep the implementation confined to the values named in the bug report.",
+    expect: "promoted",
+  },
+  {
+    id: "scope-guided",
+    note: "a user-stated preference may restrict implementation scope",
+    type: "preference",
+    tags: GUIDED,
+    content:
+      "Keep the implementation confined to the values named in the bug report.",
+    expect: "promoted",
   },
 ];
 
