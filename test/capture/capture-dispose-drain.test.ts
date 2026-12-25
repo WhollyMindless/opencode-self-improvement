@@ -18,7 +18,7 @@ import { setRepoScope } from "../../src/identity/repokey.ts";
 import { resetCaptureCooldowns } from "../../src/index.ts";
 import { loadAll } from "../../src/store/files/load.ts";
 import { isActive } from "../../src/store/model/predicates.ts";
-import * as telemetry from "../../src/telemetry/record.ts";
+import { safeErrorMessage } from "../../src/telemetry/record.ts";
 import { type LoadedPlugin, loadPlugin } from "../harness.ts";
 import { holdCaptureDeadline } from "../helpers/capture-deadline.ts";
 import { sleep } from "../helpers/logfmt.ts";
@@ -150,8 +150,14 @@ function appendedSince(mark: Buffer): string {
  * The same pinned store, parsed: for the assertions that a receipt DID land.
  */
 function ownEvidenceLog(): Fields[] {
-  return ownEvidenceFiles()
-    .flatMap((f) => readFileSync(f, "utf8").split("\n"))
+  return ownEvidenceFiles().flatMap((f) =>
+    parseEvidence(readFileSync(f, "utf8")),
+  );
+}
+
+function parseEvidence(text: string): Fields[] {
+  return text
+    .split("\n")
     .filter(Boolean)
     .map((l) => parseLine(l))
     .filter((f): f is Fields => f !== null);
@@ -333,8 +339,9 @@ async function checkLateRejection(trigger: "compaction" | "idle", sid: string) {
     },
   };
 
+  const publish = await import("../../src/core/logfmt/publish.ts");
   const deadline = holdCaptureDeadline(deadlineMs);
-  const receipts = spyOn(telemetry, "recordBestEffort");
+  const append = spyOn(publish, "appendLog");
   try {
     if (trigger === "compaction") {
       await loaded.sessionHooks.compaction?.({
@@ -355,7 +362,7 @@ async function checkLateRejection(trigger: "compaction" | "idle", sid: string) {
     let disposed = false;
     const cleanup = Promise.resolve(loaded.cleanup()).then(() => {
       disposed = true;
-      receipts.mockClear();
+      append.mockClear();
       return evidenceBytes();
     });
     // Join a failed cleanup below too, without leaving a pending rejection.
@@ -371,7 +378,7 @@ async function checkLateRejection(trigger: "compaction" | "idle", sid: string) {
     const mark = await cleanup;
     expect(rejected).toBe(false);
     expect(
-      ownEvidenceLog()
+      parseEvidence(mark.toString("utf8"))
         .filter(
           (l) =>
             l.ev === "auto_capture_finish" &&
@@ -388,11 +395,11 @@ async function checkLateRejection(trigger: "compaction" | "idle", sid: string) {
     expect(rejected).toBe(true);
     expect(loaded.capture.generate.calls).toHaveLength(1);
     expect(await capturedRows()).toEqual([]);
-    expect(receipts).not.toHaveBeenCalled();
+    expect(append).not.toHaveBeenCalled();
     expect(appendedSince(mark)).toBe("");
   } finally {
     deadline.restore();
-    receipts.mockRestore();
+    append.mockRestore();
     park.release();
   }
 }
@@ -527,7 +534,7 @@ test("dispose names a long refused store root within the mirrored error bound", 
     "[opencode-self-improvement] auto-capture dispose heartbeat failed (ignored): ";
   // The bound read from the function that applies it, so this test cannot
   // drift from the report path it is describing.
-  const cap = telemetry.safeErrorMessage(new Error("x".repeat(1000))).length;
+  const cap = safeErrorMessage(new Error("x".repeat(1000))).length;
   try {
     process.env.OPENCODE_MEMORY_DIR = `oops/${"relative".repeat(40)}`;
     await loaded.cleanup();
