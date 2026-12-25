@@ -24,6 +24,20 @@ const read = (file: string) =>
   readFileSync(resolve(root, file), "utf8").replaceAll("\r\n", "\n");
 const style = read(guide);
 
+// Both usage labels and consumption statements require an actual count.
+const numberWord =
+  /zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|(?:thir|four|fif|six|seven|eigh|nine)teen|(?:twen|thir|for|fif|six|seven|eigh|nine)ty(?:[- ](?:one|two|three|four|five|six|seven|eight|nine))?|hundreds?|thousands?|millions?|billions?|many|few/;
+const amount = String.raw`(?:\d+(?:,\d{3})*[km]?|${numberWord.source})`;
+// Accept annotations and rates, but not credential lists like "2 for staging".
+const quantity = new RegExp(
+  String.raw`\btokens\s+(?:used|consumed)\s*:\s*~?${amount}(?=[ \t]*(?:$|[.!?;,|(])|\s+per\b)`,
+  "im",
+);
+const consumption = new RegExp(
+  String.raw`\b(?:model|reply|response|prompt|completion|request|api)\s+(?:has\s+)?(?:used|consumed|generated)\s+${amount}(?:\s+of)?\s+tokens?\b`,
+  "i",
+);
+
 // Scan visible prose. Preserve offsets so a link elsewhere on the page
 // cannot excuse an earlier use, and keep original lines for diagnostics.
 function check(file: string, source: string) {
@@ -105,15 +119,10 @@ function check(file: string, source: string) {
     /\b(?:input|output|completion|prompt|reasoning|billing|capture|generated|estimated|per|[0-9]+[km]?)[\s-]+tokens?\b|\btokens\s+(?:per\s+request\b|used\s*\|)|\btokens?\s+(?:budgets?|count|usage|costs?|estimates?|limit|billing|\((?:a |an )?(?:billing unit|unit of text|piece of text))\b/i;
   const billing =
     /\b(?:tokens\s+(?:(?:are|were)\s+)?(?:used|counted)|count(?:s|ed|ing)?\s+tokens)\s+(?:for|to\s+calculate)\s+billing\b(?!\s+access\b)/i;
-  // Allow suffixes on numeric labels ("5 per call"). A number word
-  // must stand alone since "one for staging" can list credentials.
-  const quantity =
-    /\btokens\s+(?:used|consumed)\s*:\s*~?(?:\d+[km]?\b|(?:zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|(?:thir|four|fif|six|seven|eigh|nine)teen|(?:twen|thir|for|fif|six|seven|eigh|nine)ty(?:[- ](?:one|two|three|four|five|six|seven|eight|nine))?|hundreds?|thousands?|millions?|billions?|many|few)[ \t]*(?=$|[.!?;|]))/im;
-  // A server can consume credentials too. Look for a model-side subject.
-  const consumption =
-    /\b(?:model|reply|response|prompt|completion|request)\s+(?:used|consumed|generated)\s+(?:[\w-]+\s+){1,4}tokens?\b/i;
+  // A passive question can also ask about signing in. Only match it
+  // if it ends at "used" or "consumed".
   const counts =
-    /\bhow\s+many\s+tokens\s+(?:(?:did|does|will)\s+(?:(?:the|your)\s+)?(?:model|reply|prompt)|(?:were|are)\s+(?:used|consumed))\b/i;
+    /\bhow\s+many\s+tokens\s+(?:(?:did|does|will)\s+(?:(?:the|your)\s+)?(?:model|reply|prompt)\b|(?:were|are)\s+(?:used|consumed)\s*(?:\?|$))/i;
   const sessionUsage =
     /\breported\s+session\s+tokens?\b|\bsession\s+tokens\s+and\s+(?:capture\s+)?estimates?\b/i;
   const mixed =
@@ -184,6 +193,9 @@ test.each([
   "Tokens used: ~5",
   "Tokens consumed: 5",
   "The model used five tokens.",
+  "The API consumed five tokens to generate the answer.",
+  "The model has consumed one token.",
+  "The request used twenty-five tokens.",
   "The reply consumed five tokens.",
   "Tokens are used for billing.",
   "Tokens are used to calculate billing.",
@@ -202,6 +214,15 @@ test.each([
 
 test.each([
   "The server accepts two tokens.",
+  "The request used an expired token.",
+  "The request used the wrong token.",
+  "The response generated a new token.",
+  "Each request used a different token.",
+  "The request consumed the refresh token.",
+  "The request used two refresh tokens to sign in.",
+  "How many tokens were used to sign in?",
+  "How many tokens are used for sign-in?",
+  "Tokens used: 2 for staging, 1 for production.",
   "The server consumed the refresh tokens.",
   "The auth server consumed two tokens during sign-in.",
   "Create tokens for billing admins.",
@@ -213,6 +234,15 @@ test.each([
   "Tokens used: one for staging, one for production.",
 ])("credential counts alone do not establish model usage: %s", (text) => {
   expect(check("README.md", `Send a bearer token. ${text}`).mixed).toBe(false);
+});
+
+test("a request can use a credential without consuming model tokens", () => {
+  expect(
+    check(
+      "README.md",
+      "Token (a credential). The request used a refresh token.",
+    ),
+  ).toEqual({ missing: [], mixed: false });
 });
 
 test("session tokens need context to distinguish usage from credentials", () => {
