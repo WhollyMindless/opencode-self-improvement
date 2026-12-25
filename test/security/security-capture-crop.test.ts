@@ -1,4 +1,3 @@
-import { decodeTranscript } from "../../src/adapters/opencode/transcript.ts";
 // Contract (medium severity): auto-capture redacts
 // BEFORE it crops. captureSession used to mine `transcript.slice(-8000)` and
 // let buildCapturePrompt scrub the WINDOW — but a credential straddling the
@@ -11,13 +10,14 @@ import { afterEach, beforeEach, expect, test } from "bun:test";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { flattenTranscript } from "../../src/runtime/transcript.ts";
+import { decodeTranscript } from "../../src/adapters/opencode/transcript.ts";
 import { resetState } from "../../src/core/state.ts";
 import {
   resetSessionScopes,
   setRepoScope,
 } from "../../src/identity/repokey.ts";
 import { resetCaptureCooldowns } from "../../src/index.ts";
+import { flattenTranscript } from "../../src/runtime/transcript.ts";
 import { appendMemory } from "../../src/store/files/append.ts";
 import { type LoadedPlugin, loadPlugin } from "../harness.ts";
 import { sleep } from "../helpers/logfmt.ts";
@@ -57,7 +57,9 @@ afterEach(async () => {
   removeStore(root);
 });
 
-async function waitFor(cond: () => boolean, timeoutMs = 2000): Promise<void> {
+// Returns as soon as the capture starts; the limit only has to outlast a slow
+// Windows runner, where this has taken over 3 seconds.
+async function waitFor(cond: () => boolean, timeoutMs = 10_000): Promise<void> {
   const start = Date.now();
   while (!cond()) {
     if (Date.now() - start > timeoutMs) throw new Error("waitFor timed out");
