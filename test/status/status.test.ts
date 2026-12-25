@@ -348,6 +348,18 @@ describe("cache math", () => {
 });
 
 describe("renderMemoryReport", () => {
+  test("other hosts get no unsupported slash commands", () => {
+    for (const captureHarness of ["dsh", "unknown", "future-host", undefined]) {
+      const text = renderMemoryReport({
+        captureHarness,
+        status: null,
+        store: payload().store,
+        blocked: [],
+      });
+      expect(text).not.toContain("/memory");
+    }
+  });
+
   test("no epoch: says so plainly", () => {
     const text = renderMemoryReport({
       status: null,
