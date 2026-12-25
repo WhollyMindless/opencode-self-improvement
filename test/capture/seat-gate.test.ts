@@ -6,7 +6,15 @@
 // The cross-process bound itself is pinned in seat-gate-cross-process.test.ts;
 // everything here runs the REAL admission path (configureAutoCapture) against
 // a fake seat with a deterministic park seam — no sleep-based races.
-import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  spyOn,
+  test,
+  vi,
+} from "bun:test";
 import {
   existsSync,
   mkdirSync,
@@ -17,6 +25,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { setImmediate as nextTurn } from "node:timers/promises";
 import {
   captureCursor,
   resetCaptureCursors,
@@ -108,12 +117,14 @@ interface SeatCall {
 }
 
 function fakeSeat() {
+  const started = Promise.withResolvers<void>();
   const starts: SeatCall[] = [];
   const ends: SeatCall[] = [];
   const queue: Array<{ sessionID: string }> = [];
   let wake: (() => void) | undefined;
   let closed = false;
   const seat = {
+    started: started.promise,
     starts,
     ends,
     reads: [] as string[],
@@ -149,6 +160,7 @@ function fakeSeat() {
     async generateText(input) {
       const tag = modelRefTag(input.model);
       starts.push({ sid: input.sessionID, model: tag, ts: Date.now() });
+      started.resolve();
       try {
         if (seat.failOnce) {
           const err = seat.failOnce;
@@ -363,7 +375,7 @@ describe("legitimate hold", () => {
     ).toEqual(["auto_capture_deferred", "auto_capture_start"]);
   });
 
-  test("a sibling is not admitted while a pass holds for the full request timeout", async () => {
+  test("a sibling defers at its own deadline while the holder keeps the seat", async () => {
     // The TTL rot guard: a legitimate holder may hold for the whole request
     // deadline, so the claim must outlive it. Timeout 2000 ms here: the
     // holder parks past the sibling's entire wait budget, so the sibling
@@ -378,20 +390,22 @@ describe("legitimate hold", () => {
       captureRequestTimeoutMs: 2000,
     });
 
+    vi.useFakeTimers({ now: new Date(2026, 0, 1, 12) });
     try {
       const holder = fire(capture, "ses-holder");
       try {
-        await waitFor(() => seat.starts.length === 1);
+        await Promise.race([seat.started, holder]);
+        expect(seat.starts.map((s) => s.sid)).toEqual(["ses-holder"]);
 
         // The case above pins wait-start ordering. Here the sibling must spend
         // its own budget (half the request timeout) while the holder stays put.
         const claims = readClaims();
         expect(claims).toHaveLength(1);
-        const siblingStart = Date.now();
-        await fire(capture, "ses-sibling");
-        const siblingWaitedMs = Date.now() - siblingStart;
-        expect(siblingWaitedMs).toBeGreaterThanOrEqual(900);
-        expect(siblingWaitedMs).toBeLessThan(1900);
+        let finished = false;
+        const sibling = fire(capture, "ses-sibling")?.then(() => {
+          finished = true;
+        });
+        await nextTurn();
         const deferred = evidenceOf("auto_capture_deferred").find(
           (f) => String(f.session) === "ses-sibling",
         );
@@ -401,6 +415,14 @@ describe("legitimate hold", () => {
         expect(deferred?.wait_ms).toBe(deferred?.wait_budget_ms);
         expect(String(deferred?.holders)).toBe("1");
         expect(String(deferred?.trigger)).toBe("turn");
+        // Let the async admission loop observe each tick before advancing again.
+        vi.advanceTimersByTime(999);
+        await nextTurn();
+        expect(finished).toBe(false);
+        vi.advanceTimersByTime(1);
+        await nextTurn();
+        expect(finished).toBe(true);
+        await sibling;
         expect(readClaims()).toEqual(claims);
         expect(seat.ends.length).toBe(0);
         expect(seat.starts.filter((s) => s.sid === "ses-sibling").length).toBe(
@@ -423,6 +445,7 @@ describe("legitimate hold", () => {
       // not before it and not under the holder.
       expect(seat.starts.length).toBe(2);
     } finally {
+      vi.useRealTimers();
       await capture.cleanup?.();
     }
   });
