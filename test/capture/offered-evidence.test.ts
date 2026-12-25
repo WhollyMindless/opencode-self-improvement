@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { resetCaptureCursors } from "../../src/capture/policy.ts";
+import { CaptureRequestError } from "../../src/capture/request.ts";
 import { resetState } from "../../src/core/state.ts";
 import { resetCaptureCooldowns, resetSessionModels } from "../../src/index.ts";
 import { type LoadedPlugin, loadPlugin, withTempStore } from "../harness.ts";
@@ -34,10 +35,10 @@ describe("a capture prompt offers each ledger observation once", () => {
     await plugin?.cleanup();
   });
 
-  async function load(options: Record<string, unknown> = {}) {
+  async function load() {
     const repo = join(fixture.root, "repo");
     mkdirSync(repo, { recursive: true });
-    plugin = await loadPlugin(repo, { captureModel: "fake/model", ...options });
+    plugin = await loadPlugin(repo, { captureModel: "fake/model" });
     plugin.capture.generate.response = "[]";
     plugin.capture.context.messages = [
       { role: "user", content: "Probe the decimal field. ".repeat(10) },
@@ -140,13 +141,13 @@ describe("a capture prompt offers each ledger observation once", () => {
   });
 
   test("a pass that timed out offers the finding again", async () => {
-    await load({ captureRequestTimeoutMs: 300 });
+    await load();
     await run("python probe.py", PROBE);
-    const gate = Promise.withResolvers<void>();
-    plugin.capture.generate.park = gate.promise;
+    // The deadline's own error, not a short real deadline: that one also covers
+    // preparation, so a slow machine can expire before the model is reached.
+    plugin.capture.generate.throws = new CaptureRequestError("request_timeout");
     await capture();
-    gate.resolve();
-    plugin.capture.generate.park = undefined;
+    plugin.capture.generate.throws = undefined;
     expect(readEvidenceLog()).toContainEqual(
       expect.objectContaining({
         ev: "auto_capture_finish",
