@@ -18,8 +18,9 @@ import { setRepoScope } from "../../src/identity/repokey.ts";
 import { resetCaptureCooldowns } from "../../src/index.ts";
 import { loadAll } from "../../src/store/files/load.ts";
 import { isActive } from "../../src/store/model/predicates.ts";
-import { safeErrorMessage } from "../../src/telemetry/record.ts";
+import * as telemetry from "../../src/telemetry/record.ts";
 import { type LoadedPlugin, loadPlugin } from "../harness.ts";
+import { holdCaptureDeadline } from "../helpers/capture-deadline.ts";
 import { sleep } from "../helpers/logfmt.ts";
 import { removeStore } from "../helpers/remove-store.ts";
 import { waitFor } from "../helpers/wait-for.ts";
@@ -184,11 +185,11 @@ test("request timeout during compaction prevents late answers reaching the write
   expect(appendedSince(mark)).toBe("");
 });
 
-test("control: the same pass with no disposal does promote (so the check is what stops it)", async () => {
+test("control: the same candidate promotes on a live compaction pass", async () => {
+  // This live control must reach the provider even after slow preparation.
   const loaded = await loadPlugin(root, {
     autoCapture: true,
     captureModel: "fake/model",
-    captureRequestTimeoutMs: 1000,
   });
   plugin = loaded;
   const sid = "ses-alive";
@@ -199,10 +200,15 @@ test("control: the same pass with no disposal does promote (so the check is what
     system: [],
     messages: thickMessages(),
   });
-  await waitFor(() => loaded.capture.generate.calls.length === 1);
-  await waitFor(async () => (await capturedRows()).length === 1);
+  await waitFor(() => loaded.capture.generate.calls.length === 1, {
+    message: "live compaction generation to start",
+  });
+  await waitFor(async () => (await capturedRows()).length === 1, {
+    message: "live compaction to promote the candidate",
+  });
 
   const rows = await capturedRows();
+  expect(loaded.capture.generate.calls).toHaveLength(1);
   expect(rows.length).toBe(1);
   expect(rows[0]?.content).toContain("fourteen days of tarballs");
 });
@@ -299,41 +305,110 @@ test("request timeout during the context read prevents generation and late recei
   expect(appendedSince(mark)).toBe("");
 });
 
-test("compaction provider rejection after request timeout cannot append after disposal", async () => {
+async function checkLateRejection(trigger: "compaction" | "idle", sid: string) {
+  const deadlineMs = 1000;
   const loaded = await loadPlugin(root, {
     autoCapture: true,
     captureModel: "fake/model",
-    captureRequestTimeoutMs: 1000,
+    captureRequestTimeoutMs: deadlineMs,
   });
   plugin = loaded;
-  const sid = "ses-compact-dead";
-  await ground(loaded, sid);
+  if (trigger === "compaction") {
+    await ground(loaded, sid);
+  } else {
+    loaded.capture.context.messages = thickMessages();
+    await waitFor(() => loaded.capture.events.subscribeCalls === 2);
+  }
+
   const park = parked();
-  loaded.capture.generate.park = park.promise;
-  loaded.capture.generate.throws = new Error("model gone");
-  await loaded.sessionHooks.compaction?.({
-    sessionID: sid,
-    system: [],
-    messages: thickMessages(),
-  });
-  await waitFor(() => loaded.capture.generate.calls.length === 1);
+  let rejected = false;
+  const failure = new Error("model gone");
+  loaded.capture.generate = {
+    calls: [],
+    response: "",
+    park: park.promise,
+    get throws() {
+      rejected = true;
+      return failure;
+    },
+  };
 
-  await loaded.cleanup();
-  const mark = evidenceBytes(); // the disposal bound, in bytes
-  park.release(); // the parked call REJECTS after cleanup returned
-  await sleep(100);
+  const deadline = holdCaptureDeadline(deadlineMs);
+  const receipts = spyOn(telemetry, "recordBestEffort");
+  try {
+    if (trigger === "compaction") {
+      await loaded.sessionHooks.compaction?.({
+        sessionID: sid,
+        system: [],
+        messages: thickMessages(),
+      });
+    } else {
+      loaded.capture.events.push({
+        type: "session.execution.succeeded",
+        data: { sessionID: sid },
+      });
+    }
+    await waitFor(() => loaded.capture.generate.calls.length === 1, {
+      message: `${trigger} generation to start before expiry`,
+    });
 
-  expect(appendedSince(mark)).toBe("");
+    let disposed = false;
+    const cleanup = Promise.resolve(loaded.cleanup()).then(() => {
+      disposed = true;
+      receipts.mockClear();
+      return evidenceBytes();
+    });
+    // Join a failed cleanup below too, without leaving a pending rejection.
+    void cleanup.catch(() => {
+      disposed = true;
+    });
+    await setImmediate();
+    expect(disposed).toBe(false);
+    deadline.expire();
+    await waitFor(() => disposed, {
+      message: `${trigger} to drain after expiry`,
+    });
+    const mark = await cleanup;
+    expect(rejected).toBe(false);
+    expect(
+      ownEvidenceLog()
+        .filter(
+          (l) =>
+            l.ev === "auto_capture_finish" &&
+            l.session === sid &&
+            l.trigger === trigger,
+        )
+        .map((l) => l.reason),
+    ).toEqual(["request_timeout"]);
+
+    // Keep the observation window for delayed writes. Also catch a receipt
+    // started after disposal whose file append has not completed yet.
+    park.release();
+    await sleep(100);
+    expect(rejected).toBe(true);
+    expect(loaded.capture.generate.calls).toHaveLength(1);
+    expect(await capturedRows()).toEqual([]);
+    expect(receipts).not.toHaveBeenCalled();
+    expect(appendedSince(mark)).toBe("");
+  } finally {
+    deadline.restore();
+    receipts.mockRestore();
+    park.release();
+  }
+}
+
+test("compaction provider rejection after request timeout cannot append after disposal", async () => {
+  await checkLateRejection("compaction", "ses-compact-dead");
 });
 
 // The receipt itself stays: a compaction failure with a live plugin is exactly
 // the invisible-failure class the receipt exists for, so suppressing it
 // to teardown and nothing else.
 test("control: a compaction failure with no disposal still reports hook_error", async () => {
+  // This live control must reach the provider even after slow preparation.
   const loaded = await loadPlugin(root, {
     autoCapture: true,
     captureModel: "fake/model",
-    captureRequestTimeoutMs: 1000,
   });
   plugin = loaded;
   const sid = "ses-compact-alive";
@@ -344,41 +419,21 @@ test("control: a compaction failure with no disposal still reports hook_error", 
     system: [],
     messages: thickMessages(),
   });
-  await waitFor(() => loaded.capture.generate.calls.length === 1);
-  await waitFor(async () =>
-    ownEvidenceLog().some((l) => l.ev === "hook_error"),
-  );
+  await waitFor(() => loaded.capture.generate.calls.length === 1, {
+    message: "live compaction generation to start",
+  });
+  await waitFor(() => ownEvidenceLog().some((l) => l.ev === "hook_error"), {
+    message: "live compaction rejection to record hook_error",
+  });
 
   const errors = ownEvidenceLog().filter((l) => l.ev === "hook_error");
+  expect(loaded.capture.generate.calls).toHaveLength(1);
   expect(errors.length).toBe(1);
   expect(String(errors[0]?.hook)).toContain("compaction");
 });
 
 test("idle provider rejection after request timeout cannot append after disposal", async () => {
-  const loaded = await loadPlugin(root, {
-    autoCapture: true,
-    captureModel: "fake/model",
-    captureRequestTimeoutMs: 1000,
-  });
-  plugin = loaded;
-  loaded.capture.context.messages = thickMessages();
-  const park = parked();
-  loaded.capture.generate.park = park.promise;
-  loaded.capture.generate.throws = new Error("model gone");
-  await waitFor(() => loaded.capture.events.subscribeCalls === 2);
-  loaded.capture.events.push({
-    type: "session.execution.succeeded",
-    data: { sessionID: "ses-idle-dead" },
-  });
-  await waitFor(() => loaded.capture.generate.calls.length === 1);
-
-  await loaded.cleanup();
-  const mark = evidenceBytes(); // the disposal bound, in bytes
-  park.release(); // the parked call throws AFTER disposal
-  await sleep(100);
-
-  // No auto_capture_refused, no capture_lag, nothing at all after cleanup.
-  expect(appendedSince(mark)).toBe("");
+  await checkLateRejection("idle", "ses-idle-dead");
 });
 
 test("cleanup awaits a slow unanswered capture beyond both former teardown bounds", async () => {
@@ -472,7 +527,7 @@ test("dispose names a long refused store root within the mirrored error bound", 
     "[opencode-self-improvement] auto-capture dispose heartbeat failed (ignored): ";
   // The bound read from the function that applies it, so this test cannot
   // drift from the report path it is describing.
-  const cap = safeErrorMessage(new Error("x".repeat(1000))).length;
+  const cap = telemetry.safeErrorMessage(new Error("x".repeat(1000))).length;
   try {
     process.env.OPENCODE_MEMORY_DIR = `oops/${"relative".repeat(40)}`;
     await loaded.cleanup();
