@@ -19,6 +19,7 @@ import {
 import { tmpdir } from "node:os";
 import { basename, join, sep } from "node:path";
 import { memoryRoot, snapshotDir } from "../../src/core/config/paths.ts";
+import { resolveRepo } from "../../src/identity/repokey.ts";
 import { addBlock, blocklistFile } from "../../src/store/blocklist.ts";
 import { loadAll } from "../../src/store/files/load.ts";
 import { prune } from "../../src/store/files/prune.ts";
@@ -57,6 +58,17 @@ async function snapshotOfStore(): Promise<string> {
 }
 
 describe("restoreSnapshot modes", () => {
+  test("administrator recovery of a missing day file keeps all repositories", async () => {
+    const original = [row(1, " repo=other"), row(2, " repo=global")];
+    seed(original);
+    const snapshot = await snapshotOfStore();
+    rmSync(store());
+    const result = await restoreSnapshot(snapshot, memoryRoot());
+    expect(result.restored).toBe(true);
+    expect(result).not.toHaveProperty("recreatedFor");
+    expect(lines()).toEqual(original);
+  });
+
   test("clean file (no divergence): default check restores immediately", async () => {
     seed([row(1), row(2), row(3)]);
     const snap = await snapshotOfStore();
@@ -328,6 +340,72 @@ describe("snapshot containment", () => {
 });
 
 describe("memory_undo tool guidance", () => {
+  for (const [mode, options] of [
+    ["check", {}],
+    ["merge", { merge: true }],
+    ["force", { force: true }],
+  ] as const) {
+    test(`${mode} reports the same missing-file scope with and without private rows from another repo`, async () => {
+      const p = await loadPlugin(root);
+      try {
+        const visible = [row(1, ` repo=${resolveRepo(root).key}`), row(2)];
+        for (const extra of [[], [row(3, " repo=other")]]) {
+          seed([...visible, ...extra]);
+          const snapshot = await snapshotOfStore();
+          rmSync(store());
+          const result = await p.tools.memory_undo!.execute(
+            { snapshot, ...options },
+            { sessionID: `undo-missing-${mode}` },
+          );
+          expect(result.content).toBe(
+            `Restored ${DAY}.logfmt from ${mode} snapshot -> ${store()}. The day file was missing. Undo covers only this repository's rows and global rows.`,
+          );
+          expect(lines()).toEqual(visible);
+        }
+      } finally {
+        await p.cleanup();
+      }
+    });
+  }
+
+  test("a session without a repository reports global scope only", async () => {
+    const p = await loadPlugin(null);
+    try {
+      seed([row(1, " repo=global"), row(2, " repo=other")]);
+      const snapshot = await snapshotOfStore();
+      rmSync(store());
+      const result = await p.tools.memory_undo!.execute(
+        { snapshot },
+        { sessionID: "undo-missing-global" },
+      );
+      expect(result.content).toBe(
+        `Restored ${DAY}.logfmt from check snapshot -> ${store()}. The day file was missing. Undo covers only global rows for this session.`,
+      );
+      expect(lines()).toEqual([row(1, " repo=global")]);
+    } finally {
+      await p.cleanup();
+    }
+  });
+
+  test("an existing empty day file keeps the ordinary restore message", async () => {
+    const p = await loadPlugin(root);
+    try {
+      seed([row(1)]);
+      const snapshot = await snapshotOfStore();
+      writeFileSync(store(), "");
+      const result = await p.tools.memory_undo!.execute(
+        { snapshot },
+        { sessionID: "undo-empty" },
+      );
+      expect(result.content).toBe(
+        `Restored ${DAY}.logfmt from check snapshot -> ${store()}.`,
+      );
+      expect(lines()).toEqual([row(1)]);
+    } finally {
+      await p.cleanup();
+    }
+  });
+
   test("refusal message names the divergent rows and both escape hatches", async () => {
     const p = await loadPlugin(root);
     seed([row(1), row(2)]);
