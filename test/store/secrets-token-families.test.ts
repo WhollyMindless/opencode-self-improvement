@@ -47,3 +47,30 @@ test.each([
 ])("ordinary text is unchanged: %s", (text) => {
   expect(redactSecrets(text)).toBe(text);
 });
+
+test.each([
+  ["a non-token eyJ first", `x-eyJ-${JWT}`, `x-${REDACTED_SECRET}`],
+  ["a dotted word first", `config.${JWT}`, `config.${REDACTED_SECRET}`],
+  ["a second token", `${JWT} ${JWT}`, `${REDACTED_SECRET} ${REDACTED_SECRET}`],
+  [
+    "a 40 KB payload",
+    JWT.replace(".eyJ", `.eyJ${"a".repeat(40_000)}`),
+    REDACTED_SECRET,
+  ],
+])("a JWT is redacted whole with %s", (_name, text, expected) => {
+  expect(redactSecrets(text)).toBe(expected);
+});
+
+test.each(["-eyJaaaaaaaaaaaa", "-eyJ", "eyJaaaaaaaa."])(
+  "repeated JWT starts are scanned in linear time: %s",
+  (unit) => {
+    // 2 MB. Probing at every start took about 0.5 s at 256 KB and grew
+    // quadratically, so roughly 30 s here. Linear: about 10 ms.
+    const input = unit.repeat(Math.ceil((2 * 1024 * 1024) / unit.length));
+    const t0 = performance.now();
+    const out = redactSecrets(input);
+    const ms = performance.now() - t0;
+    expect(out).toBe(input);
+    expect(ms).toBeLessThan(2_000);
+  },
+);
