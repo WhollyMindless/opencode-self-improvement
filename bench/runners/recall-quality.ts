@@ -42,13 +42,7 @@ import { join } from "node:path";
 import { formatMemory } from "../../src/inject/format.ts";
 import { scoreMemories } from "../../src/recall/score.ts";
 import type { Memory } from "../../src/store/model/memory.ts";
-import {
-  buildStore,
-  KEYWORDS,
-  keywordsFor,
-  MEMORIES,
-  QUERIES,
-} from "../fixtures/recall-dataset.ts";
+import { buildStore, MEMORIES, QUERIES } from "../fixtures/recall-dataset.ts";
 
 /** Production injection window: the block shows at most this many rows. */
 export const INJECT_K = 3;
@@ -194,34 +188,31 @@ export type StoreIndex = "none" | "kw" | "shuffled";
 // gain from MEANING or merely from extra tokens. If a store full of plausible
 // but wrong aliases scored like the real ones, the `kw` number would be noise.
 const SHUFFLE_OFFSET = 7;
-const KW_IDS = Object.keys(KEYWORDS);
-
-function indexedKeywordsFor(
-  id: string,
-  mode: StoreIndex,
-): string[] | undefined {
-  if (mode === "none") return undefined;
-  if (mode === "kw") return keywordsFor(id);
-  const base = id.split("#")[0]!;
-  const i = KW_IDS.indexOf(base);
-  if (i === -1) return undefined;
-  return KEYWORDS[KW_IDS[(i + SHUFFLE_OFFSET) % KW_IDS.length]!];
-}
 
 /**
  * The store at `size` as Memory rows.
  * `none` reproduces the pre-#40 index (what every stored row looks like
  * today); `kw` indexes each row's authored aliases; `shuffled` indexes the
- * same number of alias tokens with the wrong meanings.
+ * same alias sets reassigned to different rows.
  */
 export function storeAt(size: number, index: StoreIndex = "none"): StoreRows {
   const store = buildStore(size);
-  const row = (m: (typeof store)[number]) =>
-    asMemory(m.type, m.scope, m.content, indexedKeywordsFor(m.id, index));
-  return {
-    rows: store.map(row),
-    gold: new Map(store.map((m) => [m.id, row(m)])),
-  };
+  // Rotate the actual rows. A partial store can omit gold rows or contain
+  // unequal numbers of distractors for different memories.
+  const gold = new Map<string, Memory>();
+  const rows = store.map((m, i) => {
+    const source =
+      index === "shuffled" ? store[(i + SHUFFLE_OFFSET) % store.length] : m;
+    const row = asMemory(
+      m.type,
+      m.scope,
+      m.content,
+      index === "none" ? undefined : source?.kw,
+    );
+    gold.set(m.id, row);
+    return row;
+  });
+  return { rows, gold };
 }
 
 /**
@@ -412,7 +403,7 @@ const per1k = (hits: number, chars: number) =>
 
 const SIZES = [50, 200, 500];
 
-function report(): string {
+export function report(sizes = SIZES): string {
   const lines: string[] = [];
   lines.push(
     "# Recall quality: shipped matcher vs alternatives (zero dependencies, zero models)",
@@ -421,7 +412,7 @@ function report(): string {
   lines.push(
     `Dataset: ${MEMORIES.length} gold memories, ${QUERIES.length} queries; classes assigned by ` +
       "MEASURED token overlap with the gold (>=2 shared content tokens = lexical, 1 = near, " +
-      "0 = strict paraphrase). k=3 mirrors the production injection limit. BM25 k1=1.2 b=0.75 " +
+      "0 = strict paraphrase). Each size scores only queries whose gold is in that store. k=3 mirrors the production injection limit. BM25 k1=1.2 b=0.75 " +
       "fixed before the eval. naive = previous shipped matcher; prod = current shipped " +
       "matcher (query-side stopword abstention, two-concept evidence gate for free-text " +
       "queries, IDF-weighted ranking, recency tie-break); prod+kw = the same matcher with each " +
@@ -430,7 +421,7 @@ function report(): string {
   );
   lines.push("");
 
-  for (const size of SIZES) {
+  for (const size of sizes) {
     const { rows, noiseNaive, noiseProd, noiseKw } = evaluate(size);
     lines.push(`## Store size ${size}`);
     lines.push("");
@@ -474,8 +465,8 @@ function report(): string {
     );
     lines.push("");
     lines.push(
-      `Wrong-memory-first (top-1 noise): naive ${pct(noiseNaive, QUERIES.length)} -> ` +
-        `prod ${pct(noiseProd, QUERIES.length)} -> prod+kw ${pct(noiseKw, QUERIES.length)}.`,
+      `Wrong-memory-first (top-1 noise): naive ${pct(noiseNaive, tot.n)} -> ` +
+        `prod ${pct(noiseProd, tot.n)} -> prod+kw ${pct(noiseKw, tot.n)}.`,
     );
     lines.push("");
 
@@ -515,11 +506,7 @@ function report(): string {
     );
     lines.push("");
     lines.push(
-      "> How to read this: a matcher that abstains spends no characters, so its ratio flatters it — prod's " +
-        "decent per-1k next to a 0% R@3 IS the abstention strategy: few bytes, few answers, and a turn that " +
-        "learned nothing. Read hits-per-1k together with total characters: the bridge costs roughly 30% more " +
-        "injected bytes at store 200 (~60% at 50) and returns slightly MORE hits per 1k than abstention, " +
-        "because the bytes it does spend land on rows that answer.",
+      "> An abstention spends no characters and scores no hits. Read hits per 1k alongside total characters and recall.",
     );
     lines.push("");
     lines.push(
@@ -567,18 +554,18 @@ function report(): string {
       ["prod + authored kw", prod, "kw", false],
       ["naive (previous)", naive, "none", false],
       [
-        "prod + shuffled kw (control: same tokens, wrong meanings)",
+        "prod + shuffled kw (control: same alias inventory, reassigned)",
         prod,
         "shuffled",
-        true,
+        false,
       ],
       ["constant (control)", constantArm, "none", true],
       ["anti-naive (control)", antiNaive, "none", true],
     ];
-    for (const [name, arm, index, control] of controlRows) {
+    for (const [name, arm, index, compareToProd] of controlRows) {
       const s = scoreArm(size, arm, index);
       lines.push(
-        `| ${name}${control ? ", must be lower than prod" : ""} | ${pct(s.r1, s.n)} | ${pct(s.r3, s.n)} |`,
+        `| ${name}${compareToProd ? ", must be lower than prod" : ""} | ${pct(s.r1, s.n)} | ${pct(s.r3, s.n)} |`,
       );
     }
     lines.push("");

@@ -58,6 +58,11 @@ jobs:
         run: bun run typecheck
       - name: Lint (biome — errors fail; warnings advisory)
         run: bun run lint
+      - name: Check the published recall benchmark (refresh with bun run bench:recall)
+        run: |
+          git ls-files --error-unmatch bench/recall-results.md
+          bun run bench:recall > /dev/null
+          git diff --exit-code -- bench/recall-results.md
 
   # opencode runs on Windows too, and the store's filesystem assumptions
   # (rename handover, O_EXCL lock files, dir walks) have Windows-specific
