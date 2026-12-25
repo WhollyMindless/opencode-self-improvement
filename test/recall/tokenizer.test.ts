@@ -150,37 +150,18 @@ describe("identifier tokenisation", () => {
     expect(scoreMemories("db_id", rows, 3)[0]).toBe(rows[0]);
   });
 
-  test("tokenisation cost per character stays bounded on letter runs and alternating hyphens", () => {
-    function elapsed(text: string, calls: number) {
-      const start = performance.now();
-      for (let i = 0; i < calls; i++) words(text);
-      return performance.now() - start;
-    }
-
-    // Give both batches the same number of characters. A linear scan costs
-    // about the same per batch. Quadratic rescanning costs about 40x as
-    // much on the longer inputs, as the old acronym regex did on capitals.
-    for (const short of [
-      "A".repeat(400),
-      "a-a-a-".repeat(100),
-      "a".repeat(400),
-    ]) {
-      const factor = 40;
-      const long = short.repeat(factor);
-      const calls = 2;
-      elapsed(short, calls * factor);
-      elapsed(long, calls);
-      // Compare the fastest batch at each size to minimize scheduling noise.
-      let shortMs = Infinity;
-      let longMs = Infinity;
-      for (let i = 0; i < 7; i++) {
-        shortMs = Math.min(shortMs, elapsed(short, calls * factor));
-        longMs = Math.min(longMs, elapsed(long, calls));
-      }
-      expect(
-        longMs / shortMs,
-        `growth on ${short.slice(0, 6)}…: ${shortMs} ms vs ${longMs} ms`,
-      ).toBeLessThan(4);
-    }
+  test("long runs preserve whole identifiers and acronym boundaries", () => {
+    // Measure scaling separately with bun run bench:tokenizer.
+    const capitals = "A".repeat(4000);
+    const lower = "a".repeat(4000);
+    const hyphens = "a-a-a-".repeat(1000);
+    expect(words(capitals)).toEqual([lower]);
+    expect(words(lower)).toEqual([lower]);
+    expect(words(hyphens)).toEqual([hyphens.slice(0, -1)]);
+    expect(words(`${capitals}Server`)).toEqual([
+      `${lower}server`,
+      lower,
+      "server",
+    ]);
   });
 });
