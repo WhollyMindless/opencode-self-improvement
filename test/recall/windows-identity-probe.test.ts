@@ -175,6 +175,10 @@ describe.skipIf(!IS_WINDOWS)("windows identity probe (PROBE-736)", () => {
         writeFileSync(target, "probe-target-bytes\n");
         const msysSeen = process.env["MSYS"] ?? "unset";
         const r = lnShape(target, join(dir, "link"), { ...process.env });
+        if (r.exit === 127)
+          throw new Error(
+            `The Windows CI identity check needs ln on PATH. ${r.stderr}`,
+          );
         const cause =
           msysSeen === "unset"
             ? "MSYS did not reach this process: the declared environment " +

@@ -33,7 +33,8 @@ function checkShell(dir: string): boolean {
   return false;
 }
 
-// Only the swapper uses these tools. Its shell inherits the job environment.
+// The swapper needs both tools. The separate CI identity check runs ln
+// under the inherited job environment without the swapper's MSYS override.
 export function swapperEnv() {
   return windows
     ? { ...process.env, MSYS: "winsymlinks:nativestrict" }

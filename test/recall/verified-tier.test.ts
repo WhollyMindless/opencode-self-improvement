@@ -38,7 +38,7 @@ import {
 } from "../../src/capture/checked.ts";
 import { register as registerRecallTool } from "../../src/tools/recall.ts";
 import { AUTO_CAPTURE_TAG, CODE_CHECKED_TAG } from "../../src/core/tags.ts";
-import { memoryRoot } from "../../src/core/config/paths.ts";
+import { allowCertExec, memoryRoot } from "../../src/core/config/paths.ts";
 import { formatLine } from "../../src/core/logfmt/format.ts";
 import { resetState } from "../../src/core/state.ts";
 import {
@@ -781,8 +781,10 @@ describe("operator opt-in gate (OPENCODE_MEMORY_ALLOW_CERT_EXEC)", () => {
     expect(certificatesFor(rows, repo).size).toBe(0);
   });
 
-  test("default off: the certificate never runs, on any path", () => {
+  portableTest("default off: the certificate never runs, on any path", () => {
     delete process.env.OPENCODE_MEMORY_ALLOW_CERT_EXEC;
+    // A missing shell could also yield a null result. Check the gate directly.
+    expect(allowCertExec()).toBe(false);
     seedCerts();
     const marker = join(root, "gate-ran");
     writeCert("gate.sh", `touch '${marker}'\nexit 0`);
