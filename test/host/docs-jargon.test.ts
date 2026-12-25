@@ -104,16 +104,13 @@ function check(file: string, source: string) {
   const usage =
     /\b(?:input|output|completion|prompt|reasoning|billing|capture|generated|estimated|per|[0-9]+[km]?)[\s-]+tokens?\b|\btokens\s+(?:per\s+request\b|used\s*\|)|\btokens?\s+(?:budgets?|count|usage|costs?|estimates?|limit|billing|\((?:a |an )?(?:billing unit|unit of text|piece of text))\b/i;
   const billing =
-    /\btokens\s+(?:(?:are|were)\s+)?(?:used|counted)\s+for\s+billing\b/i;
-  const amount =
-    /\d+[km]?|zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|(?:thir|four|fif|six|seven|eigh|nine)teen|(?:twen|thir|for|fif|six|seven|eigh|nine)ty|hundreds?|thousands?|millions?|billions?|many|few/;
-  // A single credential ("agree on one token") needs a usage cue.
-  const quantity = new RegExp(
-    `\\b(?:tokens\\s+used\\s*:\\s*(?:${amount.source})|(?:${amount.source})\\s+tokens)\\b`,
-    "i",
-  );
+    /\btokens\s+(?:(?:(?:are|were)\s+)?(?:used|counted)\s+)?(?:for|to\s+calculate)\s+billing\b/i;
+  // Credential instructions can count tokens too. Require a usage label
+  // with a standalone value, or wording about consumption or the model.
+  const quantity =
+    /\btokens\s+(?:used|consumed)\s*:\s*~?(?:\d+[km]?|zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|(?:thir|four|fif|six|seven|eigh|nine)teen|(?:twen|thir|for|fif|six|seven|eigh|nine)ty|hundreds?|thousands?|millions?|billions?|many|few)[ \t]*(?=$|[.!?;|])/im;
   const counts =
-    /\b(?:count(?:s|ed|ing)?|how\s+many|(?:hundred|thousand|million|billion)(?:s\s+of)?)\s+tokens\b/i;
+    /\bconsumed\s+(?:[\w-]+\s+){1,4}tokens?\b|\bhow\s+many\s+tokens\s+(?:did|does|will)\s+(?:the\s+)?(?:model|reply|prompt)\b/i;
   const sessionUsage =
     /\breported\s+session\s+tokens?\b|\bsession\s+tokens\s+and\s+(?:capture\s+)?estimates?\b/i;
   const mixed =
@@ -176,8 +173,11 @@ test.each([
   "priced per token",
   "Tokens used: 5",
   "Tokens used: five",
+  "Tokens used: ~5",
+  "Tokens consumed: 5",
   "The reply consumed five tokens.",
   "Tokens are used for billing.",
+  "Tokens are used to calculate billing.",
   "Providers count tokens for billing.",
   "How many tokens did the model use?",
   "The reply consumed thousands of tokens.",
@@ -187,6 +187,17 @@ test.each([
   "Token budgets",
 ])("recognizes model usage alongside credentials: %s", (usage) => {
   expect(check("README.md", `Send a bearer token. ${usage}`).mixed).toBe(true);
+});
+
+test.each([
+  "The server accepts two tokens.",
+  "Create two tokens, one for staging and one for production.",
+  "Revoke many tokens at once.",
+  "Count tokens issued by the auth server.",
+  "How many tokens can I create?",
+  "Tokens used: one for staging, one for production.",
+])("credential counts alone do not establish model usage: %s", (text) => {
+  expect(check("README.md", `Send a bearer token. ${text}`).mixed).toBe(false);
 });
 
 test("session tokens need context to distinguish usage from credentials", () => {
