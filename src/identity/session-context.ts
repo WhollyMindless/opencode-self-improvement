@@ -20,7 +20,7 @@ import {
   rememberSessionDir,
 } from "./repokey.ts";
 export function createSessionContext(
-  directories: SessionDirectories,
+  initialDirectories: SessionDirectories,
   {
     instanceDir,
     liveRoot,
@@ -104,6 +104,7 @@ export function createSessionContext(
   // so this path is a legacy-shape best-effort; the session-row fallback
   // below is what actually resolves serve-host sessions.
   // One-shot: never overwrites an event-bound entry.
+  let directories = initialDirectories;
   const messageBindings = new Map<string, Promise<void>>();
   async function bindSessionFromMessages(
     sid: string | undefined,
@@ -113,10 +114,12 @@ export function createSessionContext(
     if (pending) return pending;
     // Publish the promise before invoking the host: concurrent callers must
     // await this identity source rather than fall through to a provisional one.
+    const source = directories;
     const binding = Promise.resolve().then(async () => {
       try {
-        const dir = await directories.fromTranscript?.(sid);
-        if (dir !== undefined) rememberSessionDir(sid, dir);
+        const dir = await source.fromTranscript?.(sid);
+        if (source === directories && dir !== undefined)
+          rememberSessionDir(sid, dir);
       } catch {
         // no context access or host error: the event stream still binds later
       }
@@ -125,7 +128,7 @@ export function createSessionContext(
     try {
       await binding;
     } finally {
-      messageBindings.delete(sid);
+      if (source === directories) messageBindings.delete(sid);
     }
   }
 
@@ -141,6 +144,16 @@ export function createSessionContext(
     apiBindTried.delete(evicted),
   );
   const apiBindings = new Map<string, Promise<void>>();
+  // Registration may replace the port after an early identity event. Neither
+  // misses nor pending reads belong to the replacement. Keep firm bindings.
+  function useRegisteredDirectories(port: SessionDirectories) {
+    if (port === directories) return;
+    directories = port;
+    messageBindings.clear();
+    apiBindings.clear();
+    apiBindTried.clear();
+  }
+
   async function bindSessionFromApi(sid: string | undefined): Promise<void> {
     if (!sid || sid === "?" || sessionDirFirm(sid)) return;
     // An event may already be fetching this row. Join it before consulting
@@ -150,10 +163,12 @@ export function createSessionContext(
     if (apiBindTried.has(sid)) return;
     apiBindTried.add(sid);
     apiBindOrder.touch(sid);
+    const source = directories;
     const binding = Promise.resolve().then(async () => {
       try {
-        const dir = await directories.fromSession?.(sid);
-        if (dir !== undefined) rememberSessionDir(sid, dir);
+        const dir = await source.fromSession?.(sid);
+        if (source === directories && dir !== undefined)
+          rememberSessionDir(sid, dir);
       } catch {
         // no session.get on this host (or unknown session): stay unbound
       }
@@ -162,7 +177,7 @@ export function createSessionContext(
     try {
       await binding;
     } finally {
-      apiBindings.delete(sid);
+      if (source === directories) apiBindings.delete(sid);
     }
   }
 
@@ -174,12 +189,16 @@ export function createSessionContext(
   // scope of whoever loaded last (multi-setup residue).
   async function bindSessionIdentity(sid: string | undefined): Promise<void> {
     if (!sid || sid === "?" || sessionDirFirm(sid)) return;
+    const source = directories;
     await bindSessionFromMessages(sid);
+    if (source !== directories) return bindSessionIdentity(sid);
     if (!sessionDirFirm(sid)) await bindSessionFromApi(sid);
+    if (source !== directories) return bindSessionIdentity(sid);
     bindSessionProvisional(sid, instanceDir);
   }
 
   return {
+    useRegisteredDirectories,
     gateContext,
     ownerlessWriter,
     refuseOwnerlessWrite,

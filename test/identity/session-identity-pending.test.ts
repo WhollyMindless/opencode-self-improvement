@@ -120,6 +120,27 @@ describe("pending session identity", () => {
     },
   );
 
+  test.each(["fromTranscript", "fromSession"] as const)(
+    "a pending %s resumes with transcript precedence on a replacement port",
+    async (method) => {
+      const sid = "ses-replacement";
+      const lookup = parked(a);
+      const identity = createSessionContext(
+        { [method]: async () => lookup.value },
+        { instanceDir: a, liveRoot: a },
+      );
+      const binding = track(identity.bindSessionIdentity(sid));
+      await lookup.started;
+      identity.useRegisteredDirectories({
+        fromTranscript: async () => b,
+        fromSession: async () => a,
+      });
+      lookup.release();
+      await binding;
+      expect(sessionDirFirm(sid)).toBe(b);
+    },
+  );
+
   test.each([false, true])(
     "shares a pending row miss (throw=%s), retaining the completed-attempt cache",
     async (fail) => {

@@ -221,6 +221,44 @@ test("tool identity uses the replacement directory port with its receiver", asyn
   }
 });
 
+for (const pending of [false, true]) {
+  test(`replacement handles an early session lookup (pending=${pending})`, async () => {
+    const d = new TestHost("early");
+    const first = d.sessionDirectoryReads.pause("old port");
+    const register = d.host.lifecycle.register;
+    let reads = 0;
+    const replacement = { fromSession: async () => store.root };
+    d.host.lifecycle.register = async (handlers) => {
+      const registration = await register(handlers);
+      handlers.identity({ sessionID: "early" });
+      await first.entered;
+      if (!pending) {
+        first.resolve(undefined);
+        await new Promise<void>((resolve) => setImmediate(resolve));
+      }
+      Object.defineProperty(d.host.tools, "directories", {
+        get: () => (++reads === 1 ? replacement : {}),
+      });
+      return registration;
+    };
+    const runtime = await d.start();
+    try {
+      await d.invoke("early", "memory_forget", {
+        type: "learning",
+        scope: "archive",
+        reason: "Testing an early identity lookup",
+      });
+      expect(sessionDirFirm("early")).toBe(store.root);
+      expect(reads).toBe(1);
+    } finally {
+      if (pending) first.resolve(store.memoryDir);
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      await runtime.dispose();
+    }
+    expect(sessionDirFirm("early")).toBe(store.root);
+  });
+}
+
 test("a callable directory source can enable session lookup during registration", async () => {
   const d = new TestHost("callable");
   let receiver: unknown;
