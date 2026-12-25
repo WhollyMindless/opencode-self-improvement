@@ -40,18 +40,14 @@ export function swapperEnv() {
     : process.env;
 }
 
-function checkSwapperTools(): boolean {
+export function hasSwapperTools(): boolean {
   if (!windows) return true;
   const result = spawnSync(
     "sh",
     ["-ec", "command -v ln >/dev/null && command -v rm >/dev/null"],
     { env: swapperEnv(), timeout: 5000 },
   );
-  if (result.status === 0) return true;
-  const hint = "The certificate swapper needs ln and rm on PATH.";
-  if (process.env.GITHUB_ACTIONS) throw new Error(hint);
-  console.warn(`[certificate tests] Skipping the swapper. ${hint}`);
-  return false;
+  return result.status === 0;
 }
 
 function checkSymlink(dir: string): boolean {
@@ -78,13 +74,11 @@ function checkSymlink(dir: string): boolean {
   return true;
 }
 
-export const { canRunShell, canPlaceSymlink, hasSwapperTools } = (() => {
+export const { canRunShell, canPlaceSymlink } = (() => {
   const dir = mkdtempSync(join(tmpdir(), "osi-cert-probe-"));
   try {
-    const canRunShell = checkShell(dir);
     return {
-      canRunShell,
-      hasSwapperTools: canRunShell && checkSwapperTools(),
+      canRunShell: checkShell(dir),
       canPlaceSymlink: checkSymlink(dir),
     };
   } finally {

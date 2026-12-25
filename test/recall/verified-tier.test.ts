@@ -623,9 +623,16 @@ describe("open-time integrity (R7)", () => {
     });
   });
 
-  portableTest.skipIf(!hasSwapperTools || !canPlaceSymlink)(
+  // Keep a missing utility local to this case, including on CI.
+  const missingTools = canRunShell && canPlaceSymlink && !hasSwapperTools();
+  const hint = "The certificate swapper needs ln and rm on PATH.";
+  const skipSwapper = missingTools && !process.env.GITHUB_ACTIONS;
+  if (skipSwapper)
+    console.warn(`[certificate tests] Skipping the swapper. ${hint}`);
+  portableTest.skipIf(!canRunShell || !canPlaceSymlink || skipSwapper)(
     "a certificate swapped to an outside symlink mid-run never executes",
     async () => {
+      if (missingTools) throw new Error(hint);
       const race = join(memoryRoot(), "race.sh");
       writeFileSync(race, "#!/bin/sh\necho benign\n");
       // The swapper's tick marker: one line per symlink placement, appended by
