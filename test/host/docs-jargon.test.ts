@@ -1,7 +1,7 @@
-import { GFM, parser } from "@lezer/markdown";
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { posix, resolve } from "node:path";
+import { GFM, parser } from "@lezer/markdown";
 
 const root = resolve(import.meta.dir, "../..");
 const guide = "docs/STYLE.md";
@@ -89,12 +89,8 @@ function check(file: string, source: string) {
     const end = node.name === "Link" ? node.to : hit.index + hit[0].length;
     while (node.parent && !node.type.is("Block")) node = node.parent;
     const after = text.slice(end, node.to);
-    if (
-      /^\s*\(\s*(?!(?:see|as|above|below|earlier|later|recommended)\b)[a-z][\w'-]*\s+[a-z][^()]{0,150}\)/i.test(
-        after,
-      )
-    )
-      continue;
+    // Match the guide's definition form instead of guessing which asides to exclude.
+    if (/^\s*\(\s*(?:an?|the)\s+[a-z][^()]{0,150}\)/i.test(after)) continue;
     const line = source.slice(0, hit.index).split("\n").length;
     missing.push(`${file}:${line} ${term}`);
   }
@@ -106,10 +102,25 @@ function check(file: string, source: string) {
     /\bsession\s+tokens?\s+(?:expires?|to sign in|in\s+(?:[\w-]+\s+){0,3}headers?)\b/gi;
   const rest = text.replace(sessionCredential, "#").replace(credential, "#");
   const usage =
-    /\b(?:input|output|completion|prompt|reasoning|billing|capture|generated|estimated|per|[0-9]+[km]?)[\s-]+tokens?\b|\btokens\s+(?:per\s+request\b|used\s*(?::\s*\d+\b|\|))|\btokens?\s+(?:budgets?|count|usage|costs?|estimates?|limit|billing|\((?:a |an )?(?:billing unit|unit of text|piece of text))\b/i;
+    /\b(?:input|output|completion|prompt|reasoning|billing|capture|generated|estimated|per|[0-9]+[km]?)[\s-]+tokens?\b|\btokens\s+(?:per\s+request\b|used\s*\|)|\btokens?\s+(?:budgets?|count|usage|costs?|estimates?|limit|billing|\((?:a |an )?(?:billing unit|unit of text|piece of text))\b/i;
+  const billing =
+    /\btokens\s+(?:(?:are|were)\s+)?(?:used|counted)\s+for\s+billing\b/i;
+  const amount =
+    /\d+[km]?|zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|(?:thir|four|fif|six|seven|eigh|nine)teen|(?:twen|thir|for|fif|six|seven|eigh|nine)ty|hundreds?|thousands?|millions?|billions?|many|few/;
+  // A single credential ("agree on one token") needs a usage cue.
+  const quantity = new RegExp(
+    `\\b(?:tokens\\s+used\\s*:\\s*(?:${amount.source})|(?:${amount.source})\\s+tokens)\\b`,
+    "i",
+  );
+  const counts =
+    /\b(?:count(?:s|ed|ing)?|how\s+many|(?:hundred|thousand|million|billion)(?:s\s+of)?)\s+tokens\b/i;
   const sessionUsage =
     /\breported\s+session\s+tokens?\b|\bsession\s+tokens\s+and\s+(?:capture\s+)?estimates?\b/i;
-  const mixed = rest !== text && (usage.test(rest) || sessionUsage.test(rest));
+  const mixed =
+    rest !== text &&
+    [usage, billing, quantity, counts, sessionUsage].some((pattern) =>
+      pattern.test(rest),
+    );
   return { missing, mixed };
 }
 
@@ -137,7 +148,13 @@ test("first use needs an explanation or a link to that entry", () => {
     scan("[session](other.md) (a conversation with its own history)"),
   ).toEqual([]);
   expect(scan("Open a session (recommended for beginners)")).toHaveLength(1);
+  expect(scan("Start a session (for best results).")).toHaveLength(1);
+  expect(scan("Start a session (if needed).")).toHaveLength(1);
+  expect(scan("Start a session (optional step).")).toHaveLength(1);
   expect(scan("Start a session\n\n(for best results)")).toHaveLength(1);
+  expect(
+    scan("Start a session\n(a conversation with its own history)."),
+  ).toEqual([]);
   expect(scan("[**session**](../STYLE.md#session)")).toEqual([]);
   expect(scan("[new session](../STYLE.md#session)")).toEqual([]);
   expect(scan("[ session](../STYLE.md#session)")).toEqual([]);
@@ -158,6 +175,12 @@ test.each([
   "12k tokens",
   "priced per token",
   "Tokens used: 5",
+  "Tokens used: five",
+  "The reply consumed five tokens.",
+  "Tokens are used for billing.",
+  "Providers count tokens for billing.",
+  "How many tokens did the model use?",
+  "The reply consumed thousands of tokens.",
   "Tokens per request",
   "Session token costs",
   "Session token estimates",
@@ -207,6 +230,13 @@ test("mixed token senses count independently of first use", () => {
 test.each([
   ["Send access tokens per request. Send API tokens per request.", false],
   ["Access token costs. A bearer token limits access.", false],
+  ["The startup token is shared. Both processes agree on one token.", false],
+  ["Send a bearer token. Tokens are used for authentication.", false],
+  ["Tokens used: API tokens and bearer tokens.", false],
+  ["Send a bearer token. Tokens used: see the sign-in guide.", false],
+  ["Send a bearer token. Tokens used: empty.", false],
+  ["Send a bearer token. Count access tokens used for billing.", false],
+  ["Send a bearer token. Tokens are used to view billing details.", false],
   ["Send access tokens per request. Count input tokens.", true],
   ["Count input tokens. Send your session token in the header.", true],
   ["Send a bearer token.\n\n| Tokens used | 5 |", true],

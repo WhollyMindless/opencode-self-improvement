@@ -128,9 +128,10 @@ calling the model.
 
 Run `bun test ./test/host/docs-jargon.test.ts ./test/host/doc-links.test.ts`.
 The first test checks the README and every Markdown page under `docs/`.
-For a first use, write a short explanation in parentheses or link the
-term to this guide, for example `[session](STYLE.md#session)` from
-the docs index. Each unexplained term counts once per page, including
+For a first use, the check recognizes short explanations in parentheses
+that start with “a”, “an” or “the”. You can also link the term to this
+guide, for example `[session](STYLE.md#session)` from the docs index.
+Each unexplained term counts once per page, including
 forms such as “riding” and “rode” under “ride”. Code samples do not count.
 The test separately counts pages that use “token” for both model usage
 and credentials, even if the first use has an explanation.
