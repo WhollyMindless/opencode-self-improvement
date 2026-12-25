@@ -116,6 +116,7 @@ function fakeSeat() {
   const seat = {
     starts,
     ends,
+    reads: [] as string[],
     park: undefined as Promise<void> | undefined,
     failOnce: undefined as Error | undefined,
     transcript: [...TRANSCRIPT],
@@ -141,7 +142,8 @@ function fakeSeat() {
         wake = undefined;
       }
     },
-    async readTranscript() {
+    async readTranscript(sid) {
+      seat.reads.push(sid);
       return seat.transcript;
     },
     async generateText(input) {
@@ -227,18 +229,20 @@ function readClaims(): Array<{
   claim_id: string;
   seat_key: string;
   holder_pid: number;
+  acquired_at: number;
   expires_at: number;
 }> {
   const db = new DatabaseSync(gateDbPath());
   try {
     return db
       .prepare(
-        "SELECT claim_id, seat_key, holder_pid, expires_at FROM capture_claims",
+        "SELECT claim_id, seat_key, holder_pid, acquired_at, expires_at FROM capture_claims",
       )
       .all() as Array<{
       claim_id: string;
       seat_key: string;
       holder_pid: number;
+      acquired_at: number;
       expires_at: number;
     }>;
   } finally {
@@ -278,8 +282,9 @@ describe("seat gate key", () => {
     expect(claims[0]?.holder_pid).toBe(process.pid);
     // The TTL bound: request timeout (default 60 s) + margin, and never
     // below the request timeout — a shorter TTL would expire a live holder.
-    const ttlMs = (claims[0]?.expires_at ?? 0) - Date.now();
+    const ttlMs = claims[0].expires_at - claims[0].acquired_at;
     expect(ttlMs).toBeGreaterThan(60_000);
+    expect(claims[0].expires_at).toBeGreaterThan(Date.now());
 
     park.release();
     await pass;
@@ -331,8 +336,13 @@ describe("legitimate hold", () => {
 
     const pass = fire(capture, "ses-waiter");
     try {
-      await waitFor(() => evidenceOf("auto_capture_deferred").length > 0);
-      const wait = evidenceOf("auto_capture_deferred")[0];
+      // Release only once the wait is visible. Evidence written at expiry
+      // would leave this same trigger unable to reach the model.
+      const wait = await waitFor(() =>
+        evidenceOf("auto_capture_deferred").find(
+          (f) => f.session === "ses-waiter",
+        ),
+      );
       expect(String(wait?.wait_budget_ms)).toBe("15000");
       expect(wait?.wait_ms).toBe(wait?.wait_budget_ms);
       expect(seat.starts).toHaveLength(0);
@@ -368,58 +378,53 @@ describe("legitimate hold", () => {
       captureRequestTimeoutMs: 2000,
     });
 
-    const holder = fire(capture, "ses-holder");
-    await waitFor(() => seat.starts.length === 1);
+    try {
+      const holder = fire(capture, "ses-holder");
+      try {
+        await waitFor(() => seat.starts.length === 1);
 
-    // The sibling: fires into a held seat. Its wait budget is half the
-    // request timeout — its own budget, not the request's.
-    const siblingStart = Date.now();
-    const sibling = fire(capture, "ses-sibling");
-    // The named line lands at wait START, with the seat key, the budget and
-    // the live-claim count — observed WHILE the wait is still running: the
-    // line must appear well before the 1000 ms budget expires, so a line
-    // written at the END of the wait fails this waitFor.
-    await waitFor(
-      () =>
-        evidenceOf("auto_capture_deferred").some(
+        // The case above pins wait-start ordering. Here the sibling must spend
+        // its own budget (half the request timeout) while the holder stays put.
+        const claims = readClaims();
+        expect(claims).toHaveLength(1);
+        const siblingStart = Date.now();
+        await fire(capture, "ses-sibling");
+        const siblingWaitedMs = Date.now() - siblingStart;
+        expect(siblingWaitedMs).toBeGreaterThanOrEqual(900);
+        expect(siblingWaitedMs).toBeLessThan(1900);
+        const deferred = evidenceOf("auto_capture_deferred").find(
           (f) => String(f.session) === "ses-sibling",
-        ),
-      { boundMs: 500 },
-    );
-    const deferred = evidenceOf("auto_capture_deferred").find(
-      (f) => String(f.session) === "ses-sibling",
-    );
-    expect(deferred).toBeDefined();
-    expect(String(deferred?.model)).toBe("fake/seat");
-    expect(String(deferred?.wait_budget_ms)).toBe("1000");
-    expect(deferred?.wait_ms).toBe(deferred?.wait_budget_ms);
-    expect(String(deferred?.holders)).toBe("1");
-    expect(String(deferred?.trigger)).toBe("turn");
-    // The holder is still in flight while the sibling waits.
-    expect(seat.ends.length).toBe(0);
+        );
+        expect(deferred).toBeDefined();
+        expect(String(deferred?.model)).toBe("fake/seat");
+        expect(String(deferred?.wait_budget_ms)).toBe("1000");
+        expect(deferred?.wait_ms).toBe(deferred?.wait_budget_ms);
+        expect(String(deferred?.holders)).toBe("1");
+        expect(String(deferred?.trigger)).toBe("turn");
+        expect(readClaims()).toEqual(claims);
+        expect(seat.ends.length).toBe(0);
+        expect(seat.starts.filter((s) => s.sid === "ses-sibling").length).toBe(
+          0,
+        );
+      } finally {
+        park.release();
+        await holder;
+      }
+      expect(readClaims()).toEqual([]);
+      const holderEnd = seat.ends[0];
+      expect(holderEnd?.sid).toBe("ses-holder");
 
-    // The sibling waits out its budget and defers — never admits.
-    await sibling;
-    const siblingWaitedMs = Date.now() - siblingStart;
-    expect(siblingWaitedMs).toBeGreaterThanOrEqual(900);
-    expect(siblingWaitedMs).toBeLessThan(1900);
-    expect(seat.starts.filter((s) => s.sid === "ses-sibling").length).toBe(0);
-
-    // Release the holder.
-    park.release();
-    await holder;
-    const holderEnd = seat.ends[0];
-    expect(holderEnd?.sid).toBe("ses-holder");
-
-    // The seat is free again: the next pass is admitted at once.
-    await fire(capture, "ses-next");
-    expect(seat.starts.filter((s) => s.sid === "ses-next").length).toBe(1);
-    const nextStart = seat.starts.find((s) => s.sid === "ses-next");
-    expect(nextStart?.ts ?? 0).toBeGreaterThanOrEqual(holderEnd?.ts ?? 0);
-    // And the deferred sibling never wrote a start: it was cut at the gate,
-    // not before it and not under the holder.
-    expect(seat.starts.length).toBe(2);
-    await capture.cleanup?.();
+      // The seat is free again: the next pass is admitted at once.
+      await fire(capture, "ses-next");
+      expect(seat.starts.filter((s) => s.sid === "ses-next").length).toBe(1);
+      const nextStart = seat.starts.find((s) => s.sid === "ses-next");
+      expect(nextStart?.ts ?? 0).toBeGreaterThanOrEqual(holderEnd?.ts ?? 0);
+      // And the deferred sibling never wrote a start: it was cut at the gate,
+      // not before it and not under the holder.
+      expect(seat.starts.length).toBe(2);
+    } finally {
+      await capture.cleanup?.();
+    }
   });
 });
 
@@ -782,19 +787,29 @@ describe("suspension interaction", () => {
     const park = deferredPark();
     seat.park = park.promise;
     const holder = fire(capture, "ses-holder");
-    await waitFor(() => seat.starts.some((s) => s.sid === "ses-holder"));
-    const suspendedStart = Date.now();
-    await fire(capture, "ses-suspended");
-    expect(Date.now() - suspendedStart).toBeLessThan(500);
-    expect(
-      evidenceOf("auto_capture_deferred").some(
-        (f) => String(f.session) === "ses-suspended",
-      ),
-    ).toBe(false);
-    expect(seat.starts.filter((s) => s.sid === "ses-suspended").length).toBe(1);
-    park.release();
-    await holder;
-    await capture.cleanup?.();
+    try {
+      await waitFor(() => seat.starts.some((s) => s.sid === "ses-holder"));
+      const claims = readClaims();
+      expect(claims).toHaveLength(1);
+      await fire(capture, "ses-suspended");
+      // Suppression precedes even the transcript read. The holder still
+      // owns the same claim when the suspended pass returns.
+      expect(seat.reads).toEqual(["ses-suspended", "ses-holder"]);
+      expect(readClaims()).toEqual(claims);
+      expect(
+        evidenceOf("auto_capture_deferred").some(
+          (f) => String(f.session) === "ses-suspended",
+        ),
+      ).toBe(false);
+      expect(seat.starts.map((s) => s.sid)).toEqual([
+        "ses-suspended",
+        "ses-holder",
+      ]);
+    } finally {
+      park.release();
+      await holder;
+      await capture.cleanup?.();
+    }
   });
 });
 
