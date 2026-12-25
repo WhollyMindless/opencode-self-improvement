@@ -283,22 +283,30 @@ export async function registerHooks(
         // already bound firmly in production, so no host lookup belongs in
         // this hot path.
         if (typeof sid === "string") bindSessionProvisional(sid, instanceDir);
-        let resumed = false;
-        if (
-          event.metadataTransport &&
+        const selected =
+          !event.replayOnly &&
           typeof sid === "string" &&
           event.promptText !== undefined
-        )
-          resumed = await sessions.resume(sid, event.promptText);
+            ? sessions.selectPrompt(
+                sid,
+                event.promptText,
+                event.promptID,
+                !!event.metadataTransport,
+              )
+            : undefined;
         if (event.appendSystem || event.metadataTransport)
-          await sessions.deliver(
+          event.isRelevanceLive = await sessions.deliver(
             sid,
             event.appendSystem ?? (() => {}),
             !event.metadataTransport,
+            event.replayOnly || selected?.digestOnly,
           );
-        event.relevance = sessions.relevance(sid);
+        const current = !event.replayOnly && (!selected || selected.current());
+        event.freshPrompt = current && selected?.fresh;
+        event.relevance = current ? sessions.relevance(sid) : "";
+        event.resumedFromPrompt = current && !!selected?.resumed;
         event.revalidateRelevance =
-          resumed || sessions.shouldRevalidateRelevance(sid);
+          !!selected?.resumed || sessions.shouldRevalidateRelevance(sid);
       });
     },
 
@@ -317,7 +325,7 @@ export async function registerHooks(
           markTurn(sid);
           await checkNewSession(sid);
           await bindSessionIdentity(sid);
-          await sessions.prompt(sid, event.text);
+          await sessions.prompt(sid, event.text, event.promptID);
           event.setRelevance?.(sessions.relevance(sid));
         }
       }),
