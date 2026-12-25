@@ -57,9 +57,7 @@ afterEach(async () => {
   removeStore(root);
 });
 
-// Returns as soon as the capture starts; the limit only has to outlast a slow
-// Windows runner, where this has taken over 3 seconds.
-async function waitFor(cond: () => boolean, timeoutMs = 10_000): Promise<void> {
+async function waitFor(cond: () => boolean, timeoutMs = 2000): Promise<void> {
   const start = Date.now();
   while (!cond()) {
     if (Date.now() - start > timeoutMs) throw new Error("waitFor timed out");
