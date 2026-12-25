@@ -57,7 +57,10 @@ function redactPrivateKeyBlocks(text: string): string {
 }
 
 const PREFIXED_SECRET =
-  /\b(?:sk-[A-Za-z0-9_-]{16,}|gh[po]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|xox[bp]-[A-Za-z0-9-]{16,}|AKIA[A-Z0-9]{16}|AIza[A-Za-z0-9_-]{20,})\b/g;
+  /\b(?:sk-[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9_]{20,}|github_pat_[A-Za-z0-9_]{20,}|glpat-[A-Za-z0-9_-]{20,}|npm_[A-Za-z0-9]{36}|[sr]k_(?:live|test)_[A-Za-z0-9]{16,}|xox[abeoprs]-[A-Za-z0-9-]{16,}|xapp-[A-Za-z0-9-]{16,}|A(?:KIA|SIA)[A-Z0-9]{16}|AIza[A-Za-z0-9_-]{20,})\b/g;
+// Header and payload are base64url JSON objects, so both begin "eyJ".
+const JWT_SECRET =
+  /(?<![A-Za-z0-9])eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{16,}/g;
 // A real bearer token has digits; prose like "Bearer authentication-scheme" doesn't.
 const BEARER_SECRET =
   /\bBearer\s+(?=[A-Za-z0-9._~+/=-]*\d)[A-Za-z0-9._~+/=-]{16,}/gi;
@@ -79,6 +82,7 @@ function looksHighEntropy(value: string): boolean {
 export function redactSecrets(text: string): string {
   if (!text) return text;
   let out = redactPrivateKeyBlocks(text);
+  out = out.replace(JWT_SECRET, REDACTED_SECRET);
   out = out.replace(PREFIXED_SECRET, REDACTED_SECRET);
   out = out.replace(BEARER_SECRET, REDACTED_SECRET);
   return out.replace(ASSIGNED_SECRET, (match, prefix: string, value: string) =>
