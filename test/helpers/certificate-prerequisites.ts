@@ -33,6 +33,27 @@ function checkShell(dir: string): boolean {
   return false;
 }
 
+// Only the swapper uses these tools. Its shell inherits the job environment.
+export function swapperEnv() {
+  return windows
+    ? { ...process.env, MSYS: "winsymlinks:nativestrict" }
+    : process.env;
+}
+
+function checkSwapperTools(): boolean {
+  if (!windows) return true;
+  const result = spawnSync(
+    "sh",
+    ["-ec", "command -v ln >/dev/null && command -v rm >/dev/null"],
+    { env: swapperEnv(), timeout: 5000 },
+  );
+  if (result.status === 0) return true;
+  const hint = "The certificate swapper needs ln and rm on PATH.";
+  if (process.env.GITHUB_ACTIONS) throw new Error(hint);
+  console.warn(`[certificate tests] Skipping the swapper. ${hint}`);
+  return false;
+}
+
 function checkSymlink(dir: string): boolean {
   const target = join(dir, "target");
   const link = join(dir, "link");
@@ -57,10 +78,15 @@ function checkSymlink(dir: string): boolean {
   return true;
 }
 
-export const { canRunShell, canPlaceSymlink } = (() => {
+export const { canRunShell, canPlaceSymlink, hasSwapperTools } = (() => {
   const dir = mkdtempSync(join(tmpdir(), "osi-cert-probe-"));
   try {
-    return { canRunShell: checkShell(dir), canPlaceSymlink: checkSymlink(dir) };
+    const canRunShell = checkShell(dir);
+    return {
+      canRunShell,
+      hasSwapperTools: canRunShell && checkSwapperTools(),
+      canPlaceSymlink: checkSymlink(dir),
+    };
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

@@ -52,6 +52,7 @@ import { type TransformOutput, contextualPull } from "../../src/inject/pull.ts";
 import { selectRelevant } from "../../src/recall/relevant.ts";
 import {
   certificatesFor,
+  confineCertificateWithIdentity,
   runCertificate,
   VERIFIED_CAVEAT_BODY,
 } from "../../src/recall/verify.ts";
@@ -64,6 +65,8 @@ import { sleep } from "../helpers/logfmt.ts";
 import {
   canPlaceSymlink,
   canRunShell,
+  hasSwapperTools,
+  swapperEnv,
 } from "../helpers/certificate-prerequisites.ts";
 
 // Most cases execute a certificate. Keep the filesystem-only cases portable.
@@ -192,13 +195,15 @@ describe("runCertificate — outcomes", () => {
 });
 
 describe("runCertificate — confinement and environment", () => {
-  test("a traversal path is refused and the script never runs", () => {
-    const v = runCertificate("../evil.sh", repo);
-    expect(v).toBeNull();
+  // A missing shell also yields null. Pin the refusal before execution.
+  portableTest("a traversal path is refused and the script never runs", () => {
+    expect(confineCertificateWithIdentity("../evil.sh")).toBeNull();
+    expect(runCertificate("../evil.sh", repo)).toBeNull();
     expect(existsSync(evilRan)).toBe(false);
   });
 
-  test("an absolute path outside the store is refused", () => {
+  portableTest("an absolute path outside the store is refused", () => {
+    expect(confineCertificateWithIdentity(evil)).toBeNull();
     expect(runCertificate(evil, repo)).toBeNull();
     expect(existsSync(evilRan)).toBe(false);
   });
@@ -618,7 +623,7 @@ describe("open-time integrity (R7)", () => {
     });
   });
 
-  linkTest(
+  portableTest.skipIf(!hasSwapperTools || !canPlaceSymlink)(
     "a certificate swapped to an outside symlink mid-run never executes",
     async () => {
       const race = join(memoryRoot(), "race.sh");
@@ -651,10 +656,7 @@ describe("open-time integrity (R7)", () => {
           ticksFile,
           running,
         ],
-        env:
-          process.platform === "win32"
-            ? { ...process.env, MSYS: "winsymlinks:nativestrict" }
-            : process.env,
+        env: swapperEnv(),
         stdout: "ignore",
         stderr: "ignore",
       });

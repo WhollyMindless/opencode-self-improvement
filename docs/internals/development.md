@@ -26,8 +26,9 @@ The test scripts run files across at most four worker processes with Bun's file 
 ## Windows certificate tests
 
 Run the tests with Git for Windows' `usr\bin` on PATH so the certificate
-scripts can use `sh`, `env`, `grep`, `sleep` and `touch`. For a default
-installation, use this in the current PowerShell session.
+scripts can use `sh`, `env`, `grep`, `sleep` and `touch`. The symlink swapper
+also needs `ln` and `rm`. For a default installation, use this in the
+current PowerShell session.
 
 ```powershell
 $env:PATH = "C:\Program Files\Git\usr\bin;$env:PATH"
