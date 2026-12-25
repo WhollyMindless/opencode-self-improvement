@@ -418,10 +418,12 @@ describe("legitimate hold", () => {
         // Let the async admission loop observe each tick before advancing again.
         vi.advanceTimersByTime(999);
         await nextTurn();
-        expect(finished).toBe(false);
+        expect(finished, "sibling finished before its 1000 ms budget").toBe(
+          false,
+        );
         vi.advanceTimersByTime(1);
         await nextTurn();
-        expect(finished).toBe(true);
+        expect(finished, "sibling still waiting at 1000 ms").toBe(true);
         await sibling;
         expect(readClaims()).toEqual(claims);
         expect(seat.ends.length).toBe(0);
@@ -431,6 +433,9 @@ describe("legitimate hold", () => {
       } finally {
         park.release();
         await holder;
+        // A failed deadline assertion can leave the sibling asleep. Wake it
+        // after releasing the holder so teardown cannot mask the failure.
+        vi.runOnlyPendingTimers();
       }
       expect(readClaims()).toEqual([]);
       const holderEnd = seat.ends[0];
