@@ -41,6 +41,8 @@ test("the README first save reaches the next session's prompt", async () => {
   const first = quickStart.match(/^1\. (.+)$/m)?.[1];
   expect(first).toContain("`/repo-init`");
   expect(first).toContain("`package.json`");
+  expect(first).toContain("`memory_init`");
+  expect(first).toContain("`Memories:`");
   expect(first).toContain("`npm run test`");
   expect(first).toContain("`collapsed=0`");
   expect(first).toContain("`blocked=0`");
@@ -65,9 +67,9 @@ test("the README first save reaches the next session's prompt", async () => {
       {},
       { sessionID: "first-save", callID: "init" },
     );
-    expect(saved.content).toContain("written=6");
-    expect(saved.content).toContain("collapsed=0");
-    expect(saved.content).toContain("blocked=0");
+    expect(saved.content).toContain(
+      "Memories: written=6, collapsed=0, blocked=0",
+    );
     expect(saved.content).toContain(exactCommand);
 
     const { injected, recalled } = await nextSession(plugin);
