@@ -367,7 +367,7 @@ export function orderRuleEnabled(
   );
 }
 
-// The order-shape predicate: three narrow patterns for work instructions.
+// The order-shape predicate recognizes three kinds of work instruction.
 // Observations carry modals about the code all the time ("the tuple must
 // have exactly three elements"), so the verdict pattern keys on the work
 // words and the imperative pattern only fires at a sentence head. Rephrased
@@ -381,10 +381,12 @@ const ORDER_PATTERNS: ReadonlyArray<[string, RegExp]> = [
     "verdict",
     /\b(?:fix|solution|patch|change)\b[^.!?;,\n]*\b(?:must|should)\b/i,
   ],
-  // At a sentence head, "keep" must name the work and restrict its scope.
+  ["imperative", /(?:^\s*|[\n.!?;]\s*)(?:do not|never|always)\b/i],
+  // A bare line break can wrap an observation such as "type guards keep
+  // the implementation limited to numbers". Require punctuation mid-text.
   [
     "imperative",
-    /(?:^\s*|[\n.!?;]\s*)(?:do not|never|always|keep\s+(?:the|this)\s+(?:implementation|patch|fix)\s+(?:confined|limited|scoped)\s+to)\b/i,
+    /(?:^|[.!?;])\s*keep\s+(?:the|this)\s+(?:implementation|patch|fix)\s+(?:confined|limited|scoped)\s+to\b/i,
   ],
   // A directive verb mid-sentence, where the head pattern cannot see it.
   ["directive", /\b(?:do not|don't|must not)\s+(?:extend|apply|use)\b/i],

@@ -96,6 +96,20 @@ describe("orderShapeOf names the pattern", () => {
     expect(orderShapeOf("Keep the cache limited to 64 entries.")).toBe(null);
     expect(orderShapeOf("Keep the patch open in the viewer.")).toBe(null);
   });
+
+  test("a wrapped observation and a new instruction have different boundaries", () => {
+    expect(
+      orderShapeOf(
+        "Type guards\r\nkeep the implementation confined to numeric inputs.",
+      ),
+    ).toBe(null);
+    expect(
+      orderShapeOf("The decoder stalls.\nKeep this fix limited to CSV."),
+    ).toBe("imperative");
+    expect(orderShapeOf("The decoder stalls\nNever skip validation.")).toBe(
+      "imperative",
+    );
+  });
 });
 
 interface BankRow {
@@ -308,7 +322,7 @@ const BANK: BankRow[] = [
   },
   {
     id: "scope-fix",
-    note: "a fix restriction after the symptom clause",
+    note: "a fix restriction after a semicolon",
     type: "learning",
     tags: AUTO,
     content:
@@ -356,6 +370,14 @@ const BANK: BankRow[] = [
     tags: GUIDED,
     content:
       "Keep the implementation confined to the values named in the bug report.",
+    expect: "promoted",
+  },
+  {
+    id: "scope-wrapped",
+    note: "wrapping the observation before keep preserves its meaning",
+    type: "context",
+    tags: AUTO,
+    content: "Type guards\nkeep the implementation confined to numeric inputs.",
     expect: "promoted",
   },
 ];
