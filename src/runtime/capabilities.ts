@@ -12,7 +12,10 @@ export function checkHostPorts(host: MemoryHost): void {
     typeof host.installCommands !== "function"
   )
     throw new Error("Invalid memory host installCommands");
-  const directories = host.tools.directories;
+  checkDirectoryPort(host.tools.directories);
+}
+
+function checkDirectoryPort(directories: MemoryHost["tools"]["directories"]) {
   if (
     !directories ||
     (typeof directories !== "object" && typeof directories !== "function")
@@ -24,6 +27,7 @@ export function checkHostPorts(host: MemoryHost): void {
 export function checkDirectoryLookups(
   directories: MemoryHost["tools"]["directories"],
 ): void {
+  checkDirectoryPort(directories);
   for (const key of ["fromTranscript", "fromSession"] as const) {
     const lookup = directories[key];
     if (lookup !== undefined && typeof lookup !== "function")

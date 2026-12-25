@@ -109,6 +109,10 @@ async function setupAttributedMemory(
 
   await host.installCommands?.();
 
+  // Callbacks can run during registration. Once it finishes, use the exact
+  // port we validated, even if the host exposes it through a getter.
+  let registeredDirectories: MemoryHost["tools"]["directories"] | undefined;
+  const directories = () => registeredDirectories ?? host.tools.directories;
   const {
     gateContext,
     ownerlessWriter,
@@ -116,7 +120,13 @@ async function setupAttributedMemory(
     toolIds,
     bindSessionFromApi,
     bindSessionIdentity,
-  } = createSessionContext(host.tools.directories, { instanceDir, liveRoot });
+  } = createSessionContext(
+    {
+      fromTranscript: async (sid) => directories().fromTranscript?.(sid),
+      fromSession: async (sid) => directories().fromSession?.(sid),
+    },
+    { instanceDir, liveRoot },
+  );
 
   // ---- tools --------------------------------------------------------------
   // Use ledger. `query` is what retrieval was asked with; what gets
@@ -251,7 +261,8 @@ async function setupAttributedMemory(
   };
   try {
     // Native APIs can appear during registration. Check before arming capture.
-    checkDirectoryLookups(host.tools.directories);
+    registeredDirectories = host.tools.directories;
+    checkDirectoryLookups(registeredDirectories);
     const declared = host.capabilities;
     checkDeclarations(declared);
     compaction.verify(declared.compaction);

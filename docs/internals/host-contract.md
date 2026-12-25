@@ -151,9 +151,11 @@ and `lifecycle.register`, even when a degraded host registers nothing.
 `tools.directories` may be empty. Both directory lookups and `installCommands`
 must be callable if supplied. Directory lookup and identity events are independent.
 
-Some hosts attach APIs during registration. Once registration returns, setup
-requires a callable `dispose`, checks the optional directory methods and validates
-all non-capture declarations before starting capture or recording startup.
+Some hosts attach APIs or replace `tools.directories` during registration.
+Once registration returns, setup requires a callable `dispose` and checks the
+current directory port and its optional methods. Session lookups use that
+validated port. Setup also validates all non-capture declarations before
+starting capture or recording startup.
 A failed lookup check or declaration mismatch releases the registration.
 The contract provides no rollback for commands or tools already installed.
 

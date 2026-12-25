@@ -1,11 +1,12 @@
 import { expect, spyOn, test } from "bun:test";
 import type { LifecycleHandlers } from "../../src/host/lifecycle.ts";
+import { sessionDirFirm } from "../../src/identity/repokey.ts";
 import { setupMemory } from "../../src/runtime/setup.ts";
 import { readEvidenceLog } from "../helpers/logfmt.ts";
 import { withTempStore } from "../helpers/temp-store.ts";
 import { TestHost } from "../simulator/host.ts";
 
-withTempStore();
+const store = withTempStore();
 const config = { options: { autoCapture: false } };
 
 for (const [port, method] of [
@@ -163,6 +164,61 @@ test("setup requires a directory port even when both lookups are absent", async 
   const { host } = new TestHost("broken");
   Object.assign(host.tools, { directories: null });
   await expect(setupMemory(host, config)).rejects.toThrow("tools.directories");
+});
+
+function replacingDirectories(replacement: unknown) {
+  const d = new TestHost("replacement");
+  const register = d.host.lifecycle.register;
+  d.host.lifecycle.register = async (handlers) => {
+    const registration = await register(handlers);
+    Object.assign(d.host.tools, { directories: replacement });
+    return registration;
+  };
+  return d;
+}
+
+for (const [replacement, field] of [
+  [null, "tools.directories"],
+  [42, "tools.directories"],
+  [{ fromSession: null }, "tools.directories.fromSession"],
+  [{ fromTranscript: null }, "tools.directories.fromTranscript"],
+] as const) {
+  test(`setup rejects and disposes an invalid directory replacement: ${JSON.stringify(replacement)}`, async () => {
+    const d = replacingDirectories(replacement);
+    await expect(d.start()).rejects.toThrow(field);
+    expect(d.disposal.calls).toHaveLength(1);
+  });
+}
+
+test("tool identity uses the replacement directory port with its receiver", async () => {
+  const calls: unknown[] = [];
+  const replacement = {
+    async fromTranscript() {
+      calls.push(this);
+      return undefined;
+    },
+    async fromSession() {
+      calls.push(this);
+      return store.root;
+    },
+  };
+  const d = replacingDirectories(replacement);
+  const runtime = await d.start();
+  try {
+    await d.invoke("reader", "memory_forget", {
+      type: "learning",
+      scope: "archive",
+      reason: "Testing the replacement directory lookup",
+    });
+    expect(calls).toHaveLength(2);
+    expect(calls[0]).toBe(replacement);
+    expect(calls[1]).toBe(replacement);
+    expect(sessionDirFirm("reader")).toBe(store.root);
+    expect(d.transcriptDirectoryReads.calls).toHaveLength(0);
+    expect(d.sessionDirectoryReads.calls).toHaveLength(0);
+  } finally {
+    await runtime.dispose();
+  }
 });
 
 test("a callable directory source can enable session lookup during registration", async () => {
