@@ -15,23 +15,12 @@
 // Hermetic: temp OPENCODE_MEMORY_DIR / OPENCODE_COMMANDS_DIR, no network, no
 // real home directory.
 import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
-import {
-  existsSync,
-  mkdirSync,
-  mkdtempSync,
-  readFileSync,
-  writeFileSync,
-} from "node:fs";
+import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { canonicalFile, evidenceDir } from "../../src/core/config/paths.ts";
-import {
-  type Fields,
-  formatLine,
-  parseLine,
-} from "../../src/core/logfmt/format.ts";
+import { canonicalFile } from "../../src/core/config/paths.ts";
+import { formatLine } from "../../src/core/logfmt/format.ts";
 import { resetState } from "../../src/core/state.ts";
-import { dateStr } from "../../src/core/time.ts";
 import {
   resetSessionScopes,
   resolveRepo,
@@ -44,8 +33,9 @@ import { loadAll } from "../../src/store/files/load.ts";
 import { isActive } from "../../src/store/model/predicates.ts";
 import * as evidence from "../../src/telemetry/record.ts";
 import { type LoadedPlugin, loadPlugin } from "../harness.ts";
-import { sleep } from "../helpers/logfmt.ts";
+import { readEvidenceLog } from "../helpers/logfmt.ts";
 import { removeStore } from "../helpers/remove-store.ts";
+import { waitFor } from "../helpers/wait-for.ts";
 
 let root: string;
 let a: string;
@@ -88,22 +78,6 @@ function stampOf(dir: string): { repo: string; repoPath: string } {
 }
 const ctx = (sessionID: string) => ({ sessionID, id: "outcome" });
 const active = () => loadAll().then((ms) => ms.filter((m) => !m.superseded_by));
-async function waitFor(cond: () => boolean, timeoutMs = 4000): Promise<void> {
-  const start = Date.now();
-  while (!cond()) {
-    if (Date.now() - start > timeoutMs) throw new Error("waitFor timed out");
-    await sleep(5);
-  }
-}
-function evidenceLines(): Fields[] {
-  const file = join(evidenceDir(), `${dateStr()}.logfmt`);
-  if (!existsSync(file)) return [];
-  return readFileSync(file, "utf8")
-    .split("\n")
-    .filter(Boolean)
-    .map((l) => parseLine(l))
-    .filter((f): f is Fields => f !== null);
-}
 
 describe("the collapse-completion keeps its rule", () => {
   test("a survivor that lacks the named row's metadata may not receive the fold — both ids are reported", async () => {
@@ -280,6 +254,7 @@ describe("a durable row with no audit line is never a clean success", () => {
     // SEPARATE record from the write_promoted line that failed — so without a
     // field pointing at the fault, the row's only trail omits that the trail
     // is incomplete.
+    const sessionID = "ses-rc";
     const loaded = await plugin(a, {
       autoCapture: true,
       captureModel: "fake/model",
@@ -287,7 +262,7 @@ describe("a durable row with no audit line is never a clean success", () => {
     await loaded["tool.execute.after"](
       {
         tool: "read",
-        sessionID: "ses-rc",
+        sessionID,
         callID: "C1",
         args: { filePath: "x.ts" },
       },
@@ -303,8 +278,8 @@ describe("a durable row with no audit line is never a clean success", () => {
     ]);
     const spy = unauditedSpy();
     try {
-      await loaded.sessionHooks["compaction"]?.({
-        sessionID: "ses-rc",
+      await loaded.sessionHooks.compaction({
+        sessionID,
         system: [],
         messages: [
           {
@@ -322,20 +297,21 @@ describe("a durable row with no audit line is never a clean success", () => {
           },
         ],
       });
-      await waitFor(() =>
-        evidenceLines().some(
-          (l) => l.ev === "auto_capture_compaction_promoted",
-        ),
+      const line = await waitFor(
+        () =>
+          readEvidenceLog().find(
+            (event) =>
+              event.ev === "auto_capture_compaction_promoted" &&
+              event.session === sessionID,
+          ),
+        { message: `auto_capture_compaction_promoted for ${sessionID}` },
+      );
+      expect(String(line.audit_error ?? "")).toContain(
+        "simulated audit disk fault",
       );
     } finally {
       spy.restore();
     }
-    const line = evidenceLines().find(
-      (l) => l.ev === "auto_capture_compaction_promoted",
-    )!;
-    expect(String(line.audit_error ?? "")).toContain(
-      "simulated audit disk fault",
-    );
   });
 });
 
