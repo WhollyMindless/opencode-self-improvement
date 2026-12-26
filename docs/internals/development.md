@@ -10,7 +10,7 @@ rule stay in the README.
 | --- | --- | --- |
 | `bun run typecheck` | inside the job named `lint` | yes, under that name |
 | `bun run lint` | `lint` | yes |
-| `bun run test` | `test`, re-run in `test-windows` | `test` yes; `test-windows` reports only |
+| `bun run test` and `bun run test:adapter-package` | `test` (Ubuntu) and `test-windows` (Windows) | both required |
 | — | `coverage` | reports only — no threshold |
 | `bun run test:e2e` | `smoke`, `smoke-stable`, `smoke-latest` | `smoke` only |
 | `bun run test:bun-floor` | `bun-floor` | reports separately for now |
@@ -22,6 +22,24 @@ Which event runs what: a pull request runs every job above — the `windows-late
 `bun run lint` checks lint rules and TypeScript/TSX formatting, and CI calls the same command. Lint warnings stay advisory; formatting differences fail the check. Markdown commands, prose, JSON data and historical benchmark records are outside the formatter's scope.
 
 The test scripts run files across at most four worker processes with Bun's file isolation. To reproduce an order-dependent failure the way it would appear in one shared process, run `bun test ./test/` or `bun test ./e2e/ --timeout 240000` directly.
+
+## Windows certificate tests
+
+Run the tests with Git for Windows' `usr\bin` on PATH so the certificate
+scripts can use `sh`, `env`, `grep`, `sleep` and `touch`. The symlink swapper
+also needs `ln` and `rm`. For a default installation, use this in the
+current PowerShell session.
+
+```powershell
+$env:PATH = "C:\Program Files\Git\usr\bin;$env:PATH"
+bun test ./test/recall/ --timeout=20000
+```
+
+Local tests report skips when the shell is unavailable or Windows refuses
+native symlink creation. Portable identity checks still run. To exercise
+the link cases, use a checkout and temporary directory on a machine that
+allows native symlinks. GitHub Actions requires both a working shell and
+native symlinks so the Windows job detects lost coverage.
 
 ## Host interface and reference harness
 
@@ -59,7 +77,7 @@ its own release flow.
 
 The smoke jobs run the same suite and print the exact OpenCode CLI version.
 Three legs, three check names: `smoke` gates the compatibility baseline pin,
-OpenCode 2.0.26; `smoke-stable` is informational and gates the stable pin,
+OpenCode 2.0.26. The informational `smoke-stable` job tests the stable pin,
 OpenCode 2.4.1 — update that pin by PR. `smoke-latest` is informational and
 resolves the newest published build at run time from the npm `latest`
 dist-tag of `@opencode/cli-linux-x64`, so its build is whatever npm served
@@ -68,7 +86,7 @@ gated; a one-patch host drift lands on `smoke-latest` when it publishes.
 Before retiring the baseline, document the new minimum supported host and
 announce how long the existing coverage will remain.
 
-`e2e/` boots the **real opencode CLI** against each candidate in a fully isolated instance (fresh config, fresh db, fresh memory store, empty `HOME`) driven by a scripted OpenAI-compatible fake model — no API keys. It covers loading from the source tree and from the packed npm artifact installed runtime-deps-only, plus BDD flows for remember, recall, exact and near duplicates, ungrounded claims, and forget. Needs `opencode` on `PATH` locally, or set `OPENCODE_BIN`. A `test-windows` leg also runs the suite on Windows; it reports without gating merges.
+`e2e/` boots the **real opencode CLI** against each candidate in a fully isolated instance (fresh config, fresh db, fresh memory store, empty `HOME`) driven by a scripted OpenAI-compatible fake model — no API keys. It covers loading from the source tree and from the packed npm artifact installed runtime-deps-only, plus BDD flows for remember, recall, exact and near duplicates, ungrounded claims, and forget. Needs `opencode` on `PATH` locally, or set `OPENCODE_BIN`. All three terminal smoke jobs run on Ubuntu. The required `test-windows` job runs unit and adapter-package tests.
 
 On `smoke-latest`, the README test also installs the published package in a
 fresh home and checks that OpenCode offers `memory_recall`. To run it locally,
