@@ -235,6 +235,18 @@ test("local Git origins respect the filesystem and isolate recall across case si
     git(root, "init", "-q", "--bare", join(peer.path, "app.git"));
     git(peer.path, "remote", "set-url", "origin", "link/../app.git");
     expect(resolveRepo(peer.path).key).toBe(owner.key);
+    const fileLink = pathToFileURL(peer.path).href + "/link/../app.git";
+    git(peer.path, "remote", "set-url", "origin", fileLink);
+    git(peer.path, "ls-remote", "origin");
+    expect(resolveRepo(peer.path).key).toBe(owner.key);
+    for (const part of ["C#", "C?"]) {
+      const bare = join(root, part, "app.git");
+      git(root, "init", "-q", "--bare", bare);
+      const url = pathToFileURL(root).href + "/" + part + "/app.git";
+      git(peer.path, "remote", "set-url", "origin", url);
+      git(peer.path, "ls-remote", "origin");
+      expect(resolveRepo(peer.path).key).toBe(clone(bare, "work-" + part).key);
+    }
   }
   git(peer.path, "remote", "set-url", "origin", "../Team/app.git");
   expect(resolveRepo(peer.path).key).toBe(owner.key);

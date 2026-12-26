@@ -184,7 +184,7 @@ function foldsLocalOrigin(path: string): boolean {
   const fold = isCaseInsensitivePath(path);
   if (fold === null)
     return process.platform === "win32" || process.platform === "darwin";
-  if (!fold || !actual) return false;
+  if (!fold || !actual || actual.ino === 0) return false;
   // Avoid expansions such as ß to SS, which are different filenames.
   const upper = path.replace(/./gu, (c) =>
     c.toUpperCase().length === c.length ? c.toUpperCase() : c,
@@ -201,7 +201,17 @@ function originIdentity(remote: string, worktree: string): string {
   let local: string;
   if (/^file:\/\//i.test(remote)) {
     try {
-      local = fileURLToPath(remote);
+      // Git treats ? and # as filename characters and lets the filesystem
+      // follow symlinks before "..". URL parsing would discard both details.
+      if (process.platform === "win32") {
+        local = fileURLToPath(
+          remote.replaceAll("#", "%23").replaceAll("?", "%3F"),
+        );
+      } else {
+        const path = /^file:\/\/(?:localhost)?(\/.*)$/i.exec(remote)?.[1];
+        if (!path) return `local\0${remote}`;
+        local = decodeURIComponent(path);
+      }
     } catch {
       return `local\0${remote}`;
     }
