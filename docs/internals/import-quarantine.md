@@ -22,6 +22,18 @@ The viewer is a trusted admin editor: its edits and deleted-entry restores do no
 
 Existing stores are not rescanned. A byte-identical import that collapses into an existing row does not retroactively tag that row. Export preserves quarantined rows and their tags to avoid data loss; an exported released row can be quarantined again when re-import promotes it on another machine.
 
+## Rejections across figure grammar changes
+
+New rejections in `rejected.logfmt` record the rules used to recognize numbers in `num_v`. Upgrading leaves old rows unchanged. Exact replays still block, and rejecting the same text again keeps the original row.
+
+**A reworded numeric rejection can get through after upgrade.** This applies even to a plain integer such as “30 days”. Older rows have no version. If both statements contain figures, the gate skips that near-match to avoid confusing separate values `1` and `024` with `1,024`. Reject the new wording to record it under the current rules. If either side has no figures, the usual overlap and polarity rules still apply to these older rows.
+
+A different explicit version may disagree on what counts as a number. Those rows block only exact matches. Version 1 shares the older rules for recognizing whether a statement contains figures. On a future version bump, even empty unstamped signatures default to exact matches only.
+
+When the gate allows a write, its `rejection_vetoed` receipt describes only the strongest declined match. The value `differs=figure_grammar` means that comparison was uncertain. A stronger numeric or polarity difference can hide another row’s grammar mismatch.
+
+The viewer counts readable rows across the store, regardless of filters. **Stale figures** includes nonempty signatures without a version and all incompatible explicit versions, even empty signatures. **Untracked figures** counts rows without a numeric signature. An empty signature with no version counts as stale only after a grammar bump. Neither count reveals the hashes.
+
 ## The file format, and what an import will believe
 
 A header line (`{_export, version, exportedAt, count}`) followed by one JSON object per line (`{ts,type,scope,content,status,tags,issue}`), active rows only.
