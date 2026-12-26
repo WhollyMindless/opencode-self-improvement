@@ -9,25 +9,62 @@ export function createStatusRefresh(view: {
   readBlocked: (sid?: string) => Promise<BlockedRow[]>;
   status: (snapshot: StatusPayload | null) => void;
   storeSize: (active: number | undefined) => void;
-  blocked: (rows: BlockedRow[], sid?: string) => void;
+  blocked: (
+    rows: BlockedRow[],
+    sid: string | undefined,
+    fresh: BlockedRow[],
+  ) => void;
   clearBlocked: () => void;
 }) {
   let active: string | undefined;
-  let generation = 0;
+  let sequence = 0;
+  let lastStatus = 0;
+  let lastBlocked = 0;
+  let lastSize = 0;
+  let disposed = false;
+  const seen = new Map<string, Set<string>>();
+  const key = (row: BlockedRow) =>
+    JSON.stringify([row.sid, row.ts, row.reason]);
   async function refresh() {
+    if (disposed) return;
     const sid = active;
-    const request = ++generation;
-    const snapshot = await view.read(sid);
-    if (request !== generation) return;
-    // The global snapshot supplies only the home footer's store count.
-    if (!sid) view.storeSize(snapshot?.store.active);
-    else view.status(snapshot?.sessionID === sid ? snapshot : null);
-    const rows = await view.readBlocked(sid);
-    if (request === generation) view.blocked(rows, sid);
+    const request = ++sequence;
+    // Compare completed reads independently. A busy watcher starting the
+    // next poll must not starve a slower blocked-write scan.
+    await Promise.all([
+      view.read().then((snapshot) => {
+        if (request <= lastSize) return;
+        lastSize = request;
+        view.storeSize(snapshot?.store?.active);
+      }),
+      sid &&
+        view.read(sid).then((snapshot) => {
+          if (request <= lastStatus) return;
+          lastStatus = request;
+          view.status(snapshot?.sessionID === sid ? snapshot : null);
+        }),
+      view.readBlocked(sid).then((rows) => {
+        if (request <= lastBlocked) return;
+        lastBlocked = request;
+        // Each view has its own visibility. Its first scan establishes a
+        // baseline, even after older views leave this bounded cache.
+        const id = sid ?? "";
+        const previous = seen.get(id);
+        seen.delete(id);
+        seen.set(id, new Set(rows.map(key)));
+        if (seen.size > 32) seen.delete(seen.keys().next().value ?? "");
+        view.blocked(
+          rows,
+          sid,
+          previous ? rows.filter((row) => !previous.has(key(row))) : [],
+        );
+      }),
+    ]);
   }
   function select(sid?: string) {
-    if (active === sid) return;
+    if (disposed || active === sid) return;
     active = sid;
+    lastStatus = lastBlocked = sequence;
     view.status(null);
     view.clearBlocked();
     return refresh();
@@ -36,7 +73,8 @@ export function createStatusRefresh(view: {
     refresh,
     select,
     dispose: () => {
-      generation++;
+      disposed = true;
+      lastStatus = lastBlocked = lastSize = sequence;
     },
   };
 }

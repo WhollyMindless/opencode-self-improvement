@@ -63,7 +63,6 @@ export default Plugin.define({
       sid?: string;
       rows: BlockedRow[];
     }>({ rows: [] });
-    let seenBlockKeys: Set<string> | null = null; // null until first poll (no startup toast storm)
     const [storeSize, setStoreSize] = createSignal<number>();
 
     // Dot colors: theme semantic colors when the host provides them, stable
@@ -92,7 +91,6 @@ export default Plugin.define({
       status: setStatus,
       storeSize: setStoreSize,
       clearBlocked() {
-        seenBlockKeys = null;
         setBlocked({ rows: [] });
       },
       readBlocked(activeSid) {
@@ -115,12 +113,10 @@ export default Plugin.define({
           sessionID: activeSid,
         });
       },
-      blocked(rows, sid) {
+      blocked(rows, sid, fresh) {
         setBlocked({ sid, rows });
-        const keys = new Set(rows.map((r) => `${r.ts}|${r.reason}`));
-        if (notifyBlocked && seenBlockKeys) {
-          for (const r of rows) {
-            if (seenBlockKeys.has(`${r.ts}|${r.reason}`)) continue;
+        if (notifyBlocked) {
+          for (const r of fresh) {
             context.ui.toast.show({
               title: "memory blocked",
               message: `${r.reason} — run /memory for the reason list`,
@@ -130,7 +126,6 @@ export default Plugin.define({
             });
           }
         }
-        seenBlockKeys = keys;
       },
     });
     void refresh();
