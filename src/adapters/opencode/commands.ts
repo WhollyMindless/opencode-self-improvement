@@ -6,14 +6,15 @@
 import { existsSync } from "node:fs";
 import { mkdir } from "node:fs/promises";
 import { homedir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, isAbsolute, join } from "node:path";
 import { readMemoryCommand } from "opencode-self-improvement/host";
 
 export function commandsDir(): string {
-  return (
-    process.env.OPENCODE_COMMANDS_DIR ||
-    join(homedir(), ".config", "opencode", "commands")
-  );
+  const override = process.env.OPENCODE_COMMANDS_DIR;
+  if (override) return override;
+  const xdg = process.env.XDG_CONFIG_HOME;
+  const config = xdg && isAbsolute(xdg) ? xdg : join(homedir(), ".config");
+  return join(config, "opencode", "commands");
 }
 
 export async function ensureCommand(name: string): Promise<string | null> {
@@ -22,7 +23,7 @@ export async function ensureCommand(name: string): Promise<string | null> {
     const target = join(commandsDir(), `${name}.md`);
     if (existsSync(target)) return null;
     const text = await readMemoryCommand(name);
-    await mkdir(commandsDir(), { recursive: true });
+    await mkdir(dirname(target), { recursive: true });
     await Bun.write(target, text);
     return target;
   } catch {
