@@ -4,20 +4,20 @@ Proposal for [#595](https://github.com/abogartz/opencode-self-improvement/issues
 **Keep the defaults.** With one scripted OpenCode model, `captureDelta`
 saved one call in each of three paired replays. Two pairs kept the same
 memories. In the third, the first answer missed a fact. The default
-cadence recovered it, while delta skipped the retry. The session ended
-before compaction could give it another chance. We have no field estimate
+cadence recovered it, while delta skipped the retry. The [session](../STYLE.md#session) ended
+before [compaction](../STYLE.md#compaction) could give it another chance. We have no field estimate
 of how often that happens.
 
 ## Scripted OpenCode results
 
-Each row starts with a fresh store and one session. The OpenCode adapter
+Each row starts with a fresh [store](../STYLE.md#store) and one session. The OpenCode adapter
 called the fake `generate.text` with an explicit `fixture/reader` model. The
-fixture checks the prompt, matches SDK calls to the [#802](https://github.com/abogartz/opencode-self-improvement/pull/802)
+fixture checks the [prompt](../STYLE.md#prompt), matches SDK calls to the [#802](https://github.com/abogartz/opencode-self-improvement/pull/802)
 counters and reads back the exact auto-captured rows eligible for injection.
 Retention here means those rows after cleanup per initiated call. It says
 nothing about later recall, correctness or survival through consolidation.
 
-| Replay | Turn-end calls | Cadence calls | Compaction calls | Retained / calls | Estimated tokens |
+| Replay | Turn-end calls | Cadence calls | Compaction calls | Retained / calls | Estimated [tokens](../STYLE.md#token) |
 | --- | ---: | ---: | ---: | ---: | ---: |
 | repeat | 1 | 1 | 1 | 1 / 3 | 3,639 |
 | delta | 1 | 0 | 1 | 1 / 2 | 2,414 |
@@ -50,7 +50,7 @@ lose that recovery. The script deliberately controls misses and recoveries.
 
 ## What these counts cost
 
-Count each harness and attempt ID once at SDK dispatch. Counting
+Count each [harness](../STYLE.md#harness) and attempt ID once at SDK dispatch. Counting
 `auto_capture_start` can overstate calls when adapter preflight fails.
 Completion can precede a failed parse or write.
 

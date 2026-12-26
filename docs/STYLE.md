@@ -134,7 +134,9 @@ guide, for example `[session](STYLE.md#session)` from the docs index.
 Each unexplained term counts once per page, including
 forms such as “riding” and “rode” under “ride”. Code samples do not count.
 The test separately counts pages that use “token” for both model usage
-and credentials, even if the first use has an explanation.
+and credentials, even if the first use has an explanation. A count alone,
+such as “create 2 tokens”, can refer to credentials. For model usage,
+name what consumed them, as in “the model used 2 tokens”.
 These checks recognize writing patterns. Read the explanation yourself
 to make sure it helps.
 

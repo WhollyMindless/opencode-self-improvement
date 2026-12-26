@@ -115,8 +115,10 @@ function check(file: string, source: string) {
   const sessionCredential =
     /\bsession\s+tokens?\s+(?:expires?|to sign in|in\s+(?:[\w-]+\s+){0,3}headers?)\b/gi;
   const rest = text.replace(sessionCredential, "#").replace(credential, "#");
+  // A bare count can describe credentials too. Keep compact model quantities
+  // (12k tokens) and require context for ordinary counts (the model used 12).
   const usage =
-    /\b(?:input|output|completion|prompt|reasoning|billing|capture|generated|estimated|per|[0-9]+[km]?)[\s-]+tokens?\b|\btokens\s+(?:per\s+request\b|used\s*\|)|\btokens?\s+(?:budgets?|count|usage|costs?|estimates?|limit|billing|\((?:a |an )?(?:billing unit|unit of text|piece of text))\b/i;
+    /\b(?:input|output|completion|prompt|reasoning|billing|capture|generated|estimated|per|[0-9]+[km])[\s-]+tokens?\b|\btokens\s+(?:per\s+request\b|used\s*\|)|\btokens?\s+(?:budgets?|count|usage|costs?|estimates?|limit|billing|\((?:a |an )?(?:billing unit|unit of text|piece of text))\b/i;
   const billing =
     /\b(?:tokens\s+(?:(?:are|were)\s+)?(?:used|counted)|count(?:s|ed|ing)?\s+tokens)\s+(?:for|to\s+calculate)\s+billing\b(?!\s+access\b)/i;
   // A passive question can also ask about signing in. Only match it
@@ -193,6 +195,8 @@ test.each([
   "Tokens used: ~5",
   "Tokens consumed: 5",
   "The model used five tokens.",
+  "The model used 2 tokens.",
+  "The prompt consumed 1,234 tokens.",
   "The API consumed five tokens to generate the answer.",
   "The model has consumed one token.",
   "The request used twenty-five tokens.",
@@ -213,6 +217,9 @@ test.each([
 });
 
 test.each([
+  "Create 2 tokens.",
+  "Revoke 10 tokens after deployment.",
+  "Create 2 tokens, one for staging and one for production.",
   "The server accepts two tokens.",
   "The request used an expired token.",
   "The request used the wrong token.",
