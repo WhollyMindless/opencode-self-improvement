@@ -70,7 +70,9 @@ test("store replay reports the corpus for both budgets without writing to its in
       scope: "synthetic",
       content: "Run `npm run deploy`.",
     });
-    const storeContents = `${content}\n${blockedRow}`;
+    const missingType =
+      "ts=2026-01-01T00:00:02Z scope=synthetic content=partial";
+    const storeContents = `${content}\n${blockedRow}\n${missingType}`;
     const blocklistFile = join(store, "blocklist.logfmt");
     const blocklist = formatLine({ ts: blockedTs });
     writeFileSync(memoryFile, storeContents);
@@ -96,7 +98,7 @@ test("store replay reports the corpus for both budgets without writing to its in
 
     const raised = run("--scan-budget", "4000000");
     expect(raised).toContain(
-      "population=loaded_unblocked_rows rows=3 includes_superseded=true",
+      "population=loaded_unblocked_rows rows=3 includes_superseded=true malformed_timestamps=0",
     );
     expect(raised).toContain("row_in_population=1 reason=in_tracked_file");
     expect(raised).toContain(`${statement.slice(0, 80)}…`);

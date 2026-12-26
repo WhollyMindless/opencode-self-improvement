@@ -12,6 +12,9 @@ Pin the exact engine release tested by your adapter and rerun its tests before
 upgrading. A matching API version is a necessary check, not evidence that an
 untested engine release works with your adapter.
 
+See [what setup can verify](../internals/host-contract.md#what-setup-can-verify)
+for port and declaration checks, compaction diagnostics and their limits.
+
 ## Experimental version policy
 
 Both `/host` and `/status` export `ADAPTER_API_VERSION` and

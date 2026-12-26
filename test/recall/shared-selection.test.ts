@@ -29,6 +29,7 @@ import { appendMemory } from "../../src/store/files/append.ts";
 import { loadAll } from "../../src/store/files/load.ts";
 import type { ToolDeps, ToolEditorLike } from "../../src/tools/deps.ts";
 import { register as registerRecall } from "../../src/tools/recall.ts";
+import { canRunShell } from "../helpers/certificate-prerequisites.ts";
 import { removeStore } from "../helpers/remove-store.ts";
 
 const SID = "ses-shared-selection";
@@ -354,7 +355,7 @@ describe("one shared model-facing selection path", () => {
     expect(block).toContain("CONFLICT (fallbackVatBps)");
     expect(block).toContain("CONFLICT rows were code-checked");
   });
-  test("a failing premise certificate keeps the conflict evidence in the STALE render", async () => {
+  test.skipIf(!canRunShell)("STALE retains conflict evidence", async () => {
     // Combined case from the round-3 external review: a row that is BOTH
     // contradicted and carries a failing certificate. The verified tier
     // composes over the conflict copy, so the STALE swap must flag the same

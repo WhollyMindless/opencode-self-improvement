@@ -270,9 +270,7 @@ export async function afterTool(
   const call = typeof input.callID === "string" ? input.callID : "?";
   const cmd = argString(input.args);
   const text = typeof out.output === "string" ? out.output : "";
-  // Redact the COMPLETE tool text before folding/truncating: summarize
-  // first would cut a token at the 80-char boundary or strip a PEM END marker,
-  // and the surviving fragment would persist byte-for-byte in evidence.
+  // Scrub before extracting findings or truncating the in-memory summary.
   const safeText = text ? redactSecrets(text) : "";
   const status = classify(tool, out);
   const ts = new Date().toISOString();
@@ -300,9 +298,6 @@ export async function afterTool(
   if (found.length) s.findingsTotal += found.length;
   const family = tool === "bash" || tool === "shell" ? gateCmd(cmd) : null;
 
-  // Generic capture (data, not chat). The output_summary is telemetry about
-  // the call (tool name + a short, redacted glimpse); the session/repo scoping
-  // of evidence reads is tracked separately ( acceptance,).
   if (
     ["grep", "glob", "read", "edit", "write", "bash", "shell"].includes(tool)
   ) {
@@ -311,7 +306,7 @@ export async function afterTool(
       {
         tool,
         title: tool,
-        output_summary: summarize(safeText),
+        status,
       },
       true,
       sid,
