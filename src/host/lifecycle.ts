@@ -32,16 +32,33 @@ export interface ContextEvent {
   metadataTransport?: boolean;
   /** Current relevance after this request's epoch refresh. */
   relevance?: string;
-  /** Whether persisted relevance must be checked against a rebuilt epoch. */
+  /**
+   * Whether every line of an earlier relevance text is still backed by the
+   * store and this session. An adapter must check before repeating one.
+   */
+  isRelevanceLive?: (text: string) => boolean;
+  /**
+   * @deprecated Retained for existing adapters. Use isRelevanceLive to
+   * check each prior delivery, even when the current epoch did not change.
+   */
   revalidateRelevance?: boolean;
-  /** Latest admitted user prompt, used to rebuild state after a reload. */
+  /** Overlapping snapshot that may replay history but cannot select a new turn. */
+  replayOnly?: boolean;
+  /** This request is the first appearance of a waiting, marked prompt. */
+  freshPrompt?: boolean;
+  /** Visible user turn, with or without relevance metadata. */
+  promptID?: string;
   promptText?: string;
+  /** This request rebuilt the current relevance from promptText after a reload. */
+  resumedFromPrompt?: boolean;
 }
 
 export interface PromptEvent {
   sessionID?: string;
+  /** A queued prompt can be admitted before it appears in context. */
+  promptID?: string;
   text: string;
-  /** Stores relevance in host prompt metadata for the next context hook. */
+  /** Marks a prompt as eligible for relevance in the next context hook. */
   setRelevance?: (text: string | undefined) => void;
 }
 
