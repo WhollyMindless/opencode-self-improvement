@@ -1,5 +1,6 @@
 import { expect, spyOn, test } from "bun:test";
 import { readFileSync } from "node:fs";
+import { setRepoScope } from "../../src/identity/repokey.ts";
 import { optionKinds, checkOptions } from "../../src/runtime/options.ts";
 import { loadPlugin } from "../harness.ts";
 import { readEvidenceLog as evidence } from "../helpers/logfmt.ts";
@@ -105,6 +106,37 @@ test("a pinned model and disabled master switch do not hide ignored settings", a
   } finally {
     warn.mockRestore();
   }
+});
+
+test("one startup owns its warnings even when another setup changes the workspace", async () => {
+  const warn = spyOn(console, "warn").mockImplementation(() => {
+    setRepoScope({ key: "different", path: "elsewhere" });
+  });
+  try {
+    const plugin = await loadPlugin(store.root, {
+      otherSetting: "x",
+      typoOption: 123,
+    });
+    try {
+      const warnings = evidence().filter((row) => row.ev === "option_ignored");
+      expect(warnings).toHaveLength(2);
+      for (const row of warnings) expect(row.repoPath).toBe(store.root);
+    } finally {
+      await plugin.cleanup();
+    }
+  } finally {
+    warn.mockRestore();
+    setRepoScope(null);
+  }
+});
+
+test("an unsupported provider restriction cannot silently narrow a global lock", () => {
+  const { warnings } = checkOptions({
+    generateOverrides: { providerID: "private", options: { temperature: 0 } },
+  });
+  expect(warnings).toHaveLength(1);
+  expect(warnings[0]!.message).toContain("globally");
+  expect(warnings[0]!.message).not.toContain("private");
 });
 
 test("an existing negative injection cap stays disabled", () => {

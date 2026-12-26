@@ -11,7 +11,10 @@ import { forgetUsage } from "../status/usage.ts";
 import { guarded, setGuardedFailureReporter } from "../core/hooks.ts";
 import { frontierBudget, injectBudget } from "../core/config/budgets.ts";
 import type { Memory } from "../store/model/memory.ts";
-import { recordBestEffort } from "../telemetry/record.ts";
+import {
+  captureEvidenceContext,
+  recordBestEffort,
+} from "../telemetry/record.ts";
 import { sharedTerms } from "../recall/shared-terms.ts";
 import { configureAutoCapture } from "./capture.ts";
 import { createInjectionEpochs } from "../inject/epochs.ts";
@@ -95,9 +98,17 @@ async function setupAttributedMemory(
     raw,
     invalidCaptureOptions,
   );
+  // Another instance may bind a different workspace during the first write.
+  const startupContext = captureEvidenceContext("?");
   for (const warning of warnings) {
     console.warn("[opencode-self-improvement] " + warning.message);
-    await recordBestEffort("option_ignored", warning, false);
+    await recordBestEffort(
+      "option_ignored",
+      warning,
+      false,
+      undefined,
+      startupContext,
+    );
   }
 
   // Character budgets: relevance injection and contextual pulls share the

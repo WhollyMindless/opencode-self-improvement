@@ -135,18 +135,19 @@ export function checkOptions(raw: Options, invalidProfiles = false) {
           delete options[key];
           warn(
             key,
-            parsed.message.slice(key.length).trim() +
+            parsed.message.replace(/^generateOverrides\.?/, "").trim() +
               ". The generate sampling rewrite is off.",
           );
         } else if (parsed.kind === "lock") {
           const fields = (value as { options: Record<string, unknown> })
             .options;
           if (
+            Object.keys(value as object).some((k) => k !== "options") ||
             Object.keys(fields).some((k) => !Object.hasOwn(parsed.sampling, k))
           )
             warn(
               key,
-              "contains invalid or unsupported fields. Only valid sampling fields apply.",
+              "contains invalid or unsupported fields. Valid sampling fields apply globally.",
             );
         }
         break;
