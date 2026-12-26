@@ -411,6 +411,11 @@ function MemoryPanel(props: {
             ((s()?.store.malformed ?? 0) > 0
               ? " · " + s()!.store.malformed + " malformed (skipped)"
               : "") +
+            ((s()?.store.missingContent ?? 0) > 0
+              ? " · " +
+                s()?.store.missingContent +
+                " loaded without a content field"
+              : "") +
             ((s()?.store.neverRetrieved ?? 0) > 0
               ? " · " +
                 s()!.store.neverRetrieved +

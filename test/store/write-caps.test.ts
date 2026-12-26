@@ -1,10 +1,6 @@
-// Write-side size/type floors: uncapped content lets the gate's PATH_RE
-// backtrack super-linearly on long word-character runs (100KB write = 6s,
-// 2MB = never returned) on the shared OpenCode service event loop. These
-// tests pin the blocked outcome AND the speed bound (a fix that "works" by
-// scanning faster but is still O(n²) will fail the <100ms assertion on a
-// 1MB payload).
-import { beforeEach, describe, expect, test } from "bun:test";
+// Long word-character runs can stall the shared service event loop. Pin
+// which work the caps skip here. Measure latency locally with bun run bench:write-caps.
+import { beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { appendFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import {
@@ -15,10 +11,11 @@ import {
 import { formatLine } from "../../src/core/logfmt/format.ts";
 import { dateStr } from "../../src/core/time.ts";
 import { runWriteGate } from "../../src/gate/gate.ts";
-import { extractCallForms, extractPathRefs } from "../../src/gate/resolver.ts";
+import * as resolver from "../../src/gate/resolver.ts";
 import { appendMemory } from "../../src/store/files/append.ts";
 import { loadAll } from "../../src/store/files/load.ts";
 import { MAX_CONTENT_CHARS } from "../../src/store/model/memory.ts";
+import * as secrets from "../../src/store/secrets.ts";
 import { loadPlugin, withTempStore } from "../harness.ts";
 
 const store = withTempStore({ prefix: "osi-caps-" });
@@ -35,16 +32,33 @@ const gateCtx = () => ({
 });
 
 describe("write-side size + type floors", () => {
-  test("a 1 MB write is blocked by the gate in < 100ms", async () => {
-    const t0 = performance.now();
-    const out = await runWriteGate(
-      { type: "learning", scope: "caps", content: "A".repeat(1_000_000) },
-      gateCtx(),
-    );
-    const dt = performance.now() - t0;
-    expect(out.action).toBe("blocked");
-    expect(out.reason).toBe("content_too_long");
-    expect(dt).toBeLessThan(100);
+  test("the gate blocks oversized writes before content redaction or resolution", async () => {
+    const redact = spyOn(secrets, "redactSecrets");
+    const resolve = spyOn(resolver, "gate1");
+    const write = (content: string) =>
+      runWriteGate({ type: "learning", scope: "caps", content }, gateCtx());
+    try {
+      const limit = "When running tests: use bun test".padEnd(
+        MAX_CONTENT_CHARS,
+        " ok",
+      );
+      for (const content of [`${limit}!`, "A".repeat(1_000_000)]) {
+        const out = await write(content);
+        expect(out.action).toBe("blocked");
+        expect(out.reason).toBe("content_too_long");
+        // The evidence writer still redacts its own fields.
+        expect(redact).not.toHaveBeenCalledWith(content);
+        expect(resolve).not.toHaveBeenCalled();
+      }
+      expect(await loadAll()).toHaveLength(0);
+
+      expect((await write(limit)).action).toBe("promoted");
+      expect(redact).toHaveBeenCalledWith(limit);
+      expect(resolve).toHaveBeenCalled();
+    } finally {
+      resolve.mockRestore();
+      redact.mockRestore();
+    }
   });
 
   test("non-string content (a host that skipped schema validation) is blocked, not stored", async () => {
@@ -250,11 +264,31 @@ describe("write-side size + type floors", () => {
     await loaded.cleanup();
   });
 
-  test("regex scanners bail on oversized input instead of backtracking", async () => {
-    const t0 = performance.now();
-    expect(extractPathRefs("A".repeat(200_000))).toEqual([]);
-    expect(extractCallForms("A".repeat(200_000))).toEqual([]);
-    expect(performance.now() - t0).toBeLessThan(100);
+  test("scanners recognize references at the cap and skip them one character over", () => {
+    const limit = "src/main.ts app.run()".padEnd(resolver.REGEX_SCAN_MAX_CHARS);
+    expect(resolver.extractPathRefs(limit)).toEqual(["src/main.ts"]);
+    expect(resolver.extractCallForms(limit).map((form) => form.symbol)).toEqual(
+      ["app.run"],
+    );
+    expect(resolver.extractPathRefs(`${limit}!`)).toEqual([]);
+    expect(resolver.extractCallForms(`${limit}!`)).toEqual([]);
+  });
+
+  test("scanners check length before touching oversized input", () => {
+    // Catch even a scan whose matches are discarded after the fact.
+    const content = new Proxy(
+      {},
+      {
+        get(_, key) {
+          if (key === "length") return 200_000;
+          throw new Error(
+            `Scanner accessed ${String(key)} before rejecting oversized content`,
+          );
+        },
+      },
+    ) as string;
+    expect(resolver.extractPathRefs(content)).toEqual([]);
+    expect(resolver.extractCallForms(content)).toEqual([]);
   });
 
   test("a normal-length memory still promotes", async () => {

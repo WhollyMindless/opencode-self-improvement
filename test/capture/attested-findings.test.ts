@@ -43,6 +43,7 @@ import { loadAll } from "../../src/store/files/load.ts";
 import { loadPlugin, withTempStore, type LoadedPlugin } from "../harness.ts";
 import { removeStore } from "../helpers/remove-store.ts";
 import { readEvidenceLog } from "../helpers/logfmt.ts";
+import { waitFor } from "../helpers/wait-for.ts";
 
 // Verbatim run29 probe outputs (run29-t2patch3/django__django-13023.jsonl).
 const PROBE1 =
@@ -542,15 +543,13 @@ describe("an unattested finding citation is refused, not stored", () => {
       type: "session.execution.succeeded",
       data: { sessionID: sid },
     });
-    const deadline = Date.now() + 6000;
-    while (
-      !readEvidenceLog().some(
-        (event) => event.ev === "capture_lag" && event.session === sid,
-      )
-    ) {
-      if (Date.now() >= deadline) throw new Error("capture did not complete");
-      await Bun.sleep(5);
-    }
+    await waitFor(
+      () =>
+        readEvidenceLog().some(
+          (event) => event.ev === "capture_lag" && event.session === sid,
+        ),
+      { message: `capture_lag for ${sid}` },
+    );
   }
 
   const row = (scope: string, finding?: string) => ({

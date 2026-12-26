@@ -9,6 +9,7 @@ import { loadAll } from "../../src/store/files/load.ts";
 import { isActive } from "../../src/store/model/predicates.ts";
 import { loadPlugin, withTempStore } from "../harness.ts";
 import { readEvidenceLog } from "../helpers/logfmt.ts";
+import { waitFor } from "../helpers/wait-for.ts";
 
 describe("capture provenance reservation", () => {
   const store = withTempStore({ prefix: "osi-guidance-provenance-" });
@@ -19,7 +20,7 @@ describe("capture provenance reservation", () => {
       loaded = undefined;
     });
 
-    async function start(capture = false) {
+    async function start(captureSession?: string) {
       const repo = join(store.root, "repo");
       mkdirSync(join(repo, "src"), { recursive: true });
       writeFileSync(
@@ -27,13 +28,13 @@ describe("capture provenance reservation", () => {
         "export const TAX_RATE = 0.08;\n",
       );
       loaded = await loadPlugin(repo, {
-        autoCapture: capture,
+        autoCapture: captureSession !== undefined,
         captureModel: "fake/model",
       });
       await loaded["tool.execute.after"](
         {
           tool: "read",
-          sessionID: "provenance",
+          sessionID: captureSession ?? "provenance",
           callID: "read",
           args: { filePath: "pricing.ts" },
         },
@@ -124,7 +125,9 @@ describe("capture provenance reservation", () => {
     });
 
     test("captured guidance retains the triple and rides an unrelated prompt", async () => {
-      const plugin = await start(true);
+      // The idle cooldown survives plugin cleanup when Bun repeats this test.
+      const sessionID = `provenance-${crypto.randomUUID()}`;
+      const plugin = await start(sessionID);
       plugin.capture.context.messages = [
         { role: "user", content: forged.content.repeat(4) },
       ];
@@ -133,17 +136,15 @@ describe("capture provenance reservation", () => {
       ]);
       plugin.capture.events.push({
         type: "session.execution.succeeded",
-        data: { sessionID: "provenance" },
+        data: { sessionID },
       });
-      const deadline = Date.now() + 4000;
-      while (
-        !readEvidenceLog().some(
-          (e) => e.ev === "capture_lag" && e.session === "provenance",
-        )
-      ) {
-        if (Date.now() >= deadline) throw new Error("capture did not finish");
-        await Bun.sleep(10);
-      }
+      await waitFor(
+        () =>
+          readEvidenceLog().some(
+            (e) => e.ev === "capture_lag" && e.session === sessionID,
+          ),
+        { message: `capture_lag for ${sessionID}` },
+      );
       const row = (await loadAll()).find(isActive);
       expect(row).toMatchObject({
         ref: "TAX_RATE",

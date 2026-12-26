@@ -9,7 +9,7 @@ import {
   readRides,
 } from "../telemetry/ledger.ts";
 import { formatMemory } from "../inject/format.ts";
-import { loadAll, malformedCount } from "../store/files/load.ts";
+import { loadWithBlocks } from "../store/files/load.ts";
 import { proposeConsolidations } from "../consolidate/propose.ts";
 import { isInjectable } from "../store/model/predicates.ts";
 import {
@@ -52,8 +52,7 @@ export const register: ToolRegister = (editor, deps) => {
         const reportReader = readerFromSid(sid);
         if (sid !== "?") await sessions.refresh(sid);
         const status = sid === "?" ? null : await sessions.buildPayload(sid);
-        const all = await loadAll();
-        const malformed = malformedCount();
+        const { rows: all, issues } = await loadWithBlocks();
         // Use ledger: how much of the store has never been surfaced.
         // Reported, never acted on — retirement is a decision, not a metric.
         const ledger = await readLedger();
@@ -63,7 +62,7 @@ export const register: ToolRegister = (editor, deps) => {
         const { active: act, counts: store } = summarizeStore(
           all,
           ledger,
-          malformed,
+          issues,
           {
             rides: await readRides(),
             outcomes: await readOutcomes(),

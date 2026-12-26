@@ -82,6 +82,8 @@ import {
 } from "./support/harness.ts";
 import { arrivedLostBetween } from "./support/arrived-lost.ts";
 import { startServer } from "./support/server.ts";
+import { parseLine } from "../src/core/logfmt/format.ts";
+import { waitFor } from "../test/helpers/wait-for.ts";
 
 let fake: Fake;
 const guests: Guest[] = [];
@@ -145,7 +147,7 @@ function gitGuest(options: Record<string, unknown>): Guest {
 }
 
 /** read → answer → the capture pass's own reply, served on the capture lane. */
-function scriptCaptureTurn(g: Guest): void {
+function scriptCaptureTurn(g: Guest, traceCapture = false): void {
   fake.setSteps({
     "E2E::cap": [
       {
@@ -166,7 +168,7 @@ function scriptCaptureTurn(g: Guest): void {
         content:
           "TAX_RATE is 0.08 and it applies before discounts, so the checkout summary uses the pre-discount total.",
       },
-      { content: JSON.stringify([CANDIDATE]) },
+      { content: JSON.stringify([CANDIDATE]), traceCapture },
     ],
   });
 }
@@ -176,6 +178,7 @@ function evidenceLines(g: Guest): string[] {
   if (!existsSync(dir)) return [];
   return readdirSync(dir)
     .filter((f) => f.endsWith(".logfmt"))
+    .sort()
     .flatMap((f) =>
       readFileSync(join(dir, f), "utf8").trim().split("\n").filter(Boolean),
     );
@@ -257,6 +260,88 @@ const startRate = (test: string, started: number, arrivedLost: number) =>
   `[capture-start] ${test}: pass started on attempt ${started}, ${arrivedLost} arrived-lost (discard=none arrival, no pass, no skip)`;
 
 describe("auto-capture on the real host", () => {
+  test("two real servers sharing a store serialize capture across projects", async () => {
+    const options = { autoCapture: true, captureModel: "fake/scripted" };
+    const first = gitGuest(options);
+    const second = gitGuest(options);
+    second.env.OPENCODE_MEMORY_DIR = first.memoryDir;
+    const hold = join(fake.dir, "hold-capture");
+    const trace = join(fake.dir, "capture-trace");
+    const events = (name: string) =>
+      evidenceLines(first)
+        .map(parseLine)
+        .filter((e) => e?.ev === name);
+    const servers: Awaited<ReturnType<typeof startServer>>[] = [];
+    let stopped: PromiseSettledResult<void>[];
+    const runTurn = async (guest: Guest, url: string) => {
+      scriptCaptureTurn(guest, true);
+      const run = await turn(fake, guest, PROMPT, 30_000, url);
+      expect(run.exit, run.stderr).toBe(0);
+    };
+    try {
+      const a = await startServer(first);
+      servers.push(a);
+      const b = await startServer(second);
+      servers.push(b);
+      writeFileSync(hold, "");
+      await runTurn(first, a.url);
+      await waitFor(() => existsSync(trace), {
+        message: "first capture request",
+      });
+      await runTurn(second, b.url);
+      const waiting = await waitFor(
+        () => {
+          expect(readFileSync(trace, "utf8")).toBe("start\n");
+          return events("auto_capture_deferred")[0];
+        },
+        {
+          message: "second server waiting for the shared seat",
+        },
+      );
+      expect(waiting.holders).toBe("1");
+      // The receipt marks the start of the wait. Keep the first reply
+      // blocked across several admission retries to catch a premature start.
+      await Bun.sleep(1_000);
+      expect(readFileSync(trace, "utf8")).toBe("start\n");
+      const starts = events("auto_capture_start");
+      expect(starts).toHaveLength(1);
+      const [holder] = starts;
+      expect(holder?.sid).toBeTruthy();
+      expect(waiting.session).toBeTruthy();
+      expect(waiting.session).not.toBe(holder?.sid);
+      expect(holder?.repo).toBeTruthy();
+      expect(waiting.repo).toBeTruthy();
+      expect(waiting.repo).not.toBe(holder?.repo);
+      rmSync(hold);
+      await waitFor(() => events("capture_lag").length >= 2, {
+        message: "both captures to finish after releasing the first reply",
+      });
+      expect(readFileSync(trace, "utf8")).toBe("start\nreply\nstart\nreply\n");
+      // A reply can precede candidate processing. The seat covers both.
+      const passes = evidenceLines(first)
+        .map(parseLine)
+        .filter(
+          (e) => e?.ev === "auto_capture_start" || e?.ev === "capture_lag",
+        );
+      expect(passes).toMatchObject([
+        { ev: "auto_capture_start", sid: holder?.sid },
+        { ev: "capture_lag", session: holder?.sid, outcome: "candidates" },
+        { ev: "auto_capture_start", sid: waiting.session },
+        { ev: "capture_lag", session: waiting.session, outcome: "candidates" },
+      ]);
+      expect(events("auto_capture_gate_failed")).toHaveLength(0);
+    } finally {
+      try {
+        rmSync(hold, { force: true });
+      } finally {
+        stopped = await Promise.allSettled(servers.map((s) => s.stop()));
+        rmSync(trace, { force: true });
+      }
+    }
+    for (const result of stopped)
+      if (result.status === "rejected") throw result.reason;
+  }, 180_000);
+
   test("cooperative server shutdown preserves an answered capture through the write gate", async () => {
     const g = gitGuest({ autoCapture: true, captureModel: "fake/scripted" });
     scriptCaptureTurn(g);

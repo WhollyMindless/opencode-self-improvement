@@ -481,7 +481,10 @@ export function renderMemoryReport(input: {
     "STORE",
     `  ${store.active} active · ${store.superseded} superseded · ${store.open} open · ${store.scopes} scopes` +
       (store.malformed
-        ? ` · ${store.malformed} malformed (skipped; fix the ts= field or undo)`
+        ? ` · ${store.malformed} malformed (skipped, check ts, type and scope)`
+        : "") +
+      (store.missingContent
+        ? ` · ${store.missingContent} loaded without a content field`
         : ""),
   );
   if (store.neverRetrieved !== undefined) {

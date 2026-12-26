@@ -91,7 +91,7 @@ function recall(
 const exact = (found: Memory, want: string) => found.content === want;
 
 // One consolidation pass over the 200-row store, shared by the assertions that
-// need it: scoring 105 queries against 200 rows costs seconds, and three tests
+// need it: scoring all queries against 200 rows costs seconds, and three tests
 // doing it independently made this the slowest file in the suite for no
 // additional evidence. Settled, because consolidation compresses episodic rows —
 // open threads are excluded from merges by design.

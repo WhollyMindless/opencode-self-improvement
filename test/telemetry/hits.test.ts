@@ -1098,7 +1098,7 @@ describe("summarizeStore reports eviction candidates without acting", () => {
     const { counts } = summarizeStore(
       [active("bad"), active("mixed"), active("unseen")],
       { byRow: new Map(), since: null, lines: 0 },
-      0,
+      { malformed: 0 },
       { rides, outcomes },
     );
     expect(counts.useOutcome).toEqual({
@@ -1132,7 +1132,7 @@ describe("summarizeStore reports eviction candidates without acting", () => {
     const { counts } = summarizeStore(
       rows,
       { byRow: new Map(), since: null, lines: 0 },
-      0,
+      { malformed: 0 },
       { rides, outcomes, visible: () => true },
     );
     expect(counts.useOutcome?.details).toHaveLength(21);
@@ -1148,7 +1148,7 @@ describe("summarizeStore reports eviction candidates without acting", () => {
     const { counts } = summarizeStore(
       [active("a")],
       { byRow: new Map(), since: null, lines: 0 },
-      0,
+      { malformed: 0 },
     );
     expect(counts.useOutcome).toBeUndefined();
   });

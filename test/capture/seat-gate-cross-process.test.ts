@@ -744,13 +744,11 @@ describe("cross-process seat gate", () => {
   }, 45_000);
 
   test("a holder killed mid-model-call frees the seat within the claim TTL, never before", async () => {
-    // The crashed-holder bound: the request timeout is 250 ms here, so the
-    // claim TTL is 250 + 5000 ms. The sibling's admission must land in
-    // [TTL - slack, TTL + retry slack]: before the lower bound the gate
-    // reaped a LIVE claim (the seat runs 2 under real stacking); after
-    // the upper bound the gate is wedged by a dead process.
-    const REQUEST_TIMEOUT_MS = 250;
-    const TTL_MS = REQUEST_TIMEOUT_MS + 5_000;
+    // The holder's 250 ms request timeout sets its claim TTL to 5250 ms.
+    // The interval between model starts includes preparation after admission.
+    // Keep both bounds to catch premature reaping and late recovery.
+    const HOLDER_REQUEST_TIMEOUT_MS = 250;
+    const TTL_MS = HOLDER_REQUEST_TIMEOUT_MS + 5_000;
     // Both children spawn up front; only the release is sequential. The
     // crash holder carries the re-fire window (see the constants): without
     // it its single turn-end pass is one coin flip against the gate db's
@@ -759,7 +757,7 @@ describe("cross-process seat gate", () => {
     const crasher = spawnChild(root, eventsFile, ctrlDir, {
       sid: "ses-crash-holder",
       holdMs: 1_500,
-      timeoutMs: REQUEST_TIMEOUT_MS,
+      timeoutMs: HOLDER_REQUEST_TIMEOUT_MS,
       // Die mid-call: no cleanup, no release, no end event — the claim is
       // orphaned for the TTL to reap.
       crashAfterMs: 50,
@@ -770,7 +768,12 @@ describe("cross-process seat gate", () => {
     const sibling = spawnChild(root, eventsFile, ctrlDir, {
       sid: "ses-retry-sibling",
       holdMs: 100,
-      timeoutMs: REQUEST_TIMEOUT_MS,
+      // Use the contention tests' request budget so the sibling has time
+      // to prepare the model call after admission. Its 2 s admission
+      // budget stays below the orphan's 5.25 s TTL.
+      timeoutMs: 4000,
+      // Under normal scheduling the idle wait and first retry can overlap,
+      // but both finish waiting well before expiry. Later retries serialize.
       retries: 20,
       retryGapMs: 300,
       deadlineMs: 8_000,
@@ -782,6 +785,7 @@ describe("cross-process seat gate", () => {
     // killed, so the sibling's first admission attempt always meets the
     // orphaned claim — the TTL bound's ordering (sibling after crasher)
     // is guaranteed by the harness, not assumed from the spawn schedule.
+    const holderReleasedAt = Date.now();
     await releaseChildren([crasher], ctrlDir);
     // Condition wait — the crash holder's admission event: the start line
     // appended when its model call begins. The wait ends the moment the
@@ -873,6 +877,15 @@ describe("cross-process seat gate", () => {
     );
     expect(summary.passDone).toBe(true);
     expect(summary.modelCalls).toBe(1);
+    expect(summary.modelReturned).toBe(true);
+
+    // Preparation can hide an early admission. If the poller saw a claim,
+    // check its database timestamp against the earliest possible expiry.
+    if (typeof summary.firstClaimAt === "number") {
+      expect(summary.firstClaimAt).toBeGreaterThanOrEqual(
+        holderReleasedAt + TTL_MS,
+      );
+    }
 
     const startB = readEvents(eventsFile).find(
       (e) => e.sid === sibling.sid && e.ev === "start",

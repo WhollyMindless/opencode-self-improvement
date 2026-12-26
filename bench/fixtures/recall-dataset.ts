@@ -37,10 +37,9 @@ export interface EvalQuery {
  * the same fact — naming aliases, other verb forms, jargon synonyms, the
  * literal command or file name. The query list is deliberately NOT an input:
  * keywords tuned to the eval's phrasing would measure authorship, not the
- * bridge. test/recall/recall-dataset.test.ts enforces the mechanical half of that
- * promise (no authored keyword appears word-bounded in any query, every set is
- * 3-5 long, every entry ≤ 48 chars, every gold has a set), so a query-shaped
- * keyword fails CI rather than quietly inflating a published number.
+ * bridge. CI checks that every gold has 3–5 distinct lowercase aliases, each
+ * at most 48 printable ASCII characters. Natural overlap with queries is
+ * allowed. The shuffled control measures the effect of alias assignment.
  *
  * Distractor variants inherit their base memory's keywords in buildStore(), so
  * the bridge competes against equally well-tagged neighbours instead of a
@@ -410,6 +409,27 @@ export const KEYWORDS: Record<string, string[]> = {
     "analytics reads",
     "oltp versus olap split",
     "primary load",
+  ],
+  m53: [
+    "docker compose up",
+    "econnrefused port 5432",
+    "postgres not running",
+    "suite cannot reach the database",
+    "connection refused on test boot",
+  ],
+  m54: [
+    "staging login 401",
+    "valid password rejected",
+    "account deleted upstream",
+    "directory sync nightly",
+    "cannot sign in on staging",
+  ],
+  m55: [
+    "terraform state lock",
+    "apply is hanging",
+    "lock held by ci runner",
+    "force unlock lease",
+    "infra deploy stuck",
   ],
 };
 
@@ -781,6 +801,30 @@ export const MEMORIES: GoldMemory[] = [
     content:
       "read replicas serve only reporting queries; transactional traffic stays primary-only",
   },
+  // Negative knowledge (blocker rows): rows a future
+  // session needs to AVOID repeating. Query them by symptom, the way a session
+  // hitting the failure would type.
+  {
+    id: "m53",
+    type: "blocker",
+    scope: "widget-api",
+    content:
+      "when make test-api fails with ECONNREFUSED on localhost:5432: avoid debugging test code; the docker compose postgres container is not up, run docker compose up -d db first",
+  },
+  {
+    id: "m54",
+    type: "blocker",
+    scope: "auth-infra",
+    content:
+      "when staging login returns 401 for a valid password: avoid resetting the password; staging users sync from prod nightly and the account was removed upstream, ask for re-provisioning instead",
+  },
+  {
+    id: "m55",
+    type: "blocker",
+    scope: "ops-deploy",
+    content:
+      "when terraform apply hangs on the bastion: avoid re-running apply or force-unlocking blindly; the state lock is held by the CI runner, check the lease owner and wait for release",
+  },
 ];
 
 // Queries span the natural spectrum: exact-vocabulary asks, partially-reworded
@@ -992,6 +1036,28 @@ export const QUERIES: EvalQuery[] = [
     q: "can user-facing traffic be moved off the primary database",
     gold: "m52",
   },
+  // m53-m55: blocker rows, queried by the symptom a future session would hit
+  {
+    q: "make test-api dies with connection refused on the database port",
+    gold: "m53",
+  },
+  {
+    q: "the postgres container never came up before the suite ran",
+    gold: "m53",
+  },
+  {
+    q: "valid credentials rejected when signing in on staging",
+    gold: "m54",
+  },
+  {
+    q: "one environment works locally but every login there fails",
+    gold: "m54",
+  },
+  { q: "terraform apply is stuck, someone else holds the lock", gold: "m55" },
+  {
+    q: "infra deploy hung and reruns keep failing on a lock",
+    gold: "m55",
+  },
 ];
 
 // Deterministic LCG (no Math.random): the bench must be byte-reproducible,
@@ -1017,7 +1083,7 @@ const MUT_WORDS = [
   "tr",
 ];
 
-// Grow the store beyond the 52 authored memories with mutated distractors
+// Grow the store beyond the authored memories with mutated distractors
 // (numbers and identifier-like tokens re-rolled) — competition, not strawmen:
 // they keep the original topic and scope but are never any query's gold.
 export function buildStore(size: number, seed = 20261020): GoldMemory[] {

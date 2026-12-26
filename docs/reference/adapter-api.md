@@ -196,6 +196,11 @@ status and idempotent cleanup. The Node process uses a scoped `tsx` import and
 asserts that no Bun global exists. This initial stage
 requires no vendor host SDK, source link or live model.
 
+A separate consumer checks one shared store using the same installed engine.
+Bun and Node each write a project memory and a global memory. Each reads the
+other's pair through automatic injection and explicit recall in a fresh process.
+A different project sees only the two global memories through both channels.
+
 The versioned consumer fixes the expected API version, checks mismatch
 rejection, and exercises the status stamp along with its memory/lifecycle
 behavior. Keep this fixture unchanged as the engine evolves; add a new fixture

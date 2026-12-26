@@ -76,6 +76,7 @@ let passDone = false;
 let passStarted = false;
 let startTs: number | null = null;
 let endTs: number | null = null;
+let modelReturned = false;
 let bootTs: number | null = null;
 let readyTs: number | null = null;
 let goSeenTs: number | null = null;
@@ -149,6 +150,7 @@ const gateDbPath = process.env.OPENCODE_MEMORY_DIR
 const ownPid = process.pid;
 const claimTransitions: Array<{ ts: number; pids: number[] }> = [];
 let claimSnapshotAtAdmission: ClaimRow[] | null = null;
+let firstClaimAt: number | undefined;
 let claimFirstSeenTs: number | null = null;
 let claimGoneTs: number | null = null;
 let polling = false;
@@ -179,11 +181,13 @@ async function pollGateDb(): Promise<void> {
     if (!last || last.pids.join(",") !== pids.join(",")) {
       claimTransitions.push({ ts, pids });
     }
-    if (pids.includes(ownPid)) {
+    const ownClaim = rows.find((row) => row.holder_pid === ownPid);
+    if (ownClaim) {
       claimGoneTs = null;
       if (claimFirstSeenTs === null) {
         claimFirstSeenTs = ts;
         claimSnapshotAtAdmission = rows;
+        firstClaimAt = ownClaim.acquired_at;
       }
     } else if (claimFirstSeenTs !== null && claimGoneTs === null) {
       // First successful read without our claim after seeing it: the release
@@ -248,6 +252,7 @@ const host = {
     try {
       await new Promise((resolve) => setTimeout(resolve, holdMs));
       input.signal.throwIfAborted();
+      modelReturned = true;
       // A zero-candidate answer: the pass runs to completion without any
       // store write, so the measurement is about admission, not storage.
       return "[]";
@@ -375,6 +380,7 @@ console.log(
     pid: process.pid,
     sid,
     modelCalls,
+    modelReturned,
     passStarted,
     passDone,
     startTs,
@@ -385,6 +391,7 @@ console.log(
     claimFirstSeenTs,
     claimGoneTs,
     claimSnapshotAtAdmission,
+    firstClaimAt,
     claimTransitions,
     warns,
   }),

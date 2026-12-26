@@ -37,6 +37,8 @@ is the map. A new document anywhere under `docs/` must gain a line below —
 - [Auto-capture: what the evidence covers](internals/auto-capture-evidence.md) —
   maintainers: separates the three claims people confuse — the event fires,
   the write survives, the live store agrees.
+- [Capture frequency and policy proposal](internals/capture-policy.md) —
+  scripted call counts, retained memories and the cost of reviewing a transcript again.
 - [Contradiction authority: the code check and its limits](internals/contradiction-authority.md) —
   maintainers: how the plugin decides when what you said and what the code
   says disagree.
