@@ -10,6 +10,8 @@ import { memoryRoot } from "../../src/core/config/paths.ts";
 import { formatLine } from "../../src/core/logfmt/format.ts";
 import { resetState } from "../../src/core/state.ts";
 import { loadPlugin } from "../harness.ts";
+import { createOpenCodeMemoryHost } from "../../src/adapters/opencode/memory-host.ts";
+import { setupMemory } from "../../src/runtime/setup.ts";
 import { readEvidenceLog, ev } from "../helpers/logfmt.ts";
 import { waitFor } from "../helpers/wait-for.ts";
 import { droppedEvidenceWrites } from "../../src/telemetry/record.ts";
@@ -100,6 +102,72 @@ describe("plugin wiring (OpenCode V2)", () => {
     await plugin.cleanup();
     expect(ev(readEvidenceLog(), "subscription_failed")).toHaveLength(0);
   });
+
+  test("a stream that throws synchronously still records a failure", async () => {
+    const host = createOpenCodeMemoryHost({
+      tool: { async transform() {}, async hook() {} },
+      session: { async hook() {} },
+      event: {
+        subscribe() {
+          throw new Error("cannot start stream");
+        },
+      },
+    });
+    const warn = spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const runtime = await setupMemory(host, {
+        directory: dir(),
+        options: { autoCapture: false },
+      });
+      await runtime.dispose();
+      expect(
+        ev(readEvidenceLog(), "subscription_failed").map(
+          (row) => row.subsystem,
+        ),
+      ).toEqual(["lifecycle"]);
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  test.each([true, false])(
+    "a failed disposer only warns (rollback: %p)",
+    async (rollback) => {
+      const warn = spyOn(console, "warn").mockImplementation(() => {});
+      const host = createOpenCodeMemoryHost({
+        tool: {
+          async transform() {},
+          async hook() {
+            return {
+              dispose() {
+                throw new Error("failed disposer");
+              },
+            };
+          },
+        },
+        session: {
+          async hook() {
+            if (rollback) throw new Error("registration failed");
+          },
+        },
+      });
+      try {
+        const pending = setupMemory(host, { directory: dir() });
+        if (rollback)
+          await expect(pending).rejects.toThrow("registration failed");
+        else await (await pending).dispose();
+        expect(
+          warn.mock.calls.some(([msg]) =>
+            String(msg).includes("failed disposer"),
+          ),
+        ).toBe(true);
+        expect(ev(readEvidenceLog(), "subscription_failed")).toHaveLength(0);
+        expect(droppedEvidenceWrites()).toBeNull();
+      } finally {
+        warn.mockRestore();
+      }
+    },
+  );
 
   test("default export is the plugin and setup registers tools + hooks", async () => {
     expect(pluginDefault).toBe(SelfImprovement);

@@ -89,9 +89,18 @@ async function setupAttributedMemory(
   // or repository is current by the time the iterator throws.
   const owner = captureEvidenceContext("?");
   let disposing = false;
+  let registering = true;
+  let earlyFailure = false;
   function subscriptionFailed(subsystem: "capture" | "lifecycle") {
     // Lifecycle uses the same error callback for hook disposal failures.
     if (disposing) return;
+    // A failed registration can report errors from rolling back hooks
+    // before a subscription has even started. Only commit an early
+    // stream failure once registration succeeds.
+    if (registering) {
+      earlyFailure = true;
+      return;
+    }
     recordSyncBestEffort(
       "subscription_failed",
       { subsystem, reason: "subscription_error" },
@@ -243,6 +252,8 @@ async function setupAttributedMemory(
 
   if (typeof lifecycle?.dispose !== "function")
     throw new Error("Memory host lifecycle registration requires dispose");
+  registering = false;
+  if (earlyFailure) subscriptionFailed("lifecycle");
   let capture: ReturnType<typeof configureAutoCapture> | undefined;
   let cleanup: Promise<void> | undefined;
   const runtime: MemoryRuntime = {
