@@ -90,6 +90,21 @@ test("mixed per-message reasoning coverage retains all completion tokens through
   });
 });
 
+test("Pi explains both report aliases and how to disable capture", async () => {
+  await runScenario("Pi memory controls", async (s) => {
+    const pi = s.host("pi", { directory: store.root, harness: "pi" });
+    await pi.start();
+    const text = (await pi.invoke("reader", "memory_status", {})).content;
+    expect(text).toContain("/memory and /memory-report");
+    expect(text).toContain("/memory off does not disable capture");
+    expect(text).toContain("autoCapture to false");
+    expect(text).toContain("OCSI memory directory");
+    expect(text).toContain("pi.json");
+    expect(text).toContain("PI_MEMORY_CONFIG");
+    expect(text).not.toContain("session panel");
+  });
+});
+
 test("stable accounting survives runtime replacement and missing reasoning stays unknown in mixed totals", async () => {
   await runScenario("restarted usage accounting", async (s) => {
     const oc = s.host("oc", { directory: store.root, harness: "opencode" });
@@ -153,7 +168,15 @@ test("stable accounting survives runtime replacement and missing reasoning stays
     const lines = report.split("\n").map((line) => line.trim());
     expect(lines).toContain("configuration and activity for oh-my-pi");
     expect(lines).not.toContain("configuration and activity for opencode");
+    expect(report).toContain("/memory-report");
+    expect(report).toContain("/memory controls Oh My Pi");
+    expect(report).toContain("/memory clear leaves OCSI memories intact");
+    expect(report).not.toContain("session panel");
     const other = (await oc.invoke("oc", "memory_status", {})).content;
+    expect(other).toContain("OpenCode TUI");
+    expect(other).toContain("/memory opens the session panel");
+    expect(other).toContain("/memory-report");
+    expect(other).not.toContain("/memory clear");
     expect(other).toInclude("configuration and activity for opencode");
     expect(other).not.toInclude("configuration and activity for oh-my-pi");
     expect(lines).toContain(

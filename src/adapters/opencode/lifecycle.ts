@@ -17,9 +17,12 @@ import {
 } from "./delivery.ts";
 import { sessionIdentityEvent, sessionUsageEvent } from "./observations.ts";
 import {
+  compactDeliveries,
+  containsAdmission,
+  fallbackPrompt,
   injectMetadataRelevance,
-  latestPromptText,
-  metadataTransport,
+  latestPrompt,
+  type RelevanceDeliveries,
   setPromptRelevance,
 } from "./relevance.ts";
 import { decodeTranscript } from "./transcript.ts";
@@ -47,10 +50,12 @@ export function createOpenCodeLifecycle(
   ctx: PluginCtx,
   entries = parseCaptureOptions(ctx.options),
 ): MemoryLifecycleHost {
-  const deliveredRelevance = new Map<string, string>();
   return {
     async register(handlers) {
       const controller = new AbortController();
+      const deliveredRelevance: RelevanceDeliveries = new Map();
+      const pending = new Map<ContextEvent, unknown>();
+      const compacting = new Map<string, number>();
       const hooks: Array<{ dispose?: () => Promise<void> | void }> = [];
       let cleanup: Promise<void> | undefined;
       const registration = {
@@ -100,21 +105,69 @@ export function createOpenCodeLifecycle(
         keep(
           await ctx.session?.hook("context", async (raw: any) => {
             if (controller.signal.aborted) return;
+            const prompt = latestPrompt(raw?.messages);
+            const visible = prompt ?? fallbackPrompt(raw?.messages);
             const event: ContextEvent = {
               sessionID: string(raw?.sessionID),
               model: modelRef(raw?.model),
               observedResults: observedToolResults(raw?.messages),
               appendSystem: appendSystem(raw),
-              metadataTransport: metadataTransport(raw?.messages),
-              promptText: latestPromptText(raw?.messages),
+              metadataTransport: !!prompt,
+              promptID: visible?.id,
+              promptText: visible?.text,
             };
-            await handlers.context(event);
+            // A context overlapping compaction cannot repopulate old history.
+            const sid = event.sessionID;
+            if (sid && compacting.has(sid)) event.replayOnly = true;
+            else if (sid) {
+              // A shorter snapshot can arrive after a longer one starts.
+              // Prefer transcript order when the longer one contains both.
+              for (const [other, messages] of pending) {
+                if (
+                  other.sessionID === sid &&
+                  prompt &&
+                  other.promptID !== prompt.id &&
+                  !other.replayOnly &&
+                  containsAdmission(messages, prompt.id)
+                ) {
+                  event.replayOnly = true;
+                  break;
+                }
+              }
+              pending.set(event, raw?.messages);
+            }
+            try {
+              await handlers.context(event);
+              if (
+                pending.has(event) &&
+                !event.replayOnly &&
+                event.relevance !== undefined
+              ) {
+                // Insertion order identifies older requests still reading this
+                // session. They can replay history but must not prune it.
+                for (const earlier of pending.keys()) {
+                  if (earlier === event) break;
+                  if (earlier.sessionID === sid) earlier.replayOnly = true;
+                }
+              }
+            } finally {
+              if (!pending.delete(event)) {
+                event.relevance = undefined;
+                event.replayOnly = true;
+              }
+            }
+            // render replaces the two collections on the session object.
+            const saved = sid && deliveredRelevance.get(sid);
+            const ledger = event.replayOnly
+              ? new Map(sid && saved ? [[sid, { ...saved }]] : [])
+              : deliveredRelevance;
             injectMetadataRelevance(
               raw?.messages,
               event.relevance,
               event.sessionID,
-              deliveredRelevance,
-              event.revalidateRelevance === true,
+              ledger,
+              event.isRelevanceLive,
+              event.resumedFromPrompt || event.freshPrompt,
             );
           }),
         );
@@ -123,20 +176,39 @@ export function createOpenCodeLifecycle(
             if (controller.signal.aborted) return;
             return handlers.prompt({
               sessionID: string(raw?.sessionID),
+              promptID: string(raw?.messageID),
               text: string(raw?.prompt?.text) ?? "",
               setRelevance: (text) => setPromptRelevance(raw, text),
             });
           }),
         );
         keep(
-          await ctx.session?.hook("compaction", (raw: any) => {
+          await ctx.session?.hook("compaction", async (raw: any) => {
             if (controller.signal.aborted) return;
             const append = appendSystem(raw);
-            return handlers.compact({
-              sessionID: string(raw?.sessionID),
-              transcript: decodeTranscript(raw?.messages),
-              appendSystem: append,
-            });
+            const sessionID = string(raw?.sessionID);
+            compactDeliveries(deliveredRelevance, sessionID);
+            if (sessionID) {
+              for (const event of pending.keys())
+                if (event.sessionID === sessionID) {
+                  event.replayOnly = true;
+                  pending.delete(event);
+                }
+              compacting.set(sessionID, (compacting.get(sessionID) ?? 0) + 1);
+            }
+            try {
+              await handlers.compact({
+                sessionID,
+                transcript: decodeTranscript(raw?.messages),
+                appendSystem: append,
+              });
+            } finally {
+              if (sessionID) {
+                const left = (compacting.get(sessionID) ?? 1) - 1;
+                if (left) compacting.set(sessionID, left);
+                else compacting.delete(sessionID);
+              }
+            }
           }),
         );
       } catch (error) {

@@ -14,17 +14,23 @@ import {
 } from "../capture/triggers.ts";
 import {
   bindSessionProvisional,
+  bindSessionStandIn,
   writeTarget,
   sessionDir,
   sessionDirFirm,
   rememberSessionDir,
 } from "./repokey.ts";
 export function createSessionContext(
-  directories: SessionDirectories,
+  initialDirectories: SessionDirectories,
   {
     instanceDir,
     liveRoot,
-  }: { instanceDir: string | undefined; liveRoot: string },
+    duringRegistration,
+  }: {
+    instanceDir: string | undefined;
+    liveRoot: string;
+    duringRegistration?: () => SessionDirectories;
+  },
 ) {
   const gateContext = (sid?: string): GateContext => {
     // Every session-scoped member resolves for the CALLER's session when it
@@ -104,29 +110,67 @@ export function createSessionContext(
   // so this path is a legacy-shape best-effort; the session-row fallback
   // below is what actually resolves serve-host sessions.
   // One-shot: never overwrites an event-bound entry.
-  const messageBindings = new Map<string, Promise<void>>();
-  async function bindSessionFromMessages(
-    sid: string | undefined,
-  ): Promise<void> {
-    if (!sid || sid === "?" || sessionDirFirm(sid)) return;
-    const pending = messageBindings.get(sid);
-    if (pending) return pending;
-    // Publish the promise before invoking the host: concurrent callers must
-    // await this identity source rather than fall through to a provisional one.
-    const binding = Promise.resolve().then(async () => {
-      try {
-        const dir = await directories.fromTranscript?.(sid);
-        if (dir !== undefined) rememberSessionDir(sid, dir);
-      } catch {
-        // no context access or host error: the event stream still binds later
-      }
-    });
-    messageBindings.set(sid, binding);
-    try {
-      await binding;
-    } finally {
-      messageBindings.delete(sid);
-    }
+  let directories = initialDirectories;
+  // Bumped once registration returns. A host can change its methods, or attach
+  // an API behind them, without replacing the port.
+  let epoch = 0;
+  const liveDirectories = () =>
+    epoch === 0 && duringRegistration ? duringRegistration() : directories;
+  // At most one read per session and current method runs at a time.
+  interface Lookup {
+    started: number;
+    current: (port: SessionDirectories) => boolean;
+    done: Promise<"replaced" | undefined>;
+  }
+  function lookUp(
+    pending: Map<string, Lookup>,
+    method: keyof SessionDirectories,
+    sid: string,
+  ): Lookup {
+    let source = directories;
+    let read: SessionDirectories[typeof method] | null = null;
+    const lookup: Lookup = {
+      started: epoch,
+      current: (port) =>
+        source === port && (read === null || source[method] === read),
+      // Published below before the host is called: concurrent callers must
+      // await this identity source rather than fall through to a provisional one.
+      done: Promise.resolve().then(async () => {
+        try {
+          if (epoch === 0) source = liveDirectories();
+          read = source[method];
+          const dir = await read?.call(source, sid);
+          if (dir === undefined) return;
+          // Before registration returns, the host can already have replaced
+          // the port or method even though the epoch has not changed.
+          const live = liveDirectories();
+          if ((epoch > 0 && lookup.started === epoch) || lookup.current(live)) {
+            rememberSessionDir(sid, dir);
+            return;
+          }
+          if (source === live) bindSessionStandIn(sid, dir);
+          if (epoch === 0) {
+            if (method === "fromSession") apiBindTried.delete(sid);
+            return "replaced" as const;
+          }
+        } catch {
+          // no lookup on this host, or an unknown session: stay unbound
+        } finally {
+          if (pending.get(sid) === lookup) pending.delete(sid);
+        }
+      }),
+    };
+    pending.set(sid, lookup);
+    return lookup;
+  }
+  const messageBindings = new Map<string, Lookup>();
+  // Readers return their starting epoch, or "replaced" when the host changed
+  // the source before registration could advance the epoch.
+  async function askTranscript(sid: string) {
+    const lookup =
+      messageBindings.get(sid) ??
+      lookUp(messageBindings, "fromTranscript", sid);
+    return (await lookup.done) ?? lookup.started;
   }
 
   // Serve-host reality (recorded on 2.1.4 `serve --service`): the plugin
@@ -140,30 +184,38 @@ export function createSessionContext(
   const apiBindOrder = new SessionLru(SESSION_CAP, (evicted) =>
     apiBindTried.delete(evicted),
   );
-  const apiBindings = new Map<string, Promise<void>>();
-  async function bindSessionFromApi(sid: string | undefined): Promise<void> {
-    if (!sid || sid === "?" || sessionDirFirm(sid)) return;
+  const apiBindings = new Map<string, Lookup>();
+  // Keep a pending read whose method the host kept, and drop the others so the
+  // new method is asked. Misses are forgotten; firm bindings stand.
+  function useRegisteredDirectories(port: SessionDirectories) {
+    directories = port;
+    epoch++;
+    apiBindTried.clear();
+    for (const pending of [messageBindings, apiBindings])
+      for (const [sid, lookup] of pending)
+        if (!lookup.current(port)) pending.delete(sid);
+  }
+
+  async function askRow(sid: string) {
     // An event may already be fetching this row. Join it before consulting
     // the completed-attempt cache, which also records attempts still in flight.
-    const pending = apiBindings.get(sid);
-    if (pending) return pending;
-    if (apiBindTried.has(sid)) return;
-    apiBindTried.add(sid);
-    apiBindOrder.touch(sid);
-    const binding = Promise.resolve().then(async () => {
-      try {
-        const dir = await directories.fromSession?.(sid);
-        if (dir !== undefined) rememberSessionDir(sid, dir);
-      } catch {
-        // no session.get on this host (or unknown session): stay unbound
-      }
-    });
-    apiBindings.set(sid, binding);
-    try {
-      await binding;
-    } finally {
-      apiBindings.delete(sid);
+    let lookup = apiBindings.get(sid);
+    if (!lookup) {
+      if (apiBindTried.has(sid)) return epoch;
+      apiBindTried.add(sid);
+      apiBindOrder.touch(sid);
+      lookup = lookUp(apiBindings, "fromSession", sid);
     }
+    return (await lookup.done) ?? lookup.started;
+  }
+
+  async function bindSessionFromApi(sid: string | undefined): Promise<void> {
+    if (!sid || sid === "?" || sessionDirFirm(sid)) return;
+    const started = epoch;
+    const asked = await askRow(sid);
+    // Joined a read from before registration, which found nothing.
+    if (asked !== "replaced" && asked < started && !sessionDirFirm(sid))
+      await askRow(sid);
   }
 
   // Identity must resolve BEFORE a row is stamped or a read is partitioned:
@@ -174,12 +226,28 @@ export function createSessionContext(
   // scope of whoever loaded last (multi-setup residue).
   async function bindSessionIdentity(sid: string | undefined): Promise<void> {
     if (!sid || sid === "?" || sessionDirFirm(sid)) return;
-    await bindSessionFromMessages(sid);
-    if (!sessionDirFirm(sid)) await bindSessionFromApi(sid);
+    // Registration can return while either is pending. Ask the transcript, then
+    // the row, until both have answered for the host as it is now.
+    let transcript: number | "replaced" = -1;
+    let row: number | "replaced" = -1;
+    let retried = false;
+    while (!sessionDirFirm(sid)) {
+      if (transcript !== epoch) transcript = await askTranscript(sid);
+      else if (row !== epoch) row = await askRow(sid);
+      else break;
+      if (transcript === "replaced" || row === "replaced") {
+        // Restart at the transcript once. A getter may return a different
+        // function on every read, so it cannot drive an endless retry.
+        if (retried && epoch === 0) break;
+        retried = true;
+        transcript = row = -1;
+      }
+    }
     bindSessionProvisional(sid, instanceDir);
   }
 
   return {
+    useRegisteredDirectories,
     gateContext,
     ownerlessWriter,
     refuseOwnerlessWrite,

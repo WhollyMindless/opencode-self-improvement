@@ -140,6 +140,19 @@ export function isRestatable(m: Memory): boolean {
 const GUIDED_CAVEAT =
   "; user-stated guidance may be stale — verify against the current code before changing behavior it contradicts";
 
+// A function because budget.ts and this module import each other.
+const baseHeader = () => `## Relevant durable memory${FRAME}`;
+
+/**
+ * Headers that hold for any later request. The conflict and verified caveats
+ * describe one code check, so a block that carries one cannot be repeated on
+ * the strength of its rows alone.
+ */
+export const durableHeaders = () => [
+  baseHeader(),
+  baseHeader() + GUIDED_CAVEAT,
+];
+
 // Measured (arm F run 2.1): with a code-checked CONFLICT row riding, the
 // plain caveat plus a captured "trust code over docs" row pushed the agent
 // to file the CONFLICT row with the stale-doc decoys — the blanket rule beat
@@ -216,7 +229,6 @@ export async function selectRelevant(
   // selection can still produce and the RENDERED header is chosen afterwards
   // from the survivors. Re-fitting on the narrower header instead oscillates:
   // dropping the CONFLICT row shortens the header, which lets it fit again.
-  const baseHeader = `## Relevant durable memory${FRAME}`;
   // The conflict header is reserved only when a row in the SELECTION (merged)
   // can ride with it. The shared conflict map covers EVERY kept row, so a
   // contradiction that is not a candidate (unranked) must not widen the header
@@ -226,7 +238,7 @@ export async function selectRelevant(
   const widestCaveat =
     (conflictCandidate ? CONFLICT_CAVEAT : guided.length ? GUIDED_CAVEAT : "") +
     (verifyRendered.size ? VERIFIED_CAVEAT : "");
-  const fitHeader = baseHeader + widestCaveat;
+  const fitHeader = baseHeader() + widestCaveat;
   const caveatFor = (survivors: number[]): string => {
     let guidedRides = false;
     let conflictRides = false;
@@ -311,7 +323,7 @@ export async function selectRelevant(
   });
   return {
     block: [
-      baseHeader + caveatFor(shown),
+      baseHeader() + caveatFor(shown),
       ...shown.map((i) => lines[i] ?? ""),
     ].join("\n"),
     selected: merged,

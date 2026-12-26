@@ -234,6 +234,14 @@ export function bindSessionProvisional(
   provisional.add(sid);
 }
 
+// A host's own answer that may be out of date: better than a guess at this
+// workspace, never better than a firm binding.
+export function bindSessionStandIn(sid: string, dir: string): void {
+  if (sessionDirFirm(sid)) return;
+  rememberSessionDir(sid, dir);
+  provisional.add(sid);
+}
+
 // sessionDir, but only when the binding is FIRM (learned from the session's
 // own events or the session row) — the guard for lookups that must not stop
 // early on a provisional guess.

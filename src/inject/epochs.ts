@@ -4,7 +4,11 @@
 import { callsFor } from "../capture/triggers.ts";
 import { SESSION_CAP, SessionLru } from "../core/lru.ts";
 import { authoredFor } from "../core/state.ts";
-import { isUserGuided, selectRelevant } from "../recall/relevant.ts";
+import {
+  durableHeaders,
+  isUserGuided,
+  selectRelevant,
+} from "../recall/relevant.ts";
 import {
   emptyStats,
   type Measured,
@@ -13,11 +17,7 @@ import {
 } from "../status/payload.ts";
 import { summarizeStore } from "../status/store-summary.ts";
 import { writeStatus } from "../status/write.ts";
-import {
-  loadAll,
-  loadWithBlocks,
-  malformedCount,
-} from "../store/files/load.ts";
+import { loadWithBlocks } from "../store/files/load.ts";
 import type { Memory } from "../store/model/memory.ts";
 import { isInjectable } from "../store/model/predicates.ts";
 import { isVisibleTo, readerFromSid } from "../store/model/visibility.ts";
@@ -26,6 +26,7 @@ import { currentHarness } from "../telemetry/harness.ts";
 import { readLedger } from "../telemetry/ledger.ts";
 import {
   captureEvidenceContext,
+  contentHash,
   type EvidenceContext,
   record,
 } from "../telemetry/record.ts";
@@ -35,6 +36,7 @@ import {
   type MemoryRefs,
 } from "./attribution.ts";
 import { frontierRows, systemDigest } from "./digest.ts";
+import { formatMemory } from "./format.ts";
 import { storeVersion } from "./version.ts";
 
 interface InjectionEpochOptions {
@@ -284,7 +286,14 @@ export function createInjectionEpochs({
   // prompt. It is evicted together with the epoch and session ledgers.
   // Object identity distinguishes a reissued prompt from a pending refresh
   // that compaction discarded, even if both prompts have the same text.
-  const latestPrompt = new Map<string, { text: string }>();
+  const latestPrompt = new Map<
+    string,
+    { text: string; id?: string; visible: boolean }
+  >();
+  // Keep only identities across compaction, never old relevance. Hosts
+  // without prompt IDs can confirm a queued turn by its visible text.
+  type Admission = { fingerprint: string; length: number };
+  const waiting = new Map<string, Map<string, Admission>>();
   // Compaction can resume a tool loop without another prompt. Its first
   // delivery starts a new frontier, never a relevance epoch or a ledger hit.
   const postCompact = new Map<string, { hold?: DigestHold }>();
@@ -324,6 +333,7 @@ export function createInjectionEpochs({
     epoch.delete(sid);
     postCompact.delete(sid);
     latestPrompt.delete(sid);
+    waiting.delete(sid);
     knowledgeChannels.delete(sid);
     sessionStats.delete(sid);
     measuredTurns.delete(sid);
@@ -344,7 +354,7 @@ export function createInjectionEpochs({
   const buildPayload = async (sid: string): Promise<StatusPayload | null> => {
     const ep = epoch.get(sid);
     if (!ep) return null;
-    const all = await loadAll();
+    const { rows: all, issues } = await loadWithBlocks();
     const led = await readLedger();
     return {
       harness: currentHarness(),
@@ -360,7 +370,7 @@ export function createInjectionEpochs({
         ep.parts.reduce((n, part) => n + part.length, 0) +
         (knowledgeChannels.get(sid) === "user" ? 0 : ep.block.length),
       budget,
-      store: summarizeStore(all, led, malformedCount()).counts,
+      store: summarizeStore(all, led, issues).counts,
       stats: statsFor(sid),
       measured: measuredTurns.get(sid) ?? null,
       attribution: attributeSession(callsFor(sid), ep.refs),
@@ -514,12 +524,9 @@ export function createInjectionEpochs({
       conflict,
     };
   };
-  // A volatile fact (or a cap eviction) moved the delivered bytes while the
-  // selection reproduced byte-for-byte: no store change, no prompt change,
-  // but the model is about to see different bytes. Account it in the class
-  // every block move uses — `prompt_reveal`, invalidations up, storeMoves
-  // untouched — so a fact's comings and goings are countable, not silent.
-  const accountFactsMove = async (
+  // A new topic or a volatile fact changed only the delivered block.
+  // Count a prompt reveal while keeping the system prefix frozen.
+  const accountBlockMove = async (
     sid: string,
     built: Awaited<ReturnType<typeof buildMemorySection>>,
     evidenceContext: EvidenceContext | undefined,
@@ -556,6 +563,7 @@ export function createInjectionEpochs({
   const refreshEpoch = async (
     sid: string,
     rows?: Awaited<ReturnType<typeof loadInjectionRows>>,
+    messageDelivery = false,
   ): Promise<void> => {
     const turn = latestPrompt.get(sid);
     if (!turn) return;
@@ -751,7 +759,7 @@ export function createInjectionEpochs({
               coreBlock: back.coreBlock,
               factsGen: back.factsGen,
             });
-            if (moved) await accountFactsMove(sid, back, evidenceContext);
+            if (moved) await accountBlockMove(sid, back, evidenceContext);
             return;
           }
         }
@@ -780,19 +788,43 @@ export function createInjectionEpochs({
           cached.prompt,
         );
         if (obsolete()) return;
+        const pivot = messageDelivery && prompt !== cached.prompt;
         if (
           back.prefix === cached.prefix &&
-          back.coreBlock === cached.coreBlock
+          back.coreBlock === cached.coreBlock &&
+          (!pivot || foreignAdds.size === foreignPureAdds.size)
         ) {
-          const moved = back.block !== cached.block;
+          // Score a new topic without advancing the frontier's freeze line.
+          // A retired row restored for comparison cannot become a new hit.
+          const next = pivot
+            ? await buildMemorySection(
+                sid,
+                counterfactual.filter((row) => !sessionSuperseded.has(row.ts)),
+                prompt,
+              )
+            : back;
+          if (obsolete()) return;
+          const moved = next.block !== cached.block;
+          const selected = next.coreBlock !== cached.coreBlock;
           epoch.set(sid, {
             ...cached,
             version,
-            block: back.block,
-            coreBlock: back.coreBlock,
-            factsGen: back.factsGen,
+            ...(pivot
+              ? {
+                  prompt,
+                  ridingRows: new Set(next.rode.map((row) => row.ts)),
+                  refs: next.refs,
+                }
+              : {}),
+            block: next.block,
+            coreBlock: next.coreBlock,
+            factsGen: next.factsGen,
           });
-          if (moved) await accountFactsMove(sid, back, evidenceContext);
+          if (selected) {
+            await noteHits(sid, next.rode, prompt);
+            if (obsolete()) return;
+          }
+          if (moved) await accountBlockMove(sid, next, evidenceContext);
           return;
         }
       }
@@ -966,19 +998,43 @@ export function createInjectionEpochs({
     return mems;
   }
 
+  // Earlier relevance may be repeated only while every line still stands: a
+  // visible stored row, a live session fact, or a line of the current block.
+  // Once a checked row leaves the current block, drop its historical copy.
+  // This can shorten the cached prefix, but avoids rerunning checks on tools.
+  const relevanceCheck = (sid: string | undefined, rows: Memory[]) => {
+    let live: Set<string> | undefined;
+    return (text: string): boolean => {
+      if (sid === undefined || postCompact.has(sid)) return false;
+      live ??= new Set([
+        "",
+        ...durableHeaders(),
+        // Externally verified rows can change verdict without a store edit.
+        ...rows
+          .filter((row) => !row.verify && !(row.ref && row.claim && row.klass))
+          .map(formatMemory),
+        ...renderFacts(sid).section.split("\n"),
+        ...(epoch.get(sid)?.block ?? "").split("\n"),
+      ]);
+      return text.split("\n").every((line) => live?.has(line));
+    };
+  };
+
   // Push each part in the original order. Accounting follows delivery so a
   // throwing host callback leaves request accounting unchanged.
   const deliver = async (
     sid: string | undefined,
     push: (text: string) => void,
     includeKnowledge = true,
-  ): Promise<void> => {
+    digestOnly = false,
+  ): Promise<(text: string) => boolean> => {
     const channel = includeKnowledge ? "system" : "user";
     const previousChannel = sid ? knowledgeChannels.get(sid) : undefined;
     if (sid) knowledgeChannels.set(sid, channel);
     const boundary =
       sid === undefined ? undefined : epoch.get(sid)?.frozenStoreAt;
     let ep: ReturnType<typeof epoch.get>;
+    let visible: Memory[] = [];
     // After an interruption only a fresh digest can ride. A second
     // compaction replaces the window even when there is still no prompt.
     for (let attempt = 0; ; attempt++) {
@@ -988,9 +1044,10 @@ export function createInjectionEpochs({
         sid !== undefined &&
         (latestPrompt.get(sid) !== turn || postCompact.get(sid) !== window);
       const rows = await loadInjectionRows(sid);
+      visible = rows.mems;
       if (interrupted()) continue;
-      if (attempt === 0 && sid !== undefined && turn) {
-        await refreshEpoch(sid, rows);
+      if (!digestOnly && attempt === 0 && sid !== undefined && turn) {
+        await refreshEpoch(sid, rows, !includeKnowledge);
         if (interrupted()) continue;
         ep = epoch.get(sid);
         if (ep) {
@@ -1036,21 +1093,68 @@ export function createInjectionEpochs({
       else if (ep) st.abstained++;
     }
     if (sid && previousChannel !== channel) await flushStatus(sid);
+    return relevanceCheck(sid, visible);
   };
 
   return {
     // Setup touches the LRU at the same points as identity/usage handling.
     touch: (sid: string): void => sessions.touch(sid),
-    async prompt(sid: string, text: string): Promise<void> {
+    async prompt(sid: string, text: string, id?: string): Promise<void> {
+      // Do not change a confirmed turn until the host actually sends
+      // its successor. A legacy host without messages still scores here.
+      const last = latestPrompt.get(sid);
+      if (id || last?.visible) {
+        const keys = waiting.get(sid) ?? new Map<string, Admission>();
+        const fingerprint = contentHash(text);
+        keys.set(id ? "id:" + id : "text:" + fingerprint, {
+          fingerprint,
+          length: text.length,
+        });
+        if (keys.size > 64) keys.delete(keys.keys().next().value!);
+        waiting.set(sid, keys);
+        if (last || postCompact.has(sid)) return;
+      }
       postCompact.delete(sid);
-      latestPrompt.set(sid, { text });
+      latestPrompt.set(sid, { text, id, visible: false });
       await refreshEpoch(sid);
     },
-    async resume(sid: string, text: string): Promise<boolean> {
-      if (latestPrompt.has(sid) || postCompact.has(sid)) return false;
-      latestPrompt.set(sid, { text });
-      await refreshEpoch(sid);
-      return true;
+    selectPrompt(sid: string, text: string, id?: string, marked = true) {
+      const last = latestPrompt.get(sid);
+      const keys = waiting.get(sid);
+      let key = id && "id:" + id;
+      if (!marked && keys?.size && (!key || !keys.has(key))) {
+        // A rebuilt history may omit or replace the original ID. Use the
+        // text only to recognize an admission, never to recover old bytes.
+        const fingerprint = contentHash(text);
+        key = [...keys].findLast(
+          ([, entry]) => entry.fingerprint === fingerprint,
+        )?.[0];
+      }
+      const admitted = key ? keys?.get(key) : undefined;
+      const fresh = admitted !== undefined;
+      if (key && fresh) keys?.delete(key);
+      if (keys?.size === 0) waiting.delete(sid);
+      if (fresh) postCompact.delete(sid);
+      const same =
+        last && ((!!id && id === last.id) || (!marked && last.text === text));
+      if (postCompact.has(sid) || (!marked && !fresh && !same))
+        return { current: () => false, digestOnly: true };
+      // Keep admission text stable when a host adds parts to the message.
+      if (admitted && text[admitted.length] === "\n") {
+        const prefix = text.slice(0, admitted.length);
+        if (contentHash(prefix) === admitted.fingerprint) text = prefix;
+      }
+      const turn = same ? last : { text, id, visible: true };
+      turn.visible = true;
+      latestPrompt.set(sid, turn);
+      return {
+        digestOnly: false,
+        fresh: marked && fresh,
+        resumed: marked && !last && !fresh,
+        current: () =>
+          latestPrompt.get(sid) === turn &&
+          epoch.get(sid)?.prompt === turn.text,
+      };
     },
     relevance(sid: string | undefined): string {
       return (

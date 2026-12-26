@@ -47,7 +47,7 @@ import {
   unrejectMemory,
   type MutationResult,
 } from "./mutate.ts";
-import { tombstones } from "../store/tombstones/tombstone.ts";
+import { figureMatchMode, tombstones } from "../store/tombstones/tombstone.ts";
 import { assertViewerWriteAllowed } from "./rejections.ts";
 import { preparePrivateFile } from "../core/permissions.ts";
 
@@ -533,6 +533,10 @@ async function loaded(): Promise<Record<string, unknown>> {
     })),
     blocked,
     deleted,
+    rejectionFigures: {
+      stale: rejections.filter((t) => figureMatchMode(t) !== "standard").length,
+      untracked: rejections.filter((t) => t.num === undefined).length,
+    },
     // the value-keyed rejections. Hashes and metadata only — the store
     // never held the prose, so there is nothing to reveal here either. The
     // sketch is omitted: it is matching machinery, not something a reader can

@@ -63,11 +63,17 @@ export const register: ToolRegister = (editor, deps) => {
           const rejected = res.rejectedOmitted.length
             ? ` Omitted ${res.rejectedOmitted.length} row(s) whose content a human rejected (ts: ${res.rejectedOmitted.join(", ")}); rejections are absolute — a human must lift the tombstone before any restore can bring them back.`
             : "";
+          const scope =
+            res.recreatedFor === "repo"
+              ? " The day file was missing. Undo covers only this repository's rows and global rows."
+              : res.recreatedFor === "global-only"
+                ? " The day file was missing. Undo covers only global rows for this session."
+                : "";
           const foreign = res.foreignPreserved
             ? ` Left ${res.foreignPreserved} row(s) belonging to other repositories untouched.`
             : "";
           return {
-            content: `Restored ${basename(res.target)} from ${res.mode} snapshot -> ${res.target}.${kept}${safety}${omitted}${rejected}${foreign}`,
+            content: `Restored ${basename(res.target)} from ${res.mode} snapshot -> ${res.target}.${scope}${kept}${safety}${omitted}${rejected}${foreign}`,
           };
         }
         const snaps = await listSnapshots();

@@ -131,8 +131,8 @@ test("memory_evidence answers from the caller's repository only", async () => {
     { sessionID: "ses-a", id: "probe3-read" },
   );
   const out = String((res as { content?: string }).content ?? "");
-  expect(out).toContain("A_PROBE3_OWN_RESULT");
-  expect(out).not.toContain("B_PROBE3_PRIVATE_RESULT");
+  expect(out).toContain("sid=ses-a");
+  expect(out).not.toContain("sid=ses-b");
 });
 
 // Probe 4: the merge reason is scrubbed in the evidence line but

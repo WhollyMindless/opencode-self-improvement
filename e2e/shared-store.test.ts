@@ -1,6 +1,4 @@
-// Independent OpenCode instances share durable rows through one store. These
-// scenarios pin the visibility and mutation contracts future harness adapters
-// must preserve; they do not claim that another harness is supported yet.
+// Independent OpenCode instances and a scripted host share one memory store.
 import {
   afterAll,
   afterEach,
@@ -11,15 +9,18 @@ import {
 } from "bun:test";
 import { rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { withTempStore } from "../test/helpers/temp-store.ts";
+import { TestHost } from "../test/simulator/host.ts";
 import {
-  REPO,
-  loadFailure,
-  makeGuest,
-  startFake,
-  turn,
   type Fake,
   type Guest,
+  loadFailure,
+  makeGuest,
+  REPO,
+  startFake,
+  turn,
 } from "./support/harness.ts";
+import { startServer } from "./support/server.ts";
 
 let fake: Fake;
 const guests: Guest[] = [];
@@ -80,9 +81,20 @@ function sharedGuests() {
   return { writer, peer, outsider };
 }
 
-async function run(g: Guest, steps: Record<string, unknown>[], prompt = QUERY) {
+async function run(
+  g: Guest,
+  steps: Record<string, unknown>[],
+  prompt = QUERY,
+  server?: string,
+) {
   fake.setSteps({ "SHARE::turn": [...steps, { content: "SHARE-DONE" }] });
-  const result = await turn(fake, g, `SHARE::turn ${prompt}`);
+  const result = await turn(
+    fake,
+    g,
+    `SHARE::turn ${prompt}`,
+    undefined,
+    server,
+  );
   expect(loadFailure(result)).toBeUndefined();
   expect(result.text()).toInclude("SHARE-DONE");
   expect(result.toolUses.every((use) => use.status === "completed")).toBe(true);
@@ -118,10 +130,13 @@ async function seed(writer: Guest) {
   ]);
 }
 
-async function recall(g: Guest) {
-  const result = await run(g, [
-    call("recall", "memory_recall", { query: QUERY }),
-  ]);
+async function recall(g: Guest, server?: string) {
+  const result = await run(
+    g,
+    [call("recall", "memory_recall", { query: QUERY })],
+    QUERY,
+    server,
+  );
   return result.outputs("memory_recall")[0];
 }
 
@@ -136,6 +151,97 @@ async function initialDeliveryText() {
     .map((message) => String(message.content))
     .join("\n");
 }
+
+describe("Feature: shared memory across harnesses", () => {
+  const store = withTempStore({ prefix: "osi-cross-host-" });
+
+  test("Scenario: a live OpenCode peer sees eligible scripted writes but not the author's session fact", async () => {
+    const peer = guest();
+    const outsider = guest();
+    for (const g of [peer, outsider]) {
+      g.memoryDir = store.memoryDir;
+      g.env.OPENCODE_MEMORY_DIR = store.memoryDir;
+    }
+    const writer = new TestHost("writer", {
+      directory: peer.projDir,
+      harness: "simulator",
+    });
+    const sessionFact =
+      "For this azurite deployment only, check the stale manifest on the orchid runner.";
+    const server = await startServer(peer);
+    try {
+      expect(await recall(peer, server.url)).toBe("No memories found");
+      await writer.start();
+      await writer.ground("author");
+      for (const row of [
+        { scope: "azurite", content: PROJECT },
+        { scope: "vermilion", content: GLOBAL, global: true },
+      ]) {
+        const result = await writer.invoke("author", "memory_remember", {
+          type: "learning",
+          status: "settled",
+          ...row,
+        });
+        expect(result.content).toBe(`Remembered: learning in ${row.scope}`);
+      }
+      const fact = await writer.invoke("author", "memory_remember", {
+        type: "context",
+        scope: "run",
+        content: sessionFact,
+        session: true,
+      });
+      expect(fact.content).toStartWith("Kept for this session only:");
+      expect(await writer.request("author", QUERY)).toInclude(sessionFact);
+      const sibling = await writer.request("sibling", QUERY);
+      expect(sibling).toInclude(PROJECT);
+      expect(sibling).not.toInclude(sessionFact);
+
+      const foreign = await run(outsider, [
+        call("recall", "memory_recall", { query: QUERY }),
+        call("foreign", "memory_forget", {
+          type: "learning",
+          scope: "azurite",
+          reason: "Testing repository isolation",
+        }),
+      ]);
+      for (const text of [
+        foreign.outputs("memory_recall")[0],
+        await initialDeliveryText(),
+      ]) {
+        expect(text).not.toInclude(PROJECT);
+        expect(text).toInclude(GLOBAL);
+        expect(text).not.toInclude(sessionFact);
+      }
+      expect(foreign.outputs("memory_forget")[0]).toBe(
+        "No memories found for learning in azurite",
+      );
+
+      // The original server sees both writes even after the foreign deletion attempt.
+      const shared = await recall(peer, server.url);
+      for (const text of [shared, await initialDeliveryText()]) {
+        expect(text).toInclude(PROJECT);
+        expect(text).toInclude(GLOBAL);
+        expect(text).not.toInclude(sessionFact);
+      }
+      await run(
+        peer,
+        [],
+        "Explain tessellation in abstract geometry.",
+        server.url,
+      );
+      const unrelated = await initialDeliveryText();
+      expect(unrelated).not.toInclude(PROJECT);
+      expect(unrelated).not.toInclude(GLOBAL);
+      expect(unrelated).not.toInclude(sessionFact);
+    } finally {
+      try {
+        await writer.close();
+      } finally {
+        await server.stop();
+      }
+    }
+  }, 240_000);
+});
 
 describe("Feature: shared memory across independent host instances", () => {
   test("Scenario: project visibility and global visibility still obey selection", async () => {

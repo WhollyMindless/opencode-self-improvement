@@ -133,6 +133,8 @@ export interface GateContext {
   // the GATE-4 ambiguity rule: it embeds no refs and has no completion-gate
   // evidence by construction, but is still evaluated by GATE-1/2/3.
   trusted?: boolean;
+  // Exact command rows derived from the same screened package.json as this write.
+  packageCommands?: ReadonlySet<string>;
   // ts of the row this write replaces, when the caller is an update. GATE-3
   // excludes it from rivalry: the update IS the sanctioned supersession, so it
   // must never be blocked as a conflict with the row it is about to supersede.
@@ -367,9 +369,8 @@ export function orderRuleEnabled(
   );
 }
 
-// The order-shape predicate: three narrow, subject-keyed patterns, each a
-// shape the benchmark's order row carried. Deliberately not mood matching —
-// observations carry modals about the code all the time ("the tuple must
+// The order-shape predicate recognizes three kinds of work instruction.
+// Observations carry modals about the code all the time ("the tuple must
 // have exactly three elements"), so the verdict pattern keys on the work
 // words and the imperative pattern only fires at a sentence head. Rephrased
 // verdicts outside the patterns still store; the append-only case bank
@@ -382,8 +383,13 @@ const ORDER_PATTERNS: ReadonlyArray<[string, RegExp]> = [
     "verdict",
     /\b(?:fix|solution|patch|change)\b[^.!?;,\n]*\b(?:must|should)\b/i,
   ],
-  // A sentence-head imperative: do not / never / always.
   ["imperative", /(?:^\s*|[\n.!?;]\s*)(?:do not|never|always)\b/i],
+  // A bare line break can wrap an observation such as "type guards keep
+  // the implementation limited to numbers". Require punctuation mid-text.
+  [
+    "imperative",
+    /(?:^|[.!?;])\s*keep\s+(?:the|this)\s+(?:implementation|patch|fix)\s+(?:confined|limited|scoped)\s+to\b/i,
+  ],
   // A directive verb mid-sentence, where the head pattern cannot see it.
   ["directive", /\b(?:do not|don't|must not)\s+(?:extend|apply|use)\b/i],
 ];
@@ -891,8 +897,25 @@ export async function runWriteGate(
   // the scan; the row an update replaces is never a contender.
   const floor = conflictProne ? CONFLICT_OVERLAP_FLOOR : OVERLAP_FLOOR;
   const contenders = !conflictProne ? live : canon ? [] : divergent;
+  // Shared wording can make distinct scripts look like rephrasings. Require
+  // both rows to match the current manifest, even on a forced re-run.
+  const packageCommands =
+    ctx.trusted &&
+    candidate.type === "pattern" &&
+    ctx.packageCommands?.has(candidate.content)
+      ? ctx.packageCommands
+      : undefined;
   let rival: { m: Memory; score: number } | undefined;
   for (const m of contenders) {
+    if (
+      packageCommands?.has(m.content) &&
+      m.content !== candidate.content &&
+      writeAt.ok &&
+      m.repo === (writeAt.scope?.key ?? "global") &&
+      m.tags?.includes("init") &&
+      m.tags.includes("package.json")
+    )
+      continue;
     const score = jaccard(tokens(candidate.content), tokens(m.content));
     if (score >= floor && (!rival || score > rival.score)) rival = { m, score };
   }
@@ -929,7 +952,10 @@ export async function runWriteGate(
       match_ch: probe.vetoed.tombstone.ch,
       score: probe.vetoed.score,
       differs: probe.vetoed.differs,
-      action: "allow_different_fact",
+      action:
+        probe.vetoed.differs === "figure_grammar"
+          ? "allow_unverified"
+          : "allow_different_fact",
       chain,
     });
   }

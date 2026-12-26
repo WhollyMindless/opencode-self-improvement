@@ -13,7 +13,14 @@
 // preparation failure is never a provider refusal; the opaque shape pins the
 // fail-closed rule: an unclassifiable error stays in capture_threw and never
 // suspends.
-import { afterEach, beforeEach, expect, setSystemTime, test } from "bun:test";
+import {
+  afterEach,
+  beforeEach,
+  expect,
+  setSystemTime,
+  spyOn,
+  test,
+} from "bun:test";
 import {
   appendFileSync,
   existsSync,
@@ -31,6 +38,7 @@ import {
 import { guarded } from "../../src/core/hooks.ts";
 import { evidenceDir } from "../../src/core/config/paths.ts";
 import { formatLine, parseLine } from "../../src/core/logfmt/format.ts";
+import * as publish from "../../src/core/logfmt/publish.ts";
 import { resetState, session } from "../../src/core/state.ts";
 import { dateStr } from "../../src/core/time.ts";
 import type { MemoryCaptureHost } from "../../src/host/capture.ts";
@@ -38,6 +46,7 @@ import { setRepoScope } from "../../src/identity/repokey.ts";
 import { createSessionContext } from "../../src/identity/session-context.ts";
 import {
   configureAutoCapture,
+  rememberRefusal,
   resetCaptureCooldowns,
   resetCaptureRefusals,
   resetTurnCadenceState,
@@ -46,6 +55,7 @@ import { captureHealth } from "../../src/status/metrics.ts";
 import { captureLines } from "../../src/status/report.ts";
 import { loadAll } from "../../src/store/files/load.ts";
 import { isActive } from "../../src/store/model/predicates.ts";
+import { droppedEvidenceWrites } from "../../src/telemetry/record.ts";
 import { removeStore } from "../helpers/remove-store.ts";
 
 const QUOTA =
@@ -106,6 +116,7 @@ function fixture(
   // host's readTranscript once, before any provider call.
   read?: () => Promise<typeof transcript>,
   guard = guarded,
+  lookup?: Pick<MemoryCaptureHost, "defaultModel" | "defaultModelSource">,
 ): Fixture {
   const dir = join(root, "project");
   mkdirSync(dir, { recursive: true });
@@ -115,6 +126,7 @@ function fixture(
   );
   const calls: Array<{ model: { providerID: string; id: string } }> = [];
   const host: MemoryCaptureHost = {
+    ...lookup,
     subscribedEvents: ["turn-finished"],
     // eslint-disable-next-line require-yield
     async *turnEndEvents(): AsyncGenerator<never> {},
@@ -296,6 +308,11 @@ const CASE_BANK = [
   },
   { id: "transcript-prep-error", escapes: false },
   ...PROVIDER_CASES,
+  {
+    id: "lost-quota-refusal",
+    escapes: true,
+    control: "unclassifiable-error",
+  },
 ] as const;
 
 test("the case bank can say both things", () => {
@@ -345,6 +362,53 @@ test("a quota refusal is recorded under its own reason and suspends the session"
     expect(lines[0]).toContain("quota_exhausted");
     expect(lines[0]).not.toContain("capture_threw");
   } finally {
+    await f.cleanup();
+  }
+});
+
+// Row: lost-quota-refusal. When the refusal append fails, only the finish
+// tells status why attempts stopped. The lost-write counter lacks the reason.
+test("status names the quota suspension when the refusal write fails", async () => {
+  setSystemTime(new Date("2026-01-01T12:00:00Z"));
+  const sid = "ses-lost-quota";
+  const f = fixture({ captureEveryNTurns: 1 }, async () => {
+    throw new Error(QUOTA);
+  });
+  const append = publish.appendLog;
+  const spy = spyOn(publish, "appendLog").mockImplementation(
+    async (file, line) => {
+      const row = parseLine(line);
+      if (
+        row?.sid === sid &&
+        row.ev === "auto_capture_refused" &&
+        row.reason === "quota_exhausted"
+      )
+        throw new Error("simulated refusal append failure");
+      return append(file, line);
+    },
+  );
+  try {
+    recordSessionModel(sid, FREE_TIER);
+    await f.drive(sid, 1);
+    expect(f.calls).toEqual([{ model: FREE_TIER }]);
+    // Drive another turn beyond the transient backoff in the same UTC log.
+    setSystemTime(new Date(Date.now() + 6 * 60_000));
+    await f.drive(sid, 1);
+    expect(f.calls).toHaveLength(1);
+    expect(droppedEvidenceWrites()).toMatchObject({
+      dropped: 1,
+      lastEvent: "auto_capture_refused",
+      lastError: "simulated refusal append failure",
+    });
+    expect(refusalReasons()).toEqual([]);
+    const [line] = statusLines();
+    expect(line).toContain("quota_exhausted");
+    expect(line).toContain("capture is off for this session");
+    expect(
+      evidenceFields().filter((x) => x.ev === "auto_capture_finish"),
+    ).toMatchObject([{ sid, reason: "quota_exhausted" }]);
+  } finally {
+    spy.mockRestore();
     await f.cleanup();
   }
 });
@@ -474,6 +538,99 @@ test("a model switch resumes attempts for the session", async () => {
     expect(f.calls[1]?.model).toEqual({ providerID: "paid", id: "pro" });
     expect(refusalReasons()).toEqual(["quota_exhausted", "quota_exhausted"]);
   } finally {
+    await f.cleanup();
+  }
+});
+
+const PAID = { providerID: "paid", id: "pro" };
+
+function refusingHost(sessionModel?: MemoryCaptureHost["defaultModel"]) {
+  return fixture(
+    { captureEveryNTurns: 1 },
+    async () => {
+      throw new Error(QUOTA);
+    },
+    undefined,
+    guarded,
+    {
+      defaultModelSource: sessionModel ? "session" : "host_default",
+      defaultModel: sessionModel ?? (() => PAID),
+    },
+  );
+}
+
+test("registry eviction lifts an inherited suspension onto the host default", async () => {
+  const sid = "ses-refusal-evicted";
+  const f = refusingHost();
+  try {
+    recordSessionModel(sid, FREE_TIER);
+    await f.drive(sid, 1);
+    for (let i = 0; i < 2000; i++) recordSessionModel(`other-${i}`, FREE_TIER);
+    await f.drive(sid, 1);
+    expect(f.calls).toEqual([{ model: FREE_TIER }]);
+
+    // Only the registry churns. The session never selected the default.
+    recordSessionModel("overflow", FREE_TIER);
+    await f.drive(sid, 2);
+    expect(f.calls).toEqual([{ model: FREE_TIER }, { model: PAID }]);
+    const starts = evidenceFields().filter(
+      (e) => e.ev === "auto_capture_start",
+    );
+    expect(starts.map((e) => e.model_source)).toEqual([
+      "session",
+      "host_default",
+    ]);
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test("a malformed hook leaves a stale ref suppressing the changed session model", async () => {
+  const sid = "ses-refusal-stale";
+  let live = FREE_TIER;
+  const f = refusingHost(() => live);
+  try {
+    recordSessionModel(sid, live);
+    await f.drive(sid, 1);
+    live = PAID;
+    recordSessionModel(sid, { ...live, id: " " });
+    await f.drive(sid, 3);
+    expect(f.calls).toEqual([{ model: FREE_TIER }]);
+    recordSessionModel(sid, live);
+    await f.drive(sid, 2);
+    expect(f.calls).toEqual([{ model: FREE_TIER }, { model: PAID }]);
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test("refusal cap evicts the oldest suspension for one retry before re-suspending", async () => {
+  const sid = "ses-refusal-oldest";
+  const f = refusingHost();
+  try {
+    await f.drive(sid, 1);
+    // Fill through the same writer without thousands of model calls and log writes.
+    const entry = {
+      ref: "paid/pro",
+      reason: "quota_exhausted" as const,
+      at: Date.now(),
+    };
+    for (let i = 1; i <= 2000; i++) rememberRefusal(`other-${i}`, entry);
+    await f.drive(sid, 1);
+    expect(f.calls).toHaveLength(1);
+
+    rememberRefusal("overflow", entry);
+    await f.drive("other-1000", 1);
+    expect(f.calls).toHaveLength(1);
+    await f.drive(sid, 1);
+    expect(f.calls).toEqual([{ model: PAID }, { model: PAID }]);
+    await f.drive(sid, 2);
+    expect(f.calls).toHaveLength(2);
+    expect(refusalReasons()).toEqual(["quota_exhausted", "quota_exhausted"]);
+    await f.drive("other-999", 1);
+    expect(f.calls).toHaveLength(3);
+  } finally {
+    resetCaptureRefusals();
     await f.cleanup();
   }
 });
