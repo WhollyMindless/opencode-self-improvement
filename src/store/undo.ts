@@ -119,6 +119,9 @@ export interface RestoreResult {
   // verbatim (appended at the end) in every mode. Admin restores
   // report 0 — there is no foreign reader.
   foreignPreserved: number;
+  // A missing day file was recreated within this reader's scope. Never
+  // infer this notice from the presence of private rows in the snapshot.
+  recreatedFor?: "repo" | "global-only";
 }
 
 // Rows are keyed by their ts= field; unparseable lines key on the whole line.
@@ -274,13 +277,13 @@ async function restoreResolvedSnapshot(
       // Identity before the first read of `target` here: everything published
       // below derives from what this read sees (logfmt.ts handoverRename).
       const since = await fileIdentity(target);
-      let current = "";
+      let current: string | undefined;
       try {
         current = await readFile(target, "utf8");
       } catch (err) {
         if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err;
       }
-      const curLines = rows(current);
+      const curLines = rows(current ?? "");
       // Deliberate deletions are read inside the lock too, so a forget that
       // finished just before this restore is honoured.
       const audited =
@@ -412,6 +415,9 @@ async function restoreResolvedSnapshot(
       return {
         target,
         restored: true,
+        ...(current === undefined && reader.kind !== "admin"
+          ? { recreatedFor: reader.kind }
+          : {}),
         mode,
         safety,
         concurrentAdded,
