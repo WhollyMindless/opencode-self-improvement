@@ -7,6 +7,7 @@ import {
   mkdirSync,
   mkdtempSync,
   realpathSync,
+  renameSync,
   rmSync,
   symlinkSync,
   writeFileSync,
@@ -215,6 +216,8 @@ test("local Git origins respect the filesystem and isolate recall across case si
   if (foldsCase) {
     expect(other.key).toBe(owner.key);
     expect(owner.key).toBe(old);
+    renameSync(upper, upper + ".offline");
+    expect(resolveRepo(owner.path).key).toBe(old);
     return;
   }
   expect(owner.key).not.toBe(other.key);
@@ -224,6 +227,14 @@ test("local Git origins respect the filesystem and isolate recall across case si
     expect(
       isVisibleTo({ repo: old, repoPath: owner.path }, { kind: "repo", scope }),
     ).toBe(scope === owner);
+  }
+  expect(clone(upper.slice(0, -4), "short-name").key).toBe(owner.key);
+  if (process.platform !== "win32") {
+    mkdirSync(join(root, "Team", "child"));
+    symlinkSync(join(root, "Team", "child"), join(peer.path, "link"), "dir");
+    git(root, "init", "-q", "--bare", join(peer.path, "app.git"));
+    git(peer.path, "remote", "set-url", "origin", "link/../app.git");
+    expect(resolveRepo(peer.path).key).toBe(owner.key);
   }
   git(peer.path, "remote", "set-url", "origin", "../Team/app.git");
   expect(resolveRepo(peer.path).key).toBe(owner.key);

@@ -17,7 +17,7 @@
 // everywhere — which keeps every upgrade non-breaking.
 import { createHash } from "node:crypto";
 import { lstatSync, realpathSync, statSync } from "node:fs";
-import { isAbsolute, resolve } from "node:path";
+import { dirname, isAbsolute, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { runCommandSync } from "../core/runtime/proc.ts";
 import { SESSION_CAP } from "../core/lru.ts";
@@ -170,6 +170,31 @@ export function normalizeDirPath(p: string): string {
   return r || "/";
 }
 
+// Probe the nearest available path so disconnecting an origin doesn't
+// change the key on a folding volume. Check parents too, since a folding
+// leaf can still have case-sensitive ancestors.
+function foldsLocalOrigin(path: string): boolean {
+  let actual = statOrNull(path);
+  while (!actual) {
+    const parent = dirname(path);
+    if (parent === path) break;
+    path = parent;
+    actual = statOrNull(path);
+  }
+  const fold = isCaseInsensitivePath(path);
+  if (fold === null)
+    return process.platform === "win32" || process.platform === "darwin";
+  if (!fold || !actual) return false;
+  // Avoid expansions such as ß to SS, which are different filenames.
+  const upper = path.replace(/./gu, (c) =>
+    c.toUpperCase().length === c.length ? c.toUpperCase() : c,
+  );
+  return [path.toLowerCase(), upper].every((spelling) => {
+    const st = statOrNull(spelling);
+    return st?.dev === actual.dev && st.ino === actual.ino;
+  });
+}
+
 // A local origin is relative to its worktree. Keep hosted URLs and scp
 // syntax on the existing transport-independent path.
 function originIdentity(remote: string, worktree: string): string {
@@ -183,7 +208,14 @@ function originIdentity(remote: string, worktree: string): string {
   } else if (!isAbsolute(remote) && /^[^/]+:/.test(remote)) {
     return normalizeRemote(remote);
   } else {
-    local = resolve(worktree, remote);
+    // POSIX resolves symlinks before a following "..". path.resolve
+    // would erase that part of the origin before the filesystem sees it.
+    local =
+      process.platform === "win32"
+        ? resolve(worktree, remote)
+        : isAbsolute(remote)
+          ? remote
+          : `${worktree}/${remote}`;
   }
 
   // A remote can name a Windows network share. Do not make filesystem
@@ -191,23 +223,10 @@ function originIdentity(remote: string, worktree: string): string {
   if (process.platform === "win32" && /^[\\/]{2}/.test(local))
     return normalizeRemote(remote);
 
-  // Preserve old keys on folding filesystems. A case-insensitive leaf can
-  // have case-sensitive parents, so check the entire spelling as well.
-  if (isCaseInsensitivePath(local)) {
-    const actual = statOrNull(local);
-    const folded = statOrNull(local.toLowerCase());
-    const upper = statOrNull(local.toUpperCase());
-    if (
-      actual &&
-      folded &&
-      upper &&
-      actual.dev === folded.dev &&
-      actual.ino === folded.ino &&
-      actual.dev === upper.dev &&
-      actual.ino === upper.ino
-    )
-      return normalizeRemote(remote);
-  }
+  // Git accepts a missing suffix when only the .git directory exists.
+  if (!statOrNull(local) && statOrNull(local + ".git")?.isDirectory())
+    local += ".git";
+  if (foldsLocalOrigin(local)) return normalizeRemote(remote);
   // Namespace BOTH spellings, including the lowercase one. Otherwise the
   // old shared key would grant one repository access to the other's rows.
   try {
