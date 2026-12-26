@@ -5,6 +5,7 @@ import type { LifecycleHandlers } from "../../src/host/lifecycle.ts";
 import { resolveRepo, sessionDirFirm } from "../../src/identity/repokey.ts";
 import { setupMemory } from "../../src/runtime/setup.ts";
 import { appendMemory } from "../../src/store/files/append.ts";
+import { loadAll } from "../../src/store/files/load.ts";
 import { readEvidenceLog } from "../helpers/logfmt.ts";
 import { withTempStore } from "../helpers/temp-store.ts";
 import { TestHost } from "../simulator/host.ts";
@@ -306,6 +307,57 @@ for (const change of ["none", "method", "attached"] as const) {
       expect(content).toContain("OWN_PRIVATE");
       expect(content).not.toContain("SETUP_PRIVATE");
     } finally {
+      await runtime.dispose();
+    }
+  });
+}
+
+for (const first of ["answers", "fails", "finds nothing"] as const) {
+  test(`a write waits for its own repository when an early lookup ${first}`, async () => {
+    const setup = join(store.root, "setup");
+    const own = join(store.root, "own");
+    mkdirSync(setup);
+    mkdirSync(own);
+    const d = new TestHost("early", { directory: setup });
+    const started = Promise.withResolvers<void>();
+    const answer = Promise.withResolvers<string | undefined>();
+    let calls = 0;
+    d.host.tools.directories.fromSession = async () => {
+      if (++calls === 1) {
+        started.resolve();
+        return answer.promise;
+      }
+      return own;
+    };
+    const register = d.host.lifecycle.register;
+    d.host.lifecycle.register = async (handlers) => {
+      const registration = await register(handlers);
+      handlers.identity({ sessionID: "writer" });
+      await started.promise;
+      return registration;
+    };
+    const runtime = await d.start();
+    try {
+      const write = d.invoke("writer", "memory_remember", {
+        type: "context",
+        scope: "archive",
+        status: "open",
+        content:
+          "The archive rollout will evaluate retention policies before the next deployment.",
+      });
+      await Bun.sleep(20);
+      expect(calls).toBe(1);
+      expect(await loadAll()).toHaveLength(0);
+      if (first === "fails") answer.reject(new Error("unavailable"));
+      else answer.resolve(first === "answers" ? own : undefined);
+      await write;
+      expect(calls).toBe(first === "answers" ? 1 : 2);
+      expect((await loadAll()).map((row) => row.repoPath)).toEqual([
+        resolveRepo(own).path,
+      ]);
+      expect(sessionDirFirm("writer")).toBe(own);
+    } finally {
+      answer.resolve(own);
       await runtime.dispose();
     }
   });

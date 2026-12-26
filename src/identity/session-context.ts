@@ -108,44 +108,56 @@ export function createSessionContext(
   // Bumped once registration returns. A host can change its methods, or attach
   // an API behind them, without replacing the port.
   let epoch = 0;
-  // A read that outlives registration still answers for its own method. If the
-  // host changed that method, the answer cannot replace a firm binding.
-  const accepts = (
-    source: SessionDirectories,
-    started: number,
-    unchanged: () => boolean,
+  // At most one read per session and current method runs at a time.
+  interface Lookup {
+    started: number;
+    current: () => boolean;
+    done: Promise<void>;
+  }
+  function lookUp(
+    pending: Map<string, Lookup>,
+    method: keyof SessionDirectories,
     sid: string,
-  ) =>
-    source === directories &&
-    (started === epoch || !sessionDirFirm(sid) || unchanged());
-  const messageBindings = new Map<string, Promise<void>>();
+  ): Promise<void> {
+    const source = directories;
+    let read: SessionDirectories[typeof method] | null = null;
+    const lookup: Lookup = {
+      started: epoch,
+      current: () =>
+        source === directories && (read === null || source[method] === read),
+      // Published below before the host is called: concurrent callers must
+      // await this identity source rather than fall through to a provisional one.
+      done: Promise.resolve().then(async () => {
+        try {
+          read = source[method];
+          const dir = await read?.call(source, sid);
+          // A method the host replaced during registration no longer speaks
+          // for the session; its replacement is asked instead.
+          if (
+            dir !== undefined &&
+            (lookup.started === epoch || lookup.current())
+          )
+            rememberSessionDir(sid, dir);
+        } catch {
+          // no lookup on this host, or an unknown session: stay unbound
+        } finally {
+          if (pending.get(sid) === lookup) pending.delete(sid);
+        }
+      }),
+    };
+    pending.set(sid, lookup);
+    return lookup.done;
+  }
+  const messageBindings = new Map<string, Lookup>();
   async function bindSessionFromMessages(
     sid: string | undefined,
   ): Promise<void> {
     if (!sid || sid === "?" || sessionDirFirm(sid)) return;
     const pending = messageBindings.get(sid);
-    if (pending) return pending;
-    // Publish the promise before invoking the host: concurrent callers must
-    // await this identity source rather than fall through to a provisional one.
-    const source = directories;
-    const started = epoch;
-    const binding = Promise.resolve().then(async () => {
-      try {
-        const read = source.fromTranscript;
-        const dir = await read?.call(source, sid);
-        const unchanged = () => source.fromTranscript === read;
-        if (dir !== undefined && accepts(source, started, unchanged, sid))
-          rememberSessionDir(sid, dir);
-      } catch {
-        // no context access or host error: the event stream still binds later
-      }
-    });
-    messageBindings.set(sid, binding);
-    try {
-      await binding;
-    } finally {
-      if (started === epoch) messageBindings.delete(sid);
-    }
+    if (!pending) return lookUp(messageBindings, "fromTranscript", sid);
+    await pending.done;
+    // A miss from before registration returned says nothing about the host now.
+    if (pending.started !== epoch) return bindSessionFromMessages(sid);
   }
 
   // Serve-host reality (recorded on 2.1.4 `serve --service`): the plugin
@@ -159,15 +171,16 @@ export function createSessionContext(
   const apiBindOrder = new SessionLru(SESSION_CAP, (evicted) =>
     apiBindTried.delete(evicted),
   );
-  const apiBindings = new Map<string, Promise<void>>();
-  // Neither a miss nor a pending read from before registration may stand in
-  // for a lookup after it. Keep firm bindings.
+  const apiBindings = new Map<string, Lookup>();
+  // Keep a pending read whose method the host kept, and drop the others so the
+  // new method is asked. Misses are forgotten; firm bindings stand.
   function useRegisteredDirectories(port: SessionDirectories) {
     directories = port;
     epoch++;
-    messageBindings.clear();
-    apiBindings.clear();
     apiBindTried.clear();
+    for (const pending of [messageBindings, apiBindings])
+      for (const [sid, lookup] of pending)
+        if (!lookup.current()) pending.delete(sid);
   }
 
   async function bindSessionFromApi(sid: string | undefined): Promise<void> {
@@ -175,29 +188,15 @@ export function createSessionContext(
     // An event may already be fetching this row. Join it before consulting
     // the completed-attempt cache, which also records attempts still in flight.
     const pending = apiBindings.get(sid);
-    if (pending) return pending;
+    if (pending) {
+      await pending.done;
+      if (pending.started !== epoch) return bindSessionFromApi(sid);
+      return;
+    }
     if (apiBindTried.has(sid)) return;
     apiBindTried.add(sid);
     apiBindOrder.touch(sid);
-    const source = directories;
-    const started = epoch;
-    const binding = Promise.resolve().then(async () => {
-      try {
-        const read = source.fromSession;
-        const dir = await read?.call(source, sid);
-        const unchanged = () => source.fromSession === read;
-        if (dir !== undefined && accepts(source, started, unchanged, sid))
-          rememberSessionDir(sid, dir);
-      } catch {
-        // no session.get on this host (or unknown session): stay unbound
-      }
-    });
-    apiBindings.set(sid, binding);
-    try {
-      await binding;
-    } finally {
-      if (started === epoch) apiBindings.delete(sid);
-    }
+    return lookUp(apiBindings, "fromSession", sid);
   }
 
   // Identity must resolve BEFORE a row is stamped or a read is partitioned:

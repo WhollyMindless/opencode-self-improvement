@@ -20,6 +20,8 @@ import { type LoadedPlugin, loadPlugin, withTempStore } from "../harness.ts";
 const store = withTempStore({ prefix: "osi-pending-identity-" });
 const nextTurn = () => new Promise<void>((resolve) => setImmediate(resolve));
 
+type Port = Parameters<typeof createSessionContext>[0];
+
 describe("pending session identity", () => {
   let a: string;
   let b: string;
@@ -146,7 +148,6 @@ describe("pending session identity", () => {
   describe.each(["same port", "new port"] as const)(
     "after registration on the %s",
     (kind) => {
-      type Port = Parameters<typeof createSessionContext>[0];
       function setup(early: Port) {
         const port = { ...early };
         const identity = createSessionContext(port, {
@@ -261,7 +262,7 @@ describe("pending session identity", () => {
     const sid = "ses-second-caller";
     const old = parked(undefined);
     const current = parked(b);
-    const port: Parameters<typeof createSessionContext>[0] = {
+    const port: Port = {
       fromSession: async () => old.value,
     };
     const identity = createSessionContext(port, {
@@ -289,22 +290,47 @@ describe("pending session identity", () => {
     expect(sessionDirFirm(sid)).toBe(b);
   });
 
-  test("a changed method's late answer still binds an unresolved session", async () => {
+  test("a replaced method's late answer cannot stop its replacement being asked", async () => {
     const sid = "ses-late-changed";
-    const old = parked(b);
-    const port: Parameters<typeof createSessionContext>[0] = {
-      fromSession: async () => old.value,
-    };
+    const old = parked(a);
+    const port: Port = { fromSession: async () => old.value };
     const identity = createSessionContext(port, {
       instanceDir: a,
       liveRoot: a,
     });
     const event = track(identity.bindSessionFromApi(sid));
     await old.started;
-    port.fromSession = async () => undefined;
+    port.fromSession = async () => b;
     identity.useRegisteredDirectories(port);
     old.release();
     await event;
+    expect(sessionDirFirm(sid)).toBeUndefined();
+    await identity.bindSessionIdentity(sid);
+    expect(sessionDirFirm(sid)).toBe(b);
+  });
+
+  test("a caller waiting on one method ignores the other's replaced answer", async () => {
+    const sid = "ses-late-other";
+    const row = parked(a);
+    const transcript = parked(undefined);
+    const port: Port = {
+      fromTranscript: async () => transcript.value,
+      fromSession: async () => row.value,
+    };
+    const identity = createSessionContext(port, {
+      instanceDir: a,
+      liveRoot: a,
+    });
+    const event = track(identity.bindSessionFromApi(sid));
+    const early = track(identity.bindSessionIdentity(sid));
+    await Promise.all([row.started, transcript.started]);
+    port.fromSession = async () => b;
+    identity.useRegisteredDirectories(port);
+    const later = track(identity.bindSessionIdentity(sid));
+    row.release();
+    await event;
+    transcript.release();
+    await Promise.all([early, later]);
     expect(sessionDirFirm(sid)).toBe(b);
   });
 
@@ -327,6 +353,127 @@ describe("pending session identity", () => {
     row.release();
     await event;
     expect(sessionDirFirm(sid)).toBe(b);
+  });
+
+  test.each(["fromTranscript", "fromSession"] as const)(
+    "callers after registration share an early %s the host kept",
+    async (method) => {
+      const sid = "ses-kept";
+      const early = parked(b);
+      let calls = 0;
+      const port = {
+        [method]: async () => {
+          calls++;
+          return early.value;
+        },
+      };
+      const identity = createSessionContext(port, {
+        instanceDir: a,
+        liveRoot: a,
+      });
+      const callers = [track(identity.bindSessionIdentity(sid))];
+      await early.started;
+      identity.useRegisteredDirectories(port);
+      let settled = 0;
+      for (let i = 0; i < 3; i++)
+        callers.push(
+          track(identity.bindSessionIdentity(sid).then(() => void settled++)),
+        );
+      await nextTurn();
+      expect(settled).toBe(0);
+      expect(sessionDir(sid)).toBeUndefined();
+      early.release();
+      await Promise.all(callers);
+      expect(calls).toBe(1);
+      expect(sessionDirFirm(sid)).toBe(b);
+    },
+  );
+
+  test.each([
+    ["fromTranscript", false],
+    ["fromTranscript", true],
+    ["fromSession", false],
+    ["fromSession", true],
+  ] as const)(
+    "an early %s that finds nothing (throw=%s) is asked once more",
+    async (method, fail) => {
+      const sid = "ses-asked-again";
+      const early = parked<string | undefined>(undefined, fail);
+      const again = parked(b);
+      let calls = 0;
+      const port = {
+        [method]: async () => (calls++ ? again : early).value,
+      };
+      const identity = createSessionContext(port, {
+        instanceDir: a,
+        liveRoot: a,
+      });
+      const event =
+        method === "fromSession" && track(identity.bindSessionFromApi(sid));
+      const first = track(identity.bindSessionIdentity(sid));
+      await early.started;
+      identity.useRegisteredDirectories(port);
+      const second = track(identity.bindSessionIdentity(sid));
+      const third = track(identity.bindSessionIdentity(sid));
+      await nextTurn();
+      expect(calls).toBe(1);
+      early.release();
+      await again.started;
+      await nextTurn();
+      expect(sessionDir(sid)).toBeUndefined();
+      again.release();
+      await Promise.all([event, first, second, third]);
+      expect(calls).toBe(2);
+      expect(sessionDirFirm(sid)).toBe(b);
+    },
+  );
+
+  test("a stalled lookup on a replaced port does not hold up a caller", async () => {
+    const sid = "ses-stalled-port";
+    const stalled = parked(b);
+    const identity = createSessionContext(
+      { fromSession: async () => stalled.value },
+      { instanceDir: a, liveRoot: a },
+    );
+    track(identity.bindSessionFromApi(sid));
+    await stalled.started;
+    identity.useRegisteredDirectories({});
+    await identity.bindSessionIdentity(sid);
+    expect(sessionDir(sid)).toBe(a);
+  });
+
+  test("a port that builds a new function on every read still answers", async () => {
+    const early = parked(b);
+    let calls = 0;
+    const port = {
+      get fromSession() {
+        return async () => (calls++ ? b : early.value);
+      },
+    };
+    const identity = createSessionContext(port, {
+      instanceDir: a,
+      liveRoot: a,
+    });
+    const caller = track(identity.bindSessionIdentity("ses-rebuilt"));
+    await early.started;
+    identity.useRegisteredDirectories(port);
+    early.release();
+    await caller;
+    expect(sessionDirFirm("ses-rebuilt")).toBe(b);
+    await identity.bindSessionIdentity("ses-rebuilt-later");
+    expect(sessionDirFirm("ses-rebuilt-later")).toBe(b);
+  });
+
+  test("a finished transcript miss is asked again at the next prompt", async () => {
+    let calls = 0;
+    const identity = createSessionContext(
+      { fromTranscript: async () => (calls++ ? b : undefined) },
+      { instanceDir: a, liveRoot: a },
+    );
+    await identity.bindSessionIdentity("ses-next-prompt");
+    expect(sessionDir("ses-next-prompt")).toBe(a);
+    await identity.bindSessionIdentity("ses-next-prompt");
+    expect(sessionDirFirm("ses-next-prompt")).toBe(b);
   });
 
   test("an API attached behind an unchanged method is found after an early miss", async () => {

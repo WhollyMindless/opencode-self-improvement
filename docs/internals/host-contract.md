@@ -154,9 +154,10 @@ must be callable if supplied. Directory lookup and identity events are independe
 Some hosts attach APIs or replace `tools.directories` during registration.
 Once registration returns, setup requires a callable `dispose` and checks the
 current directory port and its optional methods. Session lookups keep using
-that validated object. Firm bindings from before that point stand. A miss or
-pending lookup cannot block a new one, even on an unchanged port, so a host may
-see a second lookup for the same session. Setup also validates all non-capture
+that validated object. Firm bindings from before that point stand. A lookup
+still pending on a method the host kept is awaited, and asked once more if it
+finds nothing. Answers from a replaced method are ignored and its replacement
+is asked at the next prompt or tool call. Setup also validates all non-capture
 declarations before starting capture or recording startup.
 A failed lookup check or declaration mismatch releases the registration.
 The contract provides no rollback for commands or tools already installed.
