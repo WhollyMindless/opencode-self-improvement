@@ -1,3 +1,4 @@
+import { channel } from "node:diagnostics_channel";
 import type { MemoryCaptureHost } from "opencode-self-improvement/host";
 import { forModel, parseCaptureOptions } from "./capture-options.ts";
 import type { PluginCtx } from "./context.ts";
@@ -5,6 +6,10 @@ import { captureSessionID } from "./observations.ts";
 import { sessionModelFromRow } from "./identity.ts";
 import { parseGenerateSampling } from "opencode-self-improvement/host";
 import { decodeTranscript } from "./transcript.ts";
+
+// Publish only the request identity at the final SDK boundary. No prompt,
+// response, error or SDK arguments cross the diagnostic channel.
+const dispatch = channel("opencode-self-improvement:inference:dispatch");
 
 // ---- capture trigger vocabulary -------------------------------------
 // Single source of truth for capture subscriptions. Both turn-end events were
@@ -100,20 +105,26 @@ export function createOpenCodeCapture(
               input.signal.throwIfAborted();
             }
             if (locked || match) {
-              if (!session?.generate)
+              const generate = session?.generate;
+              if (typeof generate !== "function")
                 throw new Error(
                   "session.generate unavailable for capture sampling",
                 );
-              out = await session.generate(
+              dispatch.publish(input.signal);
+              out = await generate.call(
+                session,
                 { sessionID: input.sessionID, prompt: input.prompt },
                 options,
               );
             } else {
-              if (!bounded?.text)
+              const text = bounded?.text;
+              if (typeof text !== "function")
                 throw new Error(
                   "generate.text unavailable for bounded capture",
                 );
-              out = await bounded.text(
+              dispatch.publish(input.signal);
+              out = await text.call(
+                bounded,
                 { model: input.model, prompt: input.prompt },
                 options,
               );
