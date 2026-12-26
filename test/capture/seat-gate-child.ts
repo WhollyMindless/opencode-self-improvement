@@ -26,8 +26,8 @@
 //   OSI_CHILD_TIMEOUT_MS (captureRequestTimeoutMs),
 //   OSI_CHILD_CADENCE (captureEveryNTurns, default 1 — enables the retry loop),
 //   OSI_CHILD_RETRIES (turn receipts to fire after the first pass; 0 = stop),
-//   OSI_CHILD_RETRY_GAP_MS, OSI_CHILD_CRASH_AFTER_MS (SIGKILL self this many
-//   ms into the model call), OSI_CHILD_DEADLINE_MS,
+//   OSI_CHILD_RETRY_GAP_MS, OSI_CHILD_CRASH_ON_START (SIGKILL on entry
+//   to the fake model call), OSI_CHILD_DEADLINE_MS,
 //   OSI_CHILD_STARTUP_DELAY_MS (repro seam: sleep this long before the first
 //   act, to reproduce a slow-startup run deterministically; 0 = off).
 // OPENCODE_MEMORY_DIR / OPENCODE_COMMANDS_DIR point at the test's mkdtemp
@@ -42,7 +42,7 @@ const sid = process.env.OSI_CHILD_SID ?? "ses-child";
 const eventsFile = process.env.OSI_CHILD_EVENTS ?? "";
 const holdMs = Number(process.env.OSI_CHILD_HOLD_MS ?? "500");
 const repoDir = process.env.OSI_CHILD_REPO ?? process.cwd();
-const crashAfterMs = Number(process.env.OSI_CHILD_CRASH_AFTER_MS ?? "0");
+const crashOnStart = process.env.OSI_CHILD_CRASH_ON_START === "1";
 const retries = Number(process.env.OSI_CHILD_RETRIES ?? "0");
 const retryGapMs = Number(process.env.OSI_CHILD_RETRY_GAP_MS ?? "300");
 const deadlineMs = Number(process.env.OSI_CHILD_DEADLINE_MS ?? "10000");
@@ -249,10 +249,9 @@ const host = {
     passStarted = true;
     const modelTag = `${input.model.providerID}/${input.model.id}`;
     logEvent("start", modelTag);
-    if (crashAfterMs > 0) {
-      // A crash the gate must survive: no cleanup, no release, no end event.
-      setTimeout(() => process.kill(process.pid, "SIGKILL"), crashAfterMs);
-    }
+    // Crash before yielding. A timer can lose to the request deadline,
+    // letting normal cleanup release the claim we meant to orphan.
+    if (crashOnStart) process.kill(process.pid, "SIGKILL");
     try {
       await new Promise((resolve) => setTimeout(resolve, holdMs));
       input.signal.throwIfAborted();
