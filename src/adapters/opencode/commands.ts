@@ -4,7 +4,7 @@
 // (write-if-missing; never overwrites a user's edits). Failures are swallowed —
 // a missing command degrades to "ask the model to call the tool".
 import { existsSync } from "node:fs";
-import { mkdir } from "node:fs/promises";
+import { mkdir, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join } from "node:path";
 import { readMemoryCommand } from "opencode-self-improvement/host";
@@ -24,7 +24,8 @@ export async function ensureCommand(name: string): Promise<string | null> {
     if (existsSync(target)) return null;
     const text = await readMemoryCommand(name);
     await mkdir(dirname(target), { recursive: true });
-    await Bun.write(target, text);
+    // Another loader or editor may have created the file during the awaits.
+    await writeFile(target, text, { flag: "wx" });
     return target;
   } catch {
     return null;

@@ -31,6 +31,16 @@ afterEach(() => {
 });
 
 describe("ensureInitCommand", () => {
+  test("concurrent installers claim a new file only once", async () => {
+    const results = await Promise.all([
+      ensureCommand("repo-init"),
+      ensureCommand("repo-init"),
+    ]);
+    expect(results.filter(Boolean)).toEqual([
+      join(commandsDirPath, "repo-init.md"),
+    ]);
+  });
+
   test.each(["override", "xdg", "relative", "empty", "unset"])(
     "installs both commands once in an isolated home (%s)",
     (mode) => {
