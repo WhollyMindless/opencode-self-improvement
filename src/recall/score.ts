@@ -164,17 +164,23 @@ export function fileKeyMatches(
 // Drop standalone modifiers only when there is another subject. Keep
 // identifiers such as relevant.ts and literal questions like "what is relevance".
 export function proseQuery(term: string): string {
-  const ids = term.match(IDENTIFIER) ?? [];
-  if (
-    !ids.some(isRelevanceModifier) ||
-    !ids.some(
-      (id) =>
-        !isRelevanceModifier(id) &&
-        words(id).some((w) => !QUERY_STOPWORDS.has(w)),
-    )
-  )
-    return term;
-  return term.replace(IDENTIFIER, (id) => (isRelevanceModifier(id) ? " " : id));
+  const ids = queryIdentifiers(term);
+  if (!ids.some(isRelevanceModifier)) return term;
+  const hasSubject = ids.some(
+    (id) =>
+      !isRelevanceModifier(id) &&
+      words(id).some((w) => !QUERY_STOPWORDS.has(w)),
+  );
+  // Explicit recall ranks whitespace-delimited terms. Don't leave a comma
+  // or parentheses behind as a separate ranking term.
+  return term.replace(/\S+/g, (part) => {
+    const tokens = queryIdentifiers(part);
+    if (tokens.length === 1 && isRelevanceModifier(tokens[0]!))
+      return hasSubject ? "" : tokens[0]!.replace(/\.+$/, "");
+    return hasSubject
+      ? part.replace(IDENTIFIER, (id) => (isRelevanceModifier(id) ? " " : id))
+      : part;
+  });
 }
 
 export function queryIdentifiers(term: string): string[] {

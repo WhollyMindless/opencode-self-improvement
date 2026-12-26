@@ -338,12 +338,16 @@ describe("memory_recall with the gate", () => {
   });
 
   test("literal relevance questions keep their subject with or without an alias", async () => {
-    const subject = mem("Relevance cutoff is adjustable.");
+    const subject = mem("Relevance cutoff controls recall.");
     const alias = mem("Nightly canary check", { kw: ["relevance"] });
     seed(subject, alias);
     const loaded = await loadPlugin(root);
     try {
-      for (const prompt of ["what is relevance", "relevant relevance"]) {
+      for (const prompt of [
+        "what is relevance",
+        "What is relevance?",
+        "relevant relevance",
+      ]) {
         const out = await loaded.tool.memory_recall!.execute({ query: prompt });
         for (const row of [subject, alias]) {
           expect(out).toContain(row.content);
@@ -357,12 +361,18 @@ describe("memory_recall with the gate", () => {
 
   test("modifiers do not change ranking or remove a punctuated exact alias", async () => {
     const command = mem("Run tests with bun test.");
-    const distractor = mem("The relevant tests live elsewhere.");
+    const distractor = mem("Old relevant tests, now (removed): elsewhere.");
     const alias = mem("Use database three", { kw: ["redis"] });
     seed(command, distractor, alias);
     const loaded = await loadPlugin(root);
     try {
-      for (const query of ["fix tests", "fix relevant tests"]) {
+      for (const query of [
+        "fix tests",
+        "fix relevant tests",
+        "fix relevant, tests",
+        "fix (relevant) tests",
+        "fix relevant: tests",
+      ]) {
         expect(
           await loaded.tool.memory_recall!.execute({ query, limit: 1 }),
         ).toContain(command.content);
