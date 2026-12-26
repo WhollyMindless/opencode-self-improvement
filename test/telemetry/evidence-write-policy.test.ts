@@ -22,6 +22,7 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readFileSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -238,7 +239,7 @@ test("a credential-shaped path in a dropped write is scrubbed before it is kept"
   }
 });
 
-test("the console line and the failure receipt render one failure the same way", async () => {
+test("capture warnings and evidence expose only the reason for a provider failure", async () => {
   const loaded = await loadPlugin(root, {
     autoCapture: true,
     captureModel: "fake/model",
@@ -290,14 +291,13 @@ test("the console line and the failure receipt render one failure the same way",
   const receipt = readEvidenceLog().find(
     (l) => l.ev === "auto_capture_refused" && l.reason === "capture_threw",
   );
-  // Neither channel may carry the credential, and neither carries the stack:
-  // the message is the only thing either surface renders.
-  expect(line).not.toContain(token);
-  expect(line).toContain("[redacted]");
-  // One computation feeds both, so the console tail and the receipt field are
-  // the same string — the cap is whatever that one place applies, here and there.
-  expect(line.slice(prefix.length)).toBe(String(receipt?.error));
-  expect(String(receipt?.error).length).toBeLessThanOrEqual(200);
+  expect(line).toBe(prefix + "capture_threw");
+  expect(receipt?.error).toBeUndefined();
+  const raw = readFileSync(join(evidenceDir(), dateStr() + ".logfmt"), "utf8");
+  expect(raw).not.toContain("provider rejected");
+  expect(raw).not.toContain(token);
+  expect(warned.join("\n")).not.toContain("provider rejected");
+  expect(warned.join("\n")).not.toContain(token);
 });
 
 test("the mirrored failure text is scrubbed, capped and unthrowable", () => {
