@@ -7,7 +7,7 @@ README points here rather than repeating the table.
 
 | Problem | Fix |
 | --- | --- |
-| STORE shows `N malformed` | A daily file has a `ts=` that is not a valid ISO instant (typically a hand-edit). Every reader skips those rows; fix the `ts=` or restore the file with `memory_undo`. |
+| STORE shows `N malformed` or `N loaded without a content field` | The reader skips rows missing `ts`, `type` or `scope` and rows with invalid timestamps. A missing `content` field loads as empty for compatibility. An explicit `content=""` does not trigger the warning. Preserve a copy of the store before inspecting or repairing the affected file. |
 | Stray `*.logfmt.lock` or `*.tmp` in the store | Write bookkeeping left by an older release; safe to delete while nothing is writing. Current releases leave `.store-lock.<file>.sqlite` beside each store file and `.store-batch.<name>.sqlite`: coordination state, holding no rows, one file per lock, safe to delete while nothing is writing. |
 | `/repo-init` missing from the command list | The self-install couldn't write to `~/.config/opencode/commands/`. Create it and restart, or ask the model to "init memory for this repo" — the same tool. |
 | `memory_init` rejects a call naming `mode` | The code-graph integration was removed (#231) and the tool schema refuses unknown arguments — drop `mode` from the call. Stamps written by older versions (their text carries `graph=`/`mode=`) still read fine; no re-init is forced. |
