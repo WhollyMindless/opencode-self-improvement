@@ -35,9 +35,10 @@ export function createSessionContext(
   // A detached method on the same port can still supply a better stand-in
   // than the setup directory. Never wait on it to admit a write.
   const pendingStandIns = new Map<string, Set<Lookup>>();
+  const awaitingStandIn = (sid: string) =>
+    pendingStandIns.has(sid) && !sessionDirFirm(sid);
   function targetFor(sid?: string): ReturnType<typeof writeTarget> {
-    if (sid && pendingStandIns.has(sid) && !sessionDirFirm(sid))
-      return { ok: false, sid };
+    if (sid && awaitingStandIn(sid)) return { ok: false, sid };
     return writeTarget(sid);
   }
 
@@ -129,7 +130,8 @@ export function createSessionContext(
   interface Lookup {
     started: number;
     samePort: (port: SessionDirectories) => boolean;
-    stopTranscript?: () => void;
+    firstReader?: boolean;
+    retry?: ReturnType<typeof Promise.withResolvers<undefined>>;
     current: (port: SessionDirectories) => boolean;
     done: Promise<"replaced" | undefined>;
   }
@@ -137,17 +139,12 @@ export function createSessionContext(
     pending: Map<string, Lookup>,
     method: keyof SessionDirectories,
     sid: string,
-    retryAfterRow = false,
   ): Lookup {
     let source = directories;
     let read: SessionDirectories[typeof method] | null = null;
-    // Only a repeat after a row miss can yield to a concurrent answer.
-    // An original transcript still takes precedence over an event lookup.
-    const stop = retryAfterRow ? Promise.withResolvers<undefined>() : undefined;
     const lookup: Lookup = {
       started: epoch,
       samePort: (port) => source === port,
-      stopTranscript: stop && (() => stop.resolve(undefined)),
       current: (port) =>
         source === port && (read === null || source[method] === read),
       // Published below before the host is called: concurrent callers must
@@ -156,23 +153,35 @@ export function createSessionContext(
         try {
           if (epoch === 0) source = liveDirectories();
           read = source[method];
-          const result = read?.call(source, sid);
-          const dir = await (stop
-            ? Promise.race([result, stop.promise])
-            : result);
+          const dir = await read?.call(source, sid);
           if (dir === undefined) return;
+          // A firm row released every waiter on this retry. Its late
+          // transcript must not replace the directory those callers used.
+          if (
+            lookup.retry &&
+            !lookup.firstReader &&
+            pending.get(sid) !== lookup
+          )
+            return;
           // Before registration returns, the host can already have replaced
           // the port or method even though the epoch has not changed.
           const live = liveDirectories();
           if ((epoch > 0 && lookup.started === epoch) || lookup.current(live)) {
             rememberSessionDir(sid, dir);
-            // A concurrent row lookup can finish while a caller is retrying
-            // the transcript. Release that wait and ignore its late result.
-            if (method === "fromSession")
-              messageBindings.get(sid)?.stopTranscript?.();
+            pendingStandIns.delete(sid);
+            if (method === "fromSession") {
+              const transcript = messageBindings.get(sid);
+              if (transcript?.retry) {
+                transcript.retry.resolve(undefined);
+                if (!transcript.firstReader) messageBindings.delete(sid);
+              }
+            }
             return;
           }
-          if (source === live) bindSessionStandIn(sid, dir);
+          if (source === live) {
+            bindSessionStandIn(sid, dir);
+            pendingStandIns.delete(sid);
+          }
           if (epoch === 0) {
             if (method === "fromSession") apiBindTried.delete(sid);
             return "replaced" as const;
@@ -196,8 +205,18 @@ export function createSessionContext(
   async function askTranscript(sid: string, retryAfterRow: boolean) {
     const lookup =
       messageBindings.get(sid) ??
-      lookUp(messageBindings, "fromTranscript", sid, retryAfterRow);
-    return (await lookup.done) ?? lookup.started;
+      lookUp(messageBindings, "fromTranscript", sid);
+    // Only a caller repeating a transcript after a row miss can yield to
+    // a concurrent row. A first reader sharing the call keeps precedence.
+    if (!retryAfterRow) {
+      lookup.firstReader = true;
+      return (await lookup.done) ?? lookup.started;
+    }
+    lookup.retry ??= Promise.withResolvers<undefined>();
+    return (
+      (await Promise.race([lookup.done, lookup.retry.promise])) ??
+      lookup.started
+    );
   }
 
   // Serve-host reality (recorded on 2.1.4 `serve --service`): the plugin
@@ -285,6 +304,7 @@ export function createSessionContext(
     useRegisteredDirectories,
     gateContext,
     ownerlessWriter,
+    awaitingStandIn,
     refuseOwnerlessWrite,
     toolIds,
     bindSessionFromApi,

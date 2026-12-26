@@ -501,43 +501,57 @@ describe("pending session identity", () => {
     expect(sessionDirFirm(sid)).toBe(b);
   });
 
-  test("a firm row releases a caller waiting on a second transcript", async () => {
-    const sid = "ses-overlap";
-    const row = parked(undefined);
-    const late = parked(a);
-    let transcripts = 0;
-    let rows = 0;
-    const port: Port = {
-      fromTranscript: async () =>
-        ++transcripts === 3 ? late.value : undefined,
-      fromSession: async () => (rows++ ? b : row.value),
-    };
-    const identity = createSessionContext(port, {
-      instanceDir: a,
-      liveRoot: a,
-    });
-    let returned = false;
-    const first = track(
-      identity.bindSessionIdentity(sid).then(() => {
-        returned = true;
-      }),
-    );
-    await row.started;
-    identity.useRegisteredDirectories(port);
-    const second = track(identity.bindSessionIdentity(sid));
-    await nextTurn();
-    row.release();
-    await late.started;
-    await second;
-    await nextTurn();
-    expect(sessionDirFirm(sid)).toBe(b);
-    expect(returned).toBe(true);
-    expect([transcripts, rows]).toEqual([3, 2]);
-    late.release();
-    await first;
-    await nextTurn();
-    expect(sessionDirFirm(sid)).toBe(b);
-  });
+  test.each([false, true])(
+    "a firm row releases only transcript retries (first reader joins: %s)",
+    async (join) => {
+      const sid = "ses-overlap";
+      const row = parked(undefined);
+      const late = parked(a);
+      const firm = parked(b);
+      let transcripts = 0;
+      let rows = 0;
+      const port: Port = {
+        fromTranscript: async () =>
+          ++transcripts === 3 ? late.value : undefined,
+        fromSession: async () => (rows++ ? firm.value : row.value),
+      };
+      const identity = createSessionContext(port, {
+        instanceDir: a,
+        liveRoot: a,
+      });
+      let returned = false;
+      const first = track(
+        identity.bindSessionIdentity(sid).then(() => {
+          returned = true;
+        }),
+      );
+      await row.started;
+      identity.useRegisteredDirectories(port);
+      const second = track(identity.bindSessionIdentity(sid));
+      await nextTurn();
+      row.release();
+      await Promise.all([late.started, firm.started]);
+      let joined = false;
+      const fresh = join
+        ? track(
+            identity.bindSessionIdentity(sid).then(() => {
+              joined = true;
+            }),
+          )
+        : undefined;
+      firm.release();
+      await second;
+      await nextTurn();
+      expect(sessionDirFirm(sid)).toBe(b);
+      expect(returned).toBe(true);
+      expect([transcripts, rows]).toEqual([3, 2]);
+      expect(joined).toBe(false);
+      late.release();
+      await Promise.all([first, fresh]);
+      await nextTurn();
+      expect(sessionDirFirm(sid)).toBe(join ? a : b);
+    },
+  );
 
   test("an event after registration asks again when the lookup it joined missed", async () => {
     const sid = "ses-event-joined";
@@ -630,6 +644,32 @@ describe("pending session identity", () => {
     current.release();
     await caller;
     expect(sessionDir(sid)).toBe(b);
+  });
+
+  test("one detached answer permits writes while another lookup is still pending", async () => {
+    const sid = "ses-two-detached";
+    const row = parked(b);
+    const transcript = parked(undefined);
+    const port: Port = {
+      fromSession: async () => row.value,
+      fromTranscript: async () => transcript.value,
+    };
+    const identity = createSessionContext(port, {
+      instanceDir: a,
+      liveRoot: a,
+    });
+    const event = track(identity.bindSessionFromApi(sid));
+    track(identity.bindSessionIdentity(sid));
+    await Promise.all([row.started, transcript.started]);
+    port.fromSession = async () => undefined;
+    port.fromTranscript = async () => undefined;
+    identity.useRegisteredDirectories(port);
+    await identity.bindSessionIdentity(sid);
+    expect(identity.ownerlessWriter(sid)).toBe(sid);
+    row.release();
+    await event;
+    expect(sessionDir(sid)).toBe(b);
+    expect(identity.ownerlessWriter(sid)).toBeNull();
   });
 
   test.each(["miss", "reject", "firm"] as const)(

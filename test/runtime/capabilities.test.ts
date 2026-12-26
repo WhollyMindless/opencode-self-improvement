@@ -425,11 +425,15 @@ for (const first of ["answers", "fails", "finds nothing"] as const) {
 
 for (const change of ["removed", "replaced"] as const) {
   test(`a pending ${change} session method cannot send a write to the setup repository`, async () => {
+    const sid = `writer-${change}`;
     const setup = join(store.root, "setup");
     const own = join(store.root, "own");
     mkdirSync(setup);
     mkdirSync(own);
-    const d = new TestHost("early", { directory: setup });
+    const d = new TestHost("early", {
+      directory: setup,
+      options: { autoCapture: true },
+    });
     const started = Promise.withResolvers<void>();
     const answer = Promise.withResolvers<string>();
     const port = d.host.tools.directories;
@@ -440,7 +444,7 @@ for (const change of ["removed", "replaced"] as const) {
     const register = d.host.lifecycle.register;
     d.host.lifecycle.register = async (handlers) => {
       const registration = await register(handlers);
-      handlers.identity({ sessionID: "writer" });
+      handlers.identity({ sessionID: sid });
       await started.promise;
       if (change === "removed") delete port.fromSession;
       else port.fromSession = async () => undefined;
@@ -449,7 +453,7 @@ for (const change of ["removed", "replaced"] as const) {
     const runtime = await d.start();
     try {
       const remember = () =>
-        d.invoke("writer", "memory_remember", {
+        d.invoke(sid, "memory_remember", {
           type: "context",
           scope: "archive",
           status: "open",
@@ -459,12 +463,61 @@ for (const change of ["removed", "replaced"] as const) {
       const result = await remember();
       expect(result.content).toContain("no resolvable repository");
       expect(await loadAll()).toHaveLength(0);
+      const repo = resolveRepo(setup);
+      await appendMemory({
+        type: "context",
+        scope: "planning",
+        status: "open",
+        content: "Keep the rollout plan with the deployment checklist.",
+        repo: repo.key,
+        repoPath: repo.path,
+      });
+      const forgotten = await d.invoke(sid, "memory_forget", {
+        type: "context",
+        scope: "planning",
+        reason: "obsolete",
+      });
+      expect(await loadAll()).toHaveLength(1);
+      expect(forgotten.content).toContain("no resolvable repository");
+      const restore = await d.invoke(sid, "memory_undo", {
+        snapshot: "snapshot.jsonl",
+      });
+      expect(restore.content).toContain("no resolvable repository");
+      const merge = await d.invoke(sid, "memory_merge_review", {
+        loser: "a",
+        survivor: "b",
+        reason: "duplicate",
+      });
+      expect(merge.content).toContain("no resolvable repository");
+      let capture: Promise<void> | undefined;
+      await d.emit("compact", {
+        sessionID: sid,
+        transcript: [
+          {
+            role: "user",
+            text: "Verify the archived deployment checklist and retention policy before publication. ".repeat(
+              5,
+            ),
+          },
+        ],
+        captureStarted: (work) => {
+          capture = work;
+        },
+      });
+      expect(capture).toBeDefined();
+      await capture;
+      expect(d.generation.calls).toHaveLength(0);
+      expect(
+        readEvidenceLog().some((row) => row.ev === "auto_capture_refused"),
+      ).toBe(true);
       answer.resolve(own);
       await new Promise<void>((resolve) => setImmediate(resolve));
       await remember();
-      expect((await loadAll()).map((row) => row.repoPath)).toEqual([
-        resolveRepo(own).path,
-      ]);
+      expect(
+        (await loadAll())
+          .filter((row) => row.scope === "archive")
+          .map((row) => row.repoPath),
+      ).toEqual([resolveRepo(own).path]);
     } finally {
       answer.resolve(own);
       await runtime.dispose();
