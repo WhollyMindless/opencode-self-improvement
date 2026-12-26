@@ -91,3 +91,12 @@ Three limits on that guarantee, stated plainly because they are privacy limits.
 3. On Windows the plugin changes no ACLs; privacy there depends entirely on the directory's existing ACL.
 
 A store root that is itself a symlink is refused; configure its real directory instead. Ancestors outside the store are left as they are.
+
+## Undo snapshots
+
+Each snapshot is written to a private temporary file in `snapshots/`. Only after
+the write succeeds does a hard link give the copy its final undo name. If another
+writer already used that name, the next timestamp is tried. The filesystem must
+support hard links. If publication fails, the snapshot writer returns the error.
+A process killed during the copy can leave a `.snapshot-*.tmp` file. Undo ignores
+these files. Publication alone cannot detect damage already in the source file.
