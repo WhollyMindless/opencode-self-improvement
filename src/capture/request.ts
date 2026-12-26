@@ -63,6 +63,21 @@ export function createCaptureRequest(
         controller.signal.removeEventListener("abort", onAbort);
       }
     },
+    /** Admission may defer early. The original request deadline still bounds all work. */
+    async waitForAdmission<T>(
+      owner: Promise<T>,
+      budgetMs: number,
+    ): Promise<T | null> {
+      let deadline: ReturnType<typeof setTimeout> | undefined;
+      try {
+        const expired = new Promise<null>((resolve) => {
+          deadline = setTimeout(() => resolve(null), budgetMs);
+        });
+        return await this.run(() => Promise.race([owner, expired]));
+      } finally {
+        clearTimeout(deadline);
+      }
+    },
     finish() {
       clearTimeout(timer);
       cancellation?.removeEventListener("abort", cancel);
