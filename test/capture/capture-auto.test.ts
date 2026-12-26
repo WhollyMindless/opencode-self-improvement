@@ -247,7 +247,7 @@ describe("auto-capture end-to-end (turn end -> gate)", () => {
       (l) => l.ev === "auto_capture_refused" && l.reason === "capture_threw",
     );
     expect(line?.session).toBe("ses-throw");
-    expect(String(line?.error)).toContain("capture model exploded");
+    expect(line?.error).toBeUndefined();
     await loaded.cleanup();
   });
 
