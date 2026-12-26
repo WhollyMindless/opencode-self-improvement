@@ -26,6 +26,7 @@ import { captureCost } from "../../src/status/metrics.ts";
 import type { StatusPayload, StoreCounts } from "../../src/status/payload.ts";
 import { renderMemoryReport } from "../../src/status/report.ts";
 import { loadPlugin } from "../harness.ts";
+import { holdCaptureDeadline } from "../helpers/capture-deadline.ts";
 import { readEvidenceLog as evidence, sleep } from "../helpers/logfmt.ts";
 import { removeStore } from "../helpers/remove-store.ts";
 import { waitFor } from "../helpers/wait-for.ts";
@@ -345,14 +346,21 @@ describe("capture bills its own call end-to-end", () => {
     loaded.capture.context.messages = [
       { role: "user", content: `rebuild the release ${"detail".repeat(60)}` },
     ];
-    loaded.capture.events.push({
-      type: "session.execution.succeeded",
-      data: { sessionID: "ses-disposed" },
-    });
-    await waitFor(() => loaded.capture.generate.calls.length === 1, {
-      boundMs: 3000,
-    });
-    await loaded.cleanup();
+    // Slow preparation must not use up the request before the model is called.
+    const deadline = holdCaptureDeadline(1000);
+    try {
+      loaded.capture.events.push({
+        type: "session.execution.succeeded",
+        data: { sessionID: "ses-disposed" },
+      });
+      await waitFor(() => loaded.capture.generate.calls.length === 1, {
+        boundMs: 3000,
+      });
+      deadline.expire();
+      await loaded.cleanup();
+    } finally {
+      deadline.restore();
+    }
     release();
     await sleep(150);
     expect(
