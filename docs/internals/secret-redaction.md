@@ -22,8 +22,10 @@ see the limits below.
 
 ## Covered patterns
 
-OpenAI `sk-`, GitHub `ghp_` / `gho_` / `github_pat_`, Slack `xoxb-` / `xoxp-`,
-AWS `AKIA`, Google `AIza`, bearer tokens containing digits, PEM private-key
+OpenAI `sk-`, GitHub `ghp_` / `gho_` / `ghu_` / `ghs_` / `ghr_` / `github_pat_`,
+GitLab `glpat-`, npm `npm_`, Stripe `sk_live_` / `sk_test_` / `rk_live_` /
+`rk_test_`, Slack `xoxb-` and its siblings plus `xapp-`, AWS `AKIA` / `ASIA`,
+Google `AIza`, three-part JWTs, bearer tokens containing digits, PEM private-key
 blocks, and high-entropy values assigned to names ending in `_KEY`, `_TOKEN`,
 `_SECRET` or `_PASSWORD` (plus `password`).
 
@@ -36,6 +38,7 @@ blocks, and high-entropy values assigned to names ending in `_KEY`, `_TOKEN`,
   a version string, an identifier carrying a digit — from being blanked wherever
   it follows a name ending in `_KEY`, `_TOKEN`, `_SECRET` or `_PASSWORD`, which
   is why it is a floor rather than a number to lower in passing.
+- A password inside a URL, such as a database connection string, is stored as written.
 - Credential-shaped `scope`, `tags` or `issue` metadata is rejected rather than
   silently rewritten.
 - `memory_remember` still replies `Remembered` when content was redacted, so the
