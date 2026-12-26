@@ -27,14 +27,9 @@
 // job whose declared environment did not reach the child is a broken
 // harness, not a correct platform answering differently, so that one
 // shape asserts, in its own test, with a failure message naming the env
-// line. The contract belongs to the CI job, so the gate runs where
-// GITHUB_ACTIONS is set; a box that refuses link creation records the
-// gate as a skip, because there `ln -s` places nothing whatever the env
-// says, and that is a capability, not a broken harness. Everything
-// else is printed for the log and read by a human. Windows-only: on POSIX
-// the whole file skips and the suite is untouched. Nothing here imports
-// store code; the probe touches only its own temp directories, and it
-// registers no filesystem effects outside a running test.
+// line. GitHub Actions requires native link creation. Local Windows
+// runs report permission failures and skip the CI gate. The shared
+// prerequisite probe uses its own temporary directory.
 import { describe, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import {
@@ -49,32 +44,10 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { canPlaceSymlink } from "../helpers/certificate-prerequisites.ts";
 
 const IS_WINDOWS = process.platform === "win32";
 const IN_CI_JOB = !!process.env["GITHUB_ACTIONS"];
-
-/**
- * Can this box place a real symlink at all? Probed once with
- * fs.symlinkSync: where link creation is refused, `ln -s` under
- * nativestrict fails too, so the harness gate has nothing to measure.
- */
-const CAN_PLACE_SYMLINK = (() => {
-  if (!IS_WINDOWS) return false;
-  const dir = mkdtempSync(join(tmpdir(), "osi-probe-736-cap-"));
-  try {
-    const target = join(dir, "target");
-    const link = join(dir, "link");
-    writeFileSync(target, "x");
-    try {
-      symlinkSync(target, link);
-      return lstatSync(link).isSymbolicLink();
-    } catch {
-      return false;
-    }
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
-})();
 
 /** What `ln -s target link` left at the link path under `env`. */
 function lnShape(
@@ -173,7 +146,7 @@ describe.skipIf(!IS_WINDOWS)("windows identity probe (PROBE-736)", () => {
         // MSYS stripped — the shape of a job that never set it.
         ["msys-removed", envNoMsys],
       ];
-      report("symlinkCapable", CAN_PLACE_SYMLINK);
+      report("symlinkCapable", canPlaceSymlink);
       for (const [label, env] of cases) {
         report(`ln.${label}.msysSeen`, env["MSYS"] ?? "unset");
         const r = lnShape(target, join(dir, `link-${label}`), env);
@@ -191,16 +164,9 @@ describe.skipIf(!IS_WINDOWS)("windows identity probe (PROBE-736)", () => {
     }
   });
 
-  // The one gate in this file, and it is the harness contract rather than
-  // platform behaviour: the test-windows job declares
-  // MSYS: winsymlinks:nativestrict (.github/workflows/ci.yml:115-116) so
-  // the R7 swapper's `ln -s` places the symlink the race names — without
-  // it `ln -s` exits 0 leaving a regular file carrying the target's bytes,
-  // the tick marker still counts, and R7 proves nothing. The declared
-  // environment reaching the child is what is under test, so the gate runs
-  // in the CI job; on a box that refuses link creation `ln -s` places
-  // nothing under any env, so the gate is a recorded skip there.
-  test.skipIf(!IN_CI_JOB || !CAN_PLACE_SYMLINK)(
+  // R7 explicitly sets nativestrict. Separately check that the CI job
+  // passes its own MSYS setting to a child without any override.
+  test.skipIf(!IN_CI_JOB)(
     "ln -s under the job env places a real symlink",
     () => {
       const dir = mkdtempSync(join(tmpdir(), "osi-probe-736-gate-"));
@@ -209,6 +175,10 @@ describe.skipIf(!IS_WINDOWS)("windows identity probe (PROBE-736)", () => {
         writeFileSync(target, "probe-target-bytes\n");
         const msysSeen = process.env["MSYS"] ?? "unset";
         const r = lnShape(target, join(dir, "link"), { ...process.env });
+        if (r.exit === 127)
+          throw new Error(
+            `The Windows CI identity check needs ln on PATH. ${r.stderr}`,
+          );
         const cause =
           msysSeen === "unset"
             ? "MSYS did not reach this process: the declared environment " +
@@ -219,10 +189,8 @@ describe.skipIf(!IS_WINDOWS)("windows identity probe (PROBE-736)", () => {
           r.shape,
           `ln -s under the job env placed "${r.shape}", not a symlink. ` +
             `${cause}. .github/workflows/ci.yml:115-116 declares ` +
-            `MSYS: winsymlinks:nativestrict for the test-windows job, and ` +
-            `R7's symlink race only means what it says when that declared ` +
-            `environment reached the child — restore the env line or fix ` +
-            `how the job passes it.`,
+            `MSYS: winsymlinks:nativestrict for the test-windows job. ` +
+            `Check that the job passes that setting to child processes.`,
         ).toBe("symlink");
       } finally {
         rmSync(dir, { recursive: true, force: true });

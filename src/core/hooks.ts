@@ -32,13 +32,16 @@ export async function guarded(
   // inside its own catch. Omitted, the contract is untouched: every
   // swallowed failure is mirrored.
   reportable?: () => boolean,
+  // A fixed warning keeps private messages out of the console while the
+  // failure reporter can still identify the original error class.
+  warningCode?: string,
 ): Promise<void> {
   try {
     await fn();
   } catch (err) {
     console.warn(
       `[opencode-self-improvement] ${name} hook failed (ignored):`,
-      safeErrorMessage(err),
+      warningCode ?? safeErrorMessage(err),
     );
     // The console line is the primary trace and stays either way; only the
     // store write is gated. A predicate that throws reports, so a broken
