@@ -16,9 +16,10 @@ The plugin ships a TUI half (`@opencode/plugin/tui`) that loads automatically.
   how much of the budget it uses), **CACHE** (busts this session and the measured
   cache-served share of prompt tokens), **INJECTED BLOCK** (the verbatim block, or
   an explicit abstention), **RECENT BLOCKED WRITES** (with gate reasons), **STORE**
-  (active / superseded / open / scopes, plus `malformed` when a row's `ts` is not
-  a valid ISO instant — those rows are skipped by every reader). Keys: `r`
-  refresh, `f` fullscreen.
+  (active / superseded / open / scopes). The `malformed` count covers skipped
+  rows with a missing `ts`, `type` or `scope` or an invalid timestamp. STORE
+  separately counts rows loaded without a `content` field. Press `r` to refresh
+  or `f` for fullscreen.
 - **Block toast** when a write is refused (`notifyBlocked: false` to silence).
 
 ## Desktop / web / IDE
