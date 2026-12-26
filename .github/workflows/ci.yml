@@ -208,6 +208,8 @@ jobs:
           "$HOME/.local/bin/opencode" --version
       - name: Terminal smoke + BDD integration
         run: bun run test:e2e
+      - name: Install the published plugin from the README
+        run: OPENCODE_BIN="$HOME/.local/bin/opencode" bun test ./test/host/readme-install.test.ts
 
   # The engine graph imports node:sqlite, which Bun first ships in 1.4.0, so a
   # below-floor host fails the engine import with a ResolveMessage the
