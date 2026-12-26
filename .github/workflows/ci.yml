@@ -58,6 +58,11 @@ jobs:
         run: bun run typecheck
       - name: Lint (biome — errors fail; warnings advisory)
         run: bun run lint
+      - name: Check the published recall benchmark (refresh with bun run bench:recall)
+        run: |
+          git ls-files --error-unmatch bench/recall-results.md
+          bun run bench:recall > /dev/null
+          git diff --exit-code -- bench/recall-results.md
 
   # opencode runs on Windows too, and the store's filesystem assumptions
   # (rename handover, O_EXCL lock files, dir walks) have Windows-specific
@@ -203,6 +208,8 @@ jobs:
           "$HOME/.local/bin/opencode" --version
       - name: Terminal smoke + BDD integration
         run: bun run test:e2e
+      - name: Install the published plugin from the README
+        run: OPENCODE_BIN="$HOME/.local/bin/opencode" bun test ./test/host/readme-install.test.ts
 
   # The engine graph imports node:sqlite, which Bun first ships in 1.4.0, so a
   # below-floor host fails the engine import with a ResolveMessage the
