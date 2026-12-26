@@ -11,6 +11,7 @@ import {
   parseGenerateSampling,
   toCaptureGenerateOptions,
 } from "../host/sampling.ts";
+import { observeInference, selectedModel } from "../telemetry/inference.ts";
 import { existsSync } from "node:fs";
 import { isDeepStrictEqual } from "node:util";
 import {
@@ -44,6 +45,7 @@ import { quarantineCandidate } from "../store/quarantine/quarantine.ts";
 import { flattenMemoryText } from "../store/sanitize.ts";
 import { redactSecrets } from "../store/secrets.ts";
 import {
+  captureEvidenceContext,
   recordBestEffort,
   recordCaptureLagBestEffort,
   recordSyncBestEffort,
@@ -77,12 +79,11 @@ import {
 import { lagSince } from "../capture/lag.ts";
 import {
   advanceCaptureCursor,
-  attestedGateFailures,
-  attestedFindings,
   captureCursor,
   captureSignalSince,
   deltaMessages,
   guidedStatementInWindow,
+  offerEvidence,
   hasLateCaptureEvidence,
   prefixFingerprint,
   transcriptReplaced,
@@ -757,7 +758,8 @@ export function configureAutoCapture(
         pass.model = model ?? undefined;
         // Ownership is frozen, but the transcript has not been read yet.
         if (bindingChanged()) return;
-        const modelTag = model ? modelRefTag(model) : undefined;
+        // Sanitize evidence only. The SDK and refusal key keep the exact ref.
+        const modelTag = model ? selectedModel(modelRefTag(model)) : undefined;
         // an instance with no workspace cannot say which repository the
         // mined rows belong to, and rows with no owner are exactly what the
         // store refuses. Skip BEFORE the model call — no tokens spent on a
@@ -825,8 +827,17 @@ export function configureAutoCapture(
         // after the live prompt. Use both prompt boundaries for this waiter.
         const newerSeed =
           prior && (latest.order ?? 0) > prior.order ? latest : undefined;
-        const sinceCalls =
-          overlap && Math.max(overlap.calls, newerSeed?.calls ?? 0);
+        // Only the same ledger can reuse a lifetime count. Without turn
+        // tracking ordinary passes still need unlisted entries beyond the cap.
+        const currentLedger = session(sid);
+        const sinceCalls = overlap
+          ? Math.max(overlap.calls, newerSeed?.calls ?? 0)
+          : currentLedger.turns === 0
+            ? undefined
+            : cursor.ledger && cursor.ledger.deref() !== currentLedger
+              ? 0
+              : cursor.calls;
+        const reopen = prior && !overlap ? prior.order : undefined;
         let transcript = seeded;
         let msgs = seededMsgs;
         // The array AS READ, before any delta slice: the cursor's fingerprint
@@ -855,6 +866,7 @@ export function configureAutoCapture(
             session(sid),
             cursor.turn,
             sinceCalls,
+            reopen,
           );
           if (
             !verdict.ok &&
@@ -961,13 +973,10 @@ export function configureAutoCapture(
         // gate no longer consumes it. Placement is after every skip
         // decision — a deduped, cooled-down, suspended, model-less, or thin
         // pass returns above and cannot consume a slot — and before the
-        // auto_capture_start receipt: the receipt still means exactly one
-        // thing, the pass reached the model call, and a gated pass must not
-        // write it. A deferred pass keeps its window: the cursor advances
-        // only on a completed pass, so the next trigger mines everything
-        // since the last real pass. The condition is the limit alone: the
-        // no-model skip above guarantees a resolved model, and the key does
-        // not read it.
+        // auto_capture_start receipt. A gated pass cannot start preparation
+        // in the adapter or write that receipt. A deferred pass keeps its
+        // window. Only a completed pass advances the cursor for the next
+        // trigger, which mines everything since the last real pass.
         if (captureSeatLimit > 0) {
           const admission = await admitCaptureSeat({
             seatKey: GLOBAL_SEAT_KEY,
@@ -1072,12 +1081,15 @@ export function configureAutoCapture(
         // not `[]`, means "this caller does not know about lessons" and leaves
         // the prompt byte-identical to before; an empty array is a statement
         // that nothing failed, and the prompt says so.
-        const { callsTotal, turns } = session(sid);
-        const attested = attestedGateFailures(
-          session(sid),
+        const promptLedger = session(sid);
+        const { callsTotal, turns } = promptLedger;
+        const evidence = offerEvidence(
+          promptLedger,
           cursor.turn,
           sinceCalls,
-        ).map((f) =>
+          reopen,
+        );
+        const attested = evidence.failures.map((f) =>
           // Ledger args are raw tool input. A failing
           // `bun test --token=sk-...` put the credential verbatim into the
           // ATTESTED FAILURES block — the transcript scrub does not cover
@@ -1105,11 +1117,7 @@ export function configureAutoCapture(
         }
         // Redact and flatten complete ledger fields before truncating them.
         // The displayed observation is also the exact citation key.
-        const findings = attestedFindings(
-          session(sid),
-          cursor.turn,
-          sinceCalls,
-        ).map(({ finding, arg }) => ({
+        const findings = evidence.findings.map(({ finding, arg }) => ({
           observation: flattenMemoryText(redactSecrets(finding))
             .trim()
             .slice(0, MAX_FINDING_CITATION_CHARS)
@@ -1144,23 +1152,9 @@ export function configureAutoCapture(
           findings,
         );
         const promptChars = capturePrompt.length;
-        // The receipt that a capture pass began, written SYNCHRONOUSLY at the
-        // last point before the model call — after every skip decision, so a turn
-        // that deliberately skipped (no signal, thin transcript) records
-        // `auto_capture_skipped` and never this line. `auto_capture_start` means
-        // exactly one thing: the pass reached the model call. It must not be
-        // async: an async write here yields the event loop several times and
-        // measurably shrinks the window the model call has to finish before the
-        // host exits. It sits after the context read and the known-rows read on
-        // purpose, so a start line with no `capture_cost` is a pass cut AT the
-        // model call — the state otherwise byte-identical to "disabled" or "ran
-        // and found nothing." The cost of that placement: a pass cut DURING the
-        // context read or the known-rows read, before this line, still leaves no
-        // trace, so that band is silent by design (see the evidence doc). The
-        // write is best-effort: an unwritable evidence log (read-only mount,
-        // foreign owner, ENOSPC) must never abort the pass before its model
-        // call — observability cannot be allowed to cause the loss it exists to
-        // detect.
+        // A capture start records admission. Adapter preflight can still
+        // fail before the first SDK invocation. Keep this synchronous so a
+        // fast host exit cannot preempt the receipt at an extra await.
         const modelSource = modelRef
           ? "explicit"
           : inherited
@@ -1191,20 +1185,33 @@ export function configureAutoCapture(
         // answer is not a refusal either. run() throws nothing but
         // CaptureRequestError outside the callback.
         pass.inProviderCall = true;
-        const text = await pass.request.run((signal) =>
-          generateText({
-            sessionID: sid,
-            model,
-            prompt: capturePrompt,
-            signal,
-            // Undefined unless a valid generateOverrides lock rides the
-            // omitted route: hosts that cannot use it ignore it, hosts that
-            // can translate it to their generation vocabulary.
-            options: captureGenerateOptions,
-          }),
+        const finishInference = observeInference(
+          pass.request.signal,
+          trigger,
+          modelTag,
+          captureGate.evidenceContext ?? captureEvidenceContext(sid),
         );
+        let text: string;
+        try {
+          text = await pass.request.run((signal) =>
+            generateText({
+              sessionID: sid,
+              model,
+              prompt: capturePrompt,
+              signal,
+              // Undefined unless a valid generateOverrides lock rides the
+              // omitted route: hosts that cannot use it ignore it, hosts that
+              // can translate it to their generation vocabulary.
+              options: captureGenerateOptions,
+            }),
+          );
+        } catch (error) {
+          finishInference(false, error);
+          throw error;
+        }
         pass.inProviderCall = false;
         pass.request.finish();
+        const attempt = finishInference(true);
         // bill our own call. `generate.text` resolves to `{ text }` and
         // nothing else — no `usage`, no `tokens` (probed against the running
         // host) — and capture is not part of any session's event stream, so a
@@ -1215,6 +1222,7 @@ export function configureAutoCapture(
         await recordBestEffort(
           "capture_cost",
           {
+            attempt,
             session: sid,
             trigger,
             prompt_chars: promptChars,
@@ -1775,6 +1783,7 @@ export function configureAutoCapture(
         const handled = decoded && !writeFailed;
         if (pass.live?.waiters && !handled) return;
         if (sessionBindingToken(sid) !== binding) return;
+        if (handled) evidence.answered(order);
         if (captureDelta || captureOnSignal) {
           // A different model can need its own pass over unchanged text.
           // Only a changed live read can replace a newer seed's prefix.
@@ -1787,6 +1796,7 @@ export function configureAutoCapture(
             preserve ? preserve.fp : prefixFingerprint(readMsgs, total),
             order,
             handled ? callsTotal : undefined,
+            promptLedger,
           );
         }
         if (handled && pass.live && readMsgs && modelTag) {

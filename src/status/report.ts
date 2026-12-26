@@ -94,11 +94,8 @@ export function cacheLines(p: StatusPayload): string[] {
 }
 
 /**
- * CONTEXT WINDOW — the "is memory bloating my context?" answer, built ONLY from
- * numbers we trust: the exact injected block (we wrote those bytes), the
- * provider's own cache receipts, and the memory byte-change count. No estimated
- * decomposition of the system prompt or history (we cannot measure those); the
- * one honest share we can state is memory as a slice of what was actually sent.
+ * Estimate the injected block's share of the reported prompt. We know the
+ * block length, but the host does not break out tokens for tool definitions.
  */
 export function windowLines(p: StatusPayload): string[] {
   const memTok = estTok(p.blockChars);
@@ -112,7 +109,7 @@ export function windowLines(p: StatusPayload): string[] {
     const share = Math.round((memTok / used) * 1000) / 10;
     const rate = cacheRate(m);
     out.push(
-      `  of what you sent  ≈ ${fmtCount(used)} prompt tok · memory is ${share}% of it`,
+      `  ≈ ${fmtCount(used)} prompt tok · injected block ≈ ${share}% (excludes plugin tool definitions)`,
     );
     out.push(
       rate
@@ -272,7 +269,7 @@ function captureStateLines(c: CaptureHealth): string[] {
         "  auto-capture: switch_mismatch — captureOnCompact is on but autoCapture is false; nothing fires",
       ];
     case "on": {
-      // A cut is never erased by a later benign receipt: both alive
+      // A cut is never erased by a later benign receipt: all alive
       // renderings carry the window's cut count, the loss before the cap
       // note (severity before recency, as in the ranking below); the inert
       // branch names the same loss in its own sentence instead.
@@ -296,7 +293,7 @@ function captureStateLines(c: CaptureHealth): string[] {
         return [
           `  auto-capture: ${
             CAPTURE_REFUSAL_LINES[c.lastTerminal.reason as CaptureRefusalReason]
-          }`,
+          }${cutClause}`,
         ];
       if (
         c.lastTerminal &&
@@ -316,8 +313,8 @@ function captureStateLines(c: CaptureHealth): string[] {
         // from another instance must not overwrite an earlier loss. These can
         // coexist in one 30-day window (different sessions and instances), so
         // precedence is fixed:
-        //   1. a pass reached the model call but recorded no verdict (lastStarted)
-        //      — an observed fact and a real loss, so it wins outright;
+        //   1. a pass reached adapter preparation but recorded no capture outcome (lastStarted)
+        //      — the strongest evidence of an interrupted pass;
         //   2. a delivered event was skipped by nothing yet produced no pass
         //      (arrivedWithoutStart) — the arrival receipt makes this an
         //      observed loss too, cut between arrival and start;
@@ -326,14 +323,14 @@ function captureStateLines(c: CaptureHealth): string[] {
         //      loss;
         //   4. nothing ran at all.
         // A completion anywhere in the window (a `capture_lag` receipt, a
-        // promoted row, a refusal) keeps the line alive above, and both
+        // promoted row, a refusal) keeps the line alive above, and all
         // alive renderings carry the window's `cutPasses` count there — a
         // later success no longer masks an earlier cut. This branch runs
         // only when the window holds no completion at all, so it names the
         // loss in its own sentence and the count must not repeat it here.
         if (c.lastStarted)
           return [
-            "  auto-capture: ARMED — a pass reached the model call but recorded no verdict; the turn-end event arrived and the pass did not complete.",
+            "  auto-capture: ARMED — a pass reached adapter preparation but recorded no capture outcome.",
           ];
         if (c.arrivedWithoutStart)
           return [
@@ -450,7 +447,7 @@ export function renderMemoryReport(input: {
     );
     out.push(
       "",
-      "CONTEXT WINDOW — is memory bloating your context?",
+      "CONTEXT WINDOW — injected memory and prompt usage",
       ...windowLines(status),
     );
     out.push("", "INJECTED BLOCK (verbatim)");
@@ -538,16 +535,13 @@ export function renderMemoryReport(input: {
       `capture lag p50 ${fmtMs(store.captureLag.p50)} / p95 ${fmtMs(store.captureLag.p95)}`,
     );
   }
-  // capture is a separate model call outside every session's usage, so
-  // anything that reads session numbers reports it as free. Render it even at
-  // zero, with the reason, because "0" and "never ran" are different facts and
-  // the plugin billed it as the first for its whole history.
+  // Estimates require an answer. A missing estimate says nothing about dispatch.
   if (store.captureCost) {
     const c = store.captureCost;
     sizing.push(
       c.calls
         ? `capture ~${fmtCount(c.estTokens)} tok est. over ${c.calls} call${c.calls === 1 ? "" : "s"} (${fmtCount(c.promptChars)} in / ${fmtCount(c.textChars)} out, ${c.sessions} session${c.sessions === 1 ? "" : "s"}) — estimate, no provider receipt`
-        : "capture 0 tok — no capture call in the window",
+        : "capture token estimate unavailable — no completed estimate in the window",
     );
   }
   if (sizing.length) out.push(`  ${sizing.join(" · ")}`);
