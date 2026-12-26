@@ -420,23 +420,41 @@ test("control: a compaction failure with no disposal still reports hook_error", 
   plugin = loaded;
   const sid = "ses-compact-alive";
   await ground(loaded, sid);
-  loaded.capture.generate.throws = new Error("model gone");
-  await loaded.sessionHooks.compaction?.({
-    sessionID: sid,
-    system: [],
-    messages: thickMessages(),
-  });
-  await waitFor(() => loaded.capture.generate.calls.length === 1, {
-    message: "live compaction generation to start",
-  });
-  await waitFor(() => ownEvidenceLog().some((l) => l.ev === "hook_error"), {
-    message: "live compaction rejection to record hook_error",
-  });
+  const marker = "cobalt archive quota exhausted";
+  loaded.capture.generate.throws = new TypeError(marker);
+  const warnings: string[] = [];
+  const warn = spyOn(console, "warn").mockImplementation(
+    (...args: unknown[]) => {
+      warnings.push(args.join(" "));
+    },
+  );
+  try {
+    await loaded.sessionHooks.compaction?.({
+      sessionID: sid,
+      system: [],
+      messages: thickMessages(),
+    });
+    await waitFor(() => loaded.capture.generate.calls.length === 1, {
+      message: "live compaction generation to start",
+    });
+    await waitFor(() => ownEvidenceLog().some((l) => l.ev === "hook_error"), {
+      message: "live compaction rejection to record hook_error",
+    });
+  } finally {
+    warn.mockRestore();
+  }
+  expect(loaded.capture.generate.calls).toHaveLength(1);
+  expect(warnings.join("\n")).toContain("capture_failed");
+  expect(warnings.join("\n")).not.toContain("cobalt");
+  expect(JSON.stringify(ownEvidenceLog())).not.toContain("cobalt");
+  expect(
+    ownEvidenceLog().find((l) => l.ev === "auto_capture_refused")?.reason,
+  ).toBe("quota_exhausted");
 
   const errors = ownEvidenceLog().filter((l) => l.ev === "hook_error");
-  expect(loaded.capture.generate.calls).toHaveLength(1);
   expect(errors.length).toBe(1);
   expect(String(errors[0]?.hook)).toContain("compaction");
+  expect(errors[0]?.error).toBe("TypeError");
 });
 
 test("idle provider rejection after request timeout cannot append after disposal", async () => {

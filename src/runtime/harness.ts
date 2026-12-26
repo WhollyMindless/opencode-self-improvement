@@ -12,7 +12,9 @@ export function attributedHost(host: MemoryHost): MemoryHost {
       return host.capabilities;
     },
     tools: {
-      directories: host.tools.directories,
+      get directories() {
+        return host.tools.directories;
+      },
       registerTools: (register) =>
         host.tools.registerTools((editor) =>
           register({
