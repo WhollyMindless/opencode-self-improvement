@@ -425,22 +425,28 @@ describe("cooldown shared across setup() registrations", () => {
     // A real host dispatches ONE compaction to every registered plugin; this
     // is exactly that, across the two registrations sharing one module.
     const messages = thickMessages();
-    await a.sessionHooks["compaction"]?.({
-      sessionID: "ses-twin",
-      system: [],
-      messages,
-    });
-    await b.sessionHooks["compaction"]?.({
-      sessionID: "ses-twin",
-      system: [],
-      messages,
-    });
-    await waitFor(() =>
-      evidence().some((l) =>
-        String(l.ev).startsWith("auto_capture_compaction_"),
-      ),
-    );
-    await sleep(100); // a second, uncooled fire would have reached generate by now
+    try {
+      for (const plugin of [a, b]) {
+        await plugin.sessionHooks.compaction({
+          sessionID: "ses-twin",
+          system: [],
+          messages,
+        });
+      }
+      await waitFor(
+        () =>
+          evidence().some(
+            (l) =>
+              l.ev === "auto_capture_compaction_promoted" &&
+              l.session === "ses-twin",
+          ),
+        { message: "compaction promotion for ses-twin" },
+      );
+    } finally {
+      // Each hook returned after registering its pass or skipping it. Cleanup
+      // joins both registrations' admitted work, including a slow duplicate.
+      await Promise.all([a.cleanup(), b.cleanup()]);
+    }
 
     // Red pre-fix: BOTH setups' fresh cooldown maps let BOTH pay for the same
     // transcript (2 calls). The rows would have collapsed - the bug is the
@@ -499,17 +505,25 @@ describe("cooldown shared across setup() registrations", () => {
       type: "session.execution.succeeded",
       data: { sessionID: sid },
     });
-    // The arrival receipt can precede the model call. The promotion receipt
-    // for this session comes after the write gate has appended the row.
-    await waitFor(() =>
-      evidence().some(
-        (l) => l.ev === "auto_capture_promoted" && l.session === sid,
-      ),
-    );
-    expect(
-      a.capture.generate.calls.length + b.capture.generate.calls.length,
-    ).toBe(1);
-    await sleep(150); // a second, uncooled fire would have reached generate by now
+    // Both loops record arrival before either skipping or tracking a pass.
+    // Disposing on promotion alone could drop the other loop's queued event.
+    try {
+      await waitFor(
+        () => {
+          const lines = evidence();
+          return (
+            lines.filter((l) => l.ev === "auto_capture_seen" && l.sid === sid)
+              .length === 2 &&
+            lines.some(
+              (l) => l.ev === "auto_capture_promoted" && l.session === sid,
+            )
+          );
+        },
+        { message: "both idle arrivals and a promotion for ses-twin-idle" },
+      );
+    } finally {
+      await Promise.all([a.cleanup(), b.cleanup()]);
+    }
     expect(
       a.capture.generate.calls.length + b.capture.generate.calls.length,
     ).toBe(1);

@@ -207,8 +207,7 @@ describe("Feature: a pull is credited by the request that carries it", () => {
       stage: "request",
     });
     // Counts only: the loss line names the tool and a row count, never the
-    // row or the tool output. (tool_result's own output summary is a
-    // separate, pre-existing evidence line and not this contract.)
+    // row or the tool output.
     expect(Object.keys(lost[0]).sort()).toEqual(
       [
         "ev",

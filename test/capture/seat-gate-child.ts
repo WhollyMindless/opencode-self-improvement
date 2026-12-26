@@ -72,10 +72,12 @@ const GO_WAIT_CAP_MS = 45_000;
 const CLAIM_GONE_BOUND_MS = 2_000;
 
 let modelCalls = 0;
+let idleSettled = false;
 let passDone = false;
 let passStarted = false;
 let startTs: number | null = null;
 let endTs: number | null = null;
+let modelReturned = false;
 let bootTs: number | null = null;
 let readyTs: number | null = null;
 let goSeenTs: number | null = null;
@@ -149,6 +151,7 @@ const gateDbPath = process.env.OPENCODE_MEMORY_DIR
 const ownPid = process.pid;
 const claimTransitions: Array<{ ts: number; pids: number[] }> = [];
 let claimSnapshotAtAdmission: ClaimRow[] | null = null;
+let firstClaimAt: number | undefined;
 let claimFirstSeenTs: number | null = null;
 let claimGoneTs: number | null = null;
 let polling = false;
@@ -179,11 +182,13 @@ async function pollGateDb(): Promise<void> {
     if (!last || last.pids.join(",") !== pids.join(",")) {
       claimTransitions.push({ ts, pids });
     }
-    if (pids.includes(ownPid)) {
+    const ownClaim = rows.find((row) => row.holder_pid === ownPid);
+    if (ownClaim) {
       claimGoneTs = null;
       if (claimFirstSeenTs === null) {
         claimFirstSeenTs = ts;
         claimSnapshotAtAdmission = rows;
+        firstClaimAt = ownClaim.acquired_at;
       }
     } else if (claimFirstSeenTs !== null && claimGoneTs === null) {
       // First successful read without our claim after seeing it: the release
@@ -220,6 +225,9 @@ const host = {
     const released = await waitForGo();
     if (!released || signal.aborted) return;
     yield { sessionID: sid };
+    // The runtime requests the next event only after awaiting the idle pass,
+    // including an admission deferral that never reached generateText.
+    idleSettled = true;
     // Park until disposal so the process outlives the pass like a real
     // resident server would; cleanup() aborts this.
     await new Promise<void>((resolve) => {
@@ -248,6 +256,7 @@ const host = {
     try {
       await new Promise((resolve) => setTimeout(resolve, holdMs));
       input.signal.throwIfAborted();
+      modelReturned = true;
       // A zero-candidate answer: the pass runs to completion without any
       // store write, so the measurement is about admission, not storage.
       return "[]";
@@ -320,19 +329,18 @@ readyTs = writeMarker(readyFile);
 const released = await waitForGo();
 const deadline = Date.now() + deadlineMs;
 
-// The turn-end loop awaits each pass inline, so by the time the seat fake has
-// finished and returned, this process's pass is complete or nearly so. When
-// retries are configured, the first pass was the idle trigger's — and its
-// cooldown is not refunded — so the retry loop fires turn-cadence receipts
-// (no time cooldown: the counter is the cadence) until a pass completes.
-if (!released) {
-  // Never released: nothing to race. Fall through to the summary, which
-  // names the missing release.
-} else if (retries > 0 && capture.onTurnCapture) {
-  for (let i = 0; i < retries && !passDone && Date.now() < deadline; i++) {
+// Idle and cadence can run concurrently. Keep the first retry on its original
+// schedule, but never send it while the idle pass can still take the seat.
+// Later attempts already serialize through the awaited cadence hook.
+const retry = retries > 0 ? capture.onTurnCapture : undefined;
+if (released && retry) {
+  for (let i = 0; i < retries && !passStarted && Date.now() < deadline; i++) {
     await new Promise((resolve) => setTimeout(resolve, retryGapMs));
-    if (passDone || Date.now() >= deadline) break;
-    await capture.onTurnCapture(sid, {
+    while (!idleSettled && Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    }
+    if (passStarted || Date.now() >= deadline) break;
+    await retry(sid, {
       sessionID: sid,
       messageID: `${sid}-receipt-${i}`,
       input: 1,
@@ -341,15 +349,17 @@ if (!released) {
       output: 1,
     });
   }
-} else {
+}
+// A request can time out while the fake model is still running. Once a
+// call starts, wait for its end event instead of retrying an admitted pass.
+if (released && (!retry || passStarted)) {
   while (!passDone && Date.now() < deadline) {
     await new Promise((resolve) => setTimeout(resolve, 25));
   }
 }
 // The settle is condition-driven, not a timer: by the time the loop above
-// exits the pass's epilogue is still landing — the runtime releases the seat
-// claim and writes its terminal receipt after passDone flips — and cleanup's
-// abort/drain must not race it. The poller's claimGoneTs is the observable
+// exits the pass's epilogue may still be releasing the seat and writing its
+// terminal receipt. Cleanup must not race it. The poller's claimGoneTs is the observable
 // proof the release reached the database. When no claim was ever observed
 // (a child the runner never released, or a poller that skipped every
 // sample) there is no epilogue to wait for and the settle is a no-op.
@@ -375,6 +385,7 @@ console.log(
     pid: process.pid,
     sid,
     modelCalls,
+    modelReturned,
     passStarted,
     passDone,
     startTs,
@@ -385,6 +396,7 @@ console.log(
     claimFirstSeenTs,
     claimGoneTs,
     claimSnapshotAtAdmission,
+    firstClaimAt,
     claimTransitions,
     warns,
   }),
