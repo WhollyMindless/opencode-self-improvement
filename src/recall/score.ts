@@ -161,12 +161,24 @@ export function fileKeyMatches(
   return false;
 }
 
-// These words describe the request, not its subject. Filter whole query
-// words before splitting identifiers so relevant.ts and relevance_index
-// keep their meaning. A literal single-term lookup remains searchable.
-export function queryIdentifiers(term: string): string[] {
+// Drop standalone modifiers only when there is another subject. Keep
+// identifiers such as relevant.ts and literal questions like "what is relevance".
+export function proseQuery(term: string): string {
   const ids = term.match(IDENTIFIER) ?? [];
-  return ids.length < 2 ? ids : ids.filter((id) => !isRelevanceModifier(id));
+  if (
+    !ids.some(isRelevanceModifier) ||
+    !ids.some(
+      (id) =>
+        !isRelevanceModifier(id) &&
+        words(id).some((w) => !QUERY_STOPWORDS.has(w)),
+    )
+  )
+    return term;
+  return term.replace(IDENTIFIER, (id) => (isRelevanceModifier(id) ? " " : id));
+}
+
+export function queryIdentifiers(term: string): string[] {
+  return term.match(IDENTIFIER) ?? [];
 }
 
 export function isRelevanceModifier(id: string): boolean {
@@ -175,7 +187,7 @@ export function isRelevanceModifier(id: string): boolean {
 
 function queryConcepts(term: string): string[][] {
   const groups: string[][] = [];
-  for (const id of queryIdentifiers(term)) {
+  for (const id of queryIdentifiers(proseQuery(term))) {
     // A path identifier carries the prose tokens AS WELL AS its boundary
     // suffixes: prose matching is untouched, and the suffixes are what let a
     // row keyed to a bare basename surface under a longer query path.
