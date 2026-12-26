@@ -34,7 +34,9 @@ import {
   evaluate,
   naive,
   prod,
+  report,
   scoreArm,
+  storeAt,
 } from "../../bench/runners/recall-quality.ts";
 import { memoryRoot } from "../../src/core/config/paths.ts";
 import { formatLine } from "../../src/core/logfmt/format.ts";
@@ -424,6 +426,22 @@ describe("re-ingestion after prune / block", () => {
 describe("metric negative controls — the eval can fail", () => {
   const SIZES = [50, 200, 500] as const;
 
+  test("wrong-first rates exclude queries whose gold is absent from a small store", () => {
+    const wrongFirst = (s: ReturnType<typeof scoreArm>) => {
+      expect(s.n).toBeLessThan(QUERIES.length);
+      return Math.round(((s.n - s.r1 - s.silent) / s.n) * 100);
+    };
+    const expected = [
+      wrongFirst(scoreArm(50, naive)),
+      wrongFirst(scoreArm(50, prod)),
+      wrongFirst(scoreArm(50, prod, "kw")),
+    ];
+    const line = report([50])
+      .split("\n")
+      .find((s) => s.startsWith("Wrong-memory-first"));
+    expect(line?.match(/\d+(?=%)/g)?.map(Number)).toEqual(expected);
+  });
+
   test("a control arm that ignores quality scores below the shipped matcher", () => {
     for (const size of SIZES) {
       const p = scoreArm(size, prod);
@@ -464,10 +482,24 @@ describe("metric negative controls — the eval can fail", () => {
     }
   });
 
+  test("the shuffled control moves every alias set and preserves its multiplicity", () => {
+    for (const size of SIZES) {
+      const aliases = (mode: "kw" | "shuffled") =>
+        storeAt(size, mode).rows.map((row) => row.kw ?? []);
+      const authored = aliases("kw");
+      const shuffled = aliases("shuffled");
+      const inventory = (sets: string[][]) =>
+        sets.map((set) => JSON.stringify(set)).sort();
+      expect(inventory(shuffled)).toEqual(inventory(authored));
+      for (const [i, set] of shuffled.entries())
+        expect(set).not.toEqual(authored[i]);
+    }
+  });
+
   test("write-time keywords earn their gain from meaning, not token volume (control)", () => {
     // The `kw` number is the only claim in this benchmark where a human wrote
-    // extra text that helps the gold row win, so it gets a real control: every
-    // row is given the SAME number of alias tokens with the WRONG meanings
+    // extra text that helps the gold row win, so it gets a real control: each
+    // store keeps the same alias tokens assigned to different rows
     // (rotated assignment, deterministic). If plausible-but-wrong aliases
     // bought the same recall, the bridge would be measuring extra text.
     for (const size of SIZES) {
@@ -476,6 +508,9 @@ describe("metric negative controls — the eval can fail", () => {
       const shuffled = scoreArm(size, prod, "shuffled");
       expect(kw.r1, `size ${size}`).toBeGreaterThan(bare.r1);
       expect(kw.r3, `size ${size}`).toBeGreaterThan(bare.r3);
+      expect(shuffled.r1, `size ${size}`).toBeLessThan(bare.r1);
+      // The top three can include a lucky match after rotation. Compare
+      // those rankings against the same aliases in their authored positions.
       expect(shuffled.r1, `size ${size}`).toBeLessThan(kw.r1);
       expect(shuffled.r3, `size ${size}`).toBeLessThan(kw.r3);
     }
