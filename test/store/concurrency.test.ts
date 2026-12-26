@@ -10,6 +10,7 @@ import {
   mkdtempSync,
   readdirSync,
   readFileSync,
+  renameSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -246,6 +247,25 @@ describe("restore racing appends", () => {
     }
   }, 30_000);
 
+  test("restore validates the target it finds under the day-file lock", async () => {
+    await seed(2);
+    const [snap] = await snapshotFiles([store()]);
+    // Replace the file at the lock boundary. Validation before the lock
+    // would approve the old file and start reading a directory instead.
+    setLockAcquiredHook((file) => {
+      if (file !== store()) return;
+      renameSync(file, file + ".old");
+      mkdirSync(file);
+    });
+    try {
+      await expect(
+        restoreSnapshot(snap, memoryRoot(), "force"),
+      ).rejects.toThrow("snapshot target is not a file");
+    } finally {
+      setLockAcquiredHook();
+    }
+  }, 30_000);
+
   test("a force restore under contention leaves no row in neither place", async () => {
     // Force drops rows by design. The contract is that none of them vanishes:
     // each row is either still in the store, in the safety snapshot the restore
@@ -255,7 +275,10 @@ describe("restore racing appends", () => {
     const pending = Array.from({ length: 15 }, (_, i) =>
       appendMemory({ type: "pattern", scope: "racer", content: `late ${i}` }),
     );
-    const res = await restoreSnapshot(snap, memoryRoot(), "force");
+    const settled = Promise.allSettled(pending);
+    const res = await restoreSnapshot(snap, memoryRoot(), "force").finally(
+      () => settled,
+    );
     const appended = await Promise.all(pending);
 
     const inStore = new Set((await rawLines()).map((l) => parseLine(l)?.ts));
