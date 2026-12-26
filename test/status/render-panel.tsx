@@ -141,3 +141,4 @@ try {
 } finally {
   panel.renderer.destroy();
 }
+process.stdout.write("panel assertions complete\n");

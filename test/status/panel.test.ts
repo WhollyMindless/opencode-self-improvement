@@ -9,8 +9,14 @@ test("the docked memory panel scrolls through the entire report after resizing",
       "@opentui/solid/preload",
       join(import.meta.dir, "render-panel.tsx"),
     ],
-    { stderr: "pipe", stdout: "ignore" },
+    { stderr: "pipe", stdout: "pipe" },
   );
-  const errors = await new Response(child.stderr).text();
-  expect(await child.exited, errors).toBe(0);
+  const [exit, output, errors] = await Promise.all([
+    child.exited,
+    new Response(child.stdout).text(),
+    new Response(child.stderr).text(),
+  ]);
+  expect(exit, errors).toBe(0);
+  // OpenTUI can intercept a render error and still exit successfully.
+  expect(output, errors).toContain("panel assertions complete");
 }, 30_000);
