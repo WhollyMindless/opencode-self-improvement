@@ -45,6 +45,7 @@ import {
 
 /** Default jaccard floor for "these two rows are the same statement". */
 export const DEFAULT_JACCARD = 0.55;
+const MERGE_LIMIT = 6;
 
 /** Aliases are useful up to a point; a merged row that hoards 60 words is noise. */
 export const MAX_MERGED_KW = MAX_KEYWORDS;
@@ -162,7 +163,7 @@ interface OversizedGroup {
 function scanClusters(rows: Memory[], opts: ClusterOptions) {
   const min = opts.jaccard ?? DEFAULT_JACCARD;
   const minMembers = opts.minMembers ?? 2;
-  const maxMembers = opts.maxMembers ?? 6;
+  const maxMembers = opts.maxMembers ?? MERGE_LIMIT;
   const pool = rows
     .filter((m) => !m.superseded_by && m.status !== "open" && m.content.trim())
     .sort((a, b) => cmpTs(a.ts, b.ts))
@@ -437,7 +438,14 @@ export function proposeConsolidations(
   reads: ReadSet[],
   opts: ClusterOptions = {},
 ): ProposalReport {
-  const { clusters, oversized } = scanClusters(rows, opts);
+  // A diagnostic clustersFor scan may raise the cutoff, a proposal cannot.
+  const { clusters, oversized } = scanClusters(rows, {
+    ...opts,
+    maxMembers:
+      opts.maxMembers !== undefined && opts.maxMembers < MERGE_LIMIT
+        ? opts.maxMembers
+        : MERGE_LIMIT,
+  });
   const plans = clusters.map((c) => proposeCluster(rows, c, use, reads));
   const accepted = plans.filter((p) => p.accepted);
   const unmeasured = plans.filter((p) => !p.accepted && p.reads.length === 0);

@@ -63,6 +63,7 @@ describe("consolidation clustering", () => {
               },
             ]
           : [],
+        { maxMembers: 10 },
       );
       expect(report.clusters).toBe(large ? 0 : 1);
       expect(report.unmeasured).toHaveLength(large ? 0 : 1);
@@ -73,7 +74,11 @@ describe("consolidation clustering", () => {
       );
       const out = renderProposals(report);
       expect(out).not.toContain("memory_merge_review(");
-      if (large) expect(out).toContain(`learning/build  ${size} rows`);
+      if (large) {
+        expect(out).toContain(`learning/build  ${size} rows`);
+        expect(out).toContain("all eligible groups exceed the merge limit");
+        expect(clustersFor(rows, { maxMembers: 10 })[0]).toHaveLength(size);
+      }
     },
   );
   test("near-duplicate settled rows in one scope and type form one cluster", () => {
