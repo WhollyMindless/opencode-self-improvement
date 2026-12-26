@@ -14,6 +14,7 @@ import {
 } from "../capture/triggers.ts";
 import {
   bindSessionProvisional,
+  bindSessionStandIn,
   writeTarget,
   sessionDir,
   sessionDirFirm,
@@ -136,7 +137,7 @@ export function createSessionContext(
             rememberSessionDir(sid, dir);
           // A method the host replaced during registration no longer speaks for
           // the session. Its answer is a guess until the replacement is asked.
-          else if (source === directories) bindSessionProvisional(sid, dir);
+          else if (source === directories) bindSessionStandIn(sid, dir);
         } catch {
           // no lookup on this host, or an unknown session: stay unbound
         } finally {

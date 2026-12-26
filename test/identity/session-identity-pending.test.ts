@@ -540,8 +540,62 @@ describe("pending session identity", () => {
     expect(sessionDirFirm("ses-just-before")).toBe(b);
   });
 
-  test("a replaced method's answer stands in until the replacement is asked", async () => {
-    const sid = "ses-stand-in";
+  test.each([false, true])(
+    "a replaced method's answer stands in until the replacement is asked (setup guess first: %p)",
+    async (guessed) => {
+      const sid = `ses-stand-in-${guessed}`;
+      const old = parked(b);
+      const port: Port = { fromSession: async () => old.value };
+      const identity = createSessionContext(port, {
+        instanceDir: a,
+        liveRoot: a,
+      });
+      const event = track(identity.bindSessionFromApi(sid));
+      await old.started;
+      let asked = 0;
+      port.fromSession = async () => {
+        asked++;
+        return a;
+      };
+      identity.useRegisteredDirectories(port);
+      // Any tool call guesses this workspace before it asks the host.
+      if (guessed) identity.toolIds({ sessionID: sid });
+      old.release();
+      await event;
+      // Capture may write before any prompt asks the replacement.
+      expect(sessionDir(sid)).toBe(b);
+      expect(sessionDirFirm(sid)).toBeUndefined();
+      await identity.bindSessionIdentity(sid);
+      expect(asked).toBe(1);
+      expect(sessionDirFirm(sid)).toBe(a);
+    },
+  );
+
+  test("a replaced method's answer outlasts a replacement that finds nothing", async () => {
+    const sid = "ses-replacement-miss";
+    const old = parked(b);
+    const current = parked(undefined);
+    const port: Port = { fromSession: async () => old.value };
+    const identity = createSessionContext(port, {
+      instanceDir: a,
+      liveRoot: a,
+    });
+    const event = track(identity.bindSessionFromApi(sid));
+    await old.started;
+    port.fromSession = async () => current.value;
+    identity.useRegisteredDirectories(port);
+    identity.toolIds({ sessionID: sid });
+    const caller = track(identity.bindSessionIdentity(sid));
+    await current.started;
+    old.release();
+    await event;
+    current.release();
+    await caller;
+    expect(sessionDir(sid)).toBe(b);
+  });
+
+  test("a stand-in never replaces a firm binding", async () => {
+    const sid = "ses-firm";
     const old = parked(b);
     const port: Port = { fromSession: async () => old.value };
     const identity = createSessionContext(port, {
@@ -550,19 +604,11 @@ describe("pending session identity", () => {
     });
     const event = track(identity.bindSessionFromApi(sid));
     await old.started;
-    let asked = 0;
-    port.fromSession = async () => {
-      asked++;
-      return a;
-    };
+    port.fromSession = async () => undefined;
     identity.useRegisteredDirectories(port);
+    rememberSessionDir(sid, a);
     old.release();
     await event;
-    // Capture may write before any prompt asks the replacement.
-    expect(sessionDir(sid)).toBe(b);
-    expect(sessionDirFirm(sid)).toBeUndefined();
-    await identity.bindSessionIdentity(sid);
-    expect(asked).toBe(1);
     expect(sessionDirFirm(sid)).toBe(a);
   });
 
