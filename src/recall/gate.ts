@@ -20,6 +20,8 @@ import type { Memory } from "../store/model/memory.ts";
 import {
   LONG_QUERY_TOKENS,
   isPathLike,
+  isRelevanceModifier,
+  queryIdentifiers,
   pathTokens,
   QUERY_STOPWORDS,
   words,
@@ -74,7 +76,7 @@ const WORD = /[^a-z0-9_]+/;
  */
 export function queryConcepts(query: string): string[] {
   const out: string[] = [];
-  for (const id of query.toLowerCase().match(/[a-z0-9_.\\/+\[\]-]+/g) ?? []) {
+  for (const id of queryIdentifiers(query.toLowerCase())) {
     // A path identifier carries its WORD tokens AS WELL AS the boundary
     // suffixes — the file-key channel the injection scorer uses — so a path
     // query keeps every base admission and gains the suffix reach.
@@ -115,12 +117,19 @@ export function exactAliasMatches(
   rows: readonly Memory[],
 ): Set<Memory> {
   const matches = new Set<Memory>();
-  if (concepts.length < LONG_QUERY_TOKENS) return matches;
+  if (!concepts.length) return matches;
   const terms = new Set(
     (query.toLowerCase().match(/[a-z0-9_.\-/]+/g) ?? [])
       .map((id) => id.replace(/^[./-]+|[./-]+$/g, ""))
       .filter((id) => id.length > 2 && !QUERY_STOPWORDS.has(id)),
   );
+  // A modifier can still name a unique authored alias even when removing
+  // it from prose admission turns a long query into a short one.
+  if (concepts.length < LONG_QUERY_TOKENS) {
+    for (const term of terms)
+      if (!isRelevanceModifier(term)) terms.delete(term);
+    if (!terms.size) return matches;
+  }
   const owners = new Map<string, Memory>();
   for (const row of rows)
     for (const alias of row.kw ?? [])
