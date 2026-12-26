@@ -348,6 +348,18 @@ describe("cache math", () => {
 });
 
 describe("renderMemoryReport", () => {
+  test("other hosts get no unsupported slash commands", () => {
+    for (const captureHarness of ["dsh", "unknown", "future-host", undefined]) {
+      const text = renderMemoryReport({
+        captureHarness,
+        status: null,
+        store: payload().store,
+        blocked: [],
+      });
+      expect(text).not.toContain("/memory");
+    }
+  });
+
   test("no epoch: says so plainly", () => {
     const text = renderMemoryReport({
       status: null,
@@ -2114,6 +2126,24 @@ async function poll<T>(
 }
 
 describe("memory_status tool + epoch wiring", () => {
+  test("the session panel counts skipped rows and missing content separately", async () => {
+    writeFileSync(
+      join(memoryRoot(), `${dateStr()}.logfmt`),
+      "ts=2026-01-01T00:00:00Z type=learning scope=build\ntype=learning scope=build\n",
+    );
+    const epochs = createInjectionEpochs({
+      budget: 1200,
+      frontierBudget: 3600,
+      measuredTurns: new Map(),
+      noteHits: async () => {},
+    });
+    await epochs.prompt("damaged", "build command");
+    expect((await epochs.buildPayload("damaged"))?.store).toMatchObject({
+      malformed: 1,
+      missingContent: 1,
+    });
+  });
+
   test("chat and epoch summaries retain the same mixed-repository totals", async () => {
     const repoA = join(root, "repo-a"),
       repoB = join(root, "repo-b");
