@@ -27,6 +27,7 @@ import { resetCaptureCooldowns, resetSessionModels } from "../../src/index.ts";
 import { loadAll } from "../../src/store/files/load.ts";
 import { loadPlugin, withTempStore } from "../harness.ts";
 import { readEvidenceLog } from "../helpers/logfmt.ts";
+import { waitForCapture } from "./wait-for-capture.ts";
 
 const call = (over: Partial<ToolResult>): ToolResult => ({
   call: `c-${Math.random().toString(36).slice(2, 8)}`,
@@ -179,7 +180,7 @@ describe("capture prompt asks for a lesson, in rule form, attested", () => {
   test("with nothing attested the prompt says so and forbids a lesson", () => {
     const p = buildCapturePrompt("agent: tried the fix", 3, "", "", []);
     expect(p).not.toContain("ATTESTED FAILURES");
-    expect(p).toMatch(/No command failed/);
+    expect(p).toMatch(/No command failure is available to cite/);
   });
 
   test("the prompt is unchanged when the argument is omitted", () => {
@@ -304,15 +305,7 @@ describe("an unattested lesson is refused, not stored", () => {
       type: "session.execution.succeeded",
       data: { sessionID: sid },
     });
-    const deadline = Date.now() + 6000;
-    while (
-      !readEvidenceLog().some(
-        (event) => event.ev === "capture_lag" && event.session === sid,
-      )
-    ) {
-      if (Date.now() >= deadline) throw new Error("capture did not complete");
-      await Bun.sleep(5);
-    }
+    await waitForCapture(sid);
   }
 
   test("a lesson citing a command that really failed is stored", async () => {
@@ -422,15 +415,7 @@ describe("an unattested lesson is refused, not stored", () => {
       type: "session.execution.succeeded",
       data: { sessionID: sid },
     });
-    const deadline = Date.now() + 6000;
-    while (
-      !readEvidenceLog().some(
-        (event) => event.ev === "capture_lag" && event.session === sid,
-      )
-    ) {
-      if (Date.now() >= deadline) throw new Error("capture did not complete");
-      await Bun.sleep(5);
-    }
+    await waitForCapture(sid);
     expect((await loadAll()).find((r) => r.scope === "cart")).toBeDefined();
   });
 
@@ -479,15 +464,7 @@ describe("an unattested lesson is refused, not stored", () => {
       type: "session.execution.succeeded",
       data: { sessionID: sid },
     });
-    const deadline = Date.now() + 6000;
-    while (
-      !readEvidenceLog().some(
-        (event) => event.ev === "capture_lag" && event.session === sid,
-      )
-    ) {
-      if (Date.now() >= deadline) throw new Error("capture did not complete");
-      await Bun.sleep(5);
-    }
+    await waitForCapture(sid);
     expect((await loadAll()).find((r) => r.scope === "cart")).toBeUndefined();
   });
 
@@ -529,15 +506,7 @@ describe("an unattested lesson is refused, not stored", () => {
       type: "session.execution.succeeded",
       data: { sessionID: sid },
     });
-    const deadline = Date.now() + 6000;
-    while (
-      !readEvidenceLog().some(
-        (event) => event.ev === "capture_lag" && event.session === sid,
-      )
-    ) {
-      if (Date.now() >= deadline) throw new Error("capture did not complete");
-      await Bun.sleep(5);
-    }
+    await waitForCapture(sid);
     expect((await loadAll()).find((r) => r.scope === "build")).toBeDefined();
   });
 });

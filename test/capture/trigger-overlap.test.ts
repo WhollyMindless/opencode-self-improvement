@@ -569,22 +569,30 @@ test("the waiter consumes the turn it actually reads", async () => {
   }
 });
 
-test("one model cannot consume another model's pending delta", async () => {
-  const f = fixture(
-    { captureModel: "test/A", captureDelta: true },
-    {
-      cadenceOptions: { captureModel: "test/B", captureDelta: true },
-    },
-  );
-  try {
-    await f.overlap("turn");
-    expect(f.prompts).toHaveLength(2);
-    expect(f.prompts[1]).toContain("First requirement");
-    expect(captureCursor("writer").msgs).toBe(2);
-  } finally {
-    await f.cleanup();
-  }
-});
+for (const captureOnSignal of [false, true])
+  test(`one model cannot consume another model's pending delta (signal ${captureOnSignal})`, async () => {
+    const f = fixture(
+      { captureModel: "test/A", captureDelta: true, captureOnSignal },
+      {
+        cadenceOptions: {
+          captureModel: "test/B",
+          captureDelta: true,
+          captureOnSignal,
+        },
+      },
+    );
+    try {
+      markTurn("writer");
+      await failedCheck();
+      await f.overlap("turn");
+      expect(f.prompts).toHaveLength(2);
+      expect(f.prompts[1]).toContain("First requirement");
+      for (const prompt of f.prompts) expect(prompt).toContain("overlap-probe");
+      expect(captureCursor("writer").msgs).toBe(2);
+    } finally {
+      await f.cleanup();
+    }
+  });
 
 test("different adapter sampling profiles keep separate captures", async () => {
   const f = fixture(
@@ -594,8 +602,10 @@ test("different adapter sampling profiles keep separate captures", async () => {
     },
   );
   try {
+    await failedCheck();
     await f.overlap("idle");
     expect(f.prompts).toHaveLength(2);
+    for (const prompt of f.prompts) expect(prompt).toContain("overlap-probe");
   } finally {
     await f.cleanup();
   }
@@ -627,11 +637,13 @@ for (const captureDelta of [false, true]) {
       },
     );
     try {
+      await failedCheck();
       await f.overlap("idle");
       expect(
         ev(readEvidenceLog(), "auto_capture_refused")[0]?.reason,
       ).toContain("fixture write failure");
       expect(f.prompts).toHaveLength(2);
+      for (const prompt of f.prompts) expect(prompt).toContain("overlap-probe");
     } finally {
       await f.cleanup();
     }

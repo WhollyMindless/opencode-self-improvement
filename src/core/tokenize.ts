@@ -168,6 +168,10 @@ export function jaccard(a: string[], b: string[]): number {
 // number or its sign are not the same words.
 // ---------------------------------------------------------------------------
 
+/** Bump when the canonical output of numericTokens changes, including changes
+ *  to figureExtent. Tombstones persist hashes of these strings as num. */
+export const FIGURE_GRAMMAR_VERSION = "1";
+
 /** Every figure a statement asserts, deduped, sorted and canonical: the
  *  quantities, versions, ids and durations carried by `figureExtent` runs,
  *  with grouping commas removed so `1,024` reads as `1024` and a sentence dot
