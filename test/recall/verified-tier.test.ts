@@ -12,8 +12,13 @@
 // vouches for it.
 // Hermetic: temp OPENCODE_MEMORY_DIR + temp repo dirs + `sh` certificates
 // written into the store, nothing real touched.
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { spawn } from "node:child_process";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  test as portableTest,
+} from "bun:test";
 import {
   appendFileSync,
   existsSync,
@@ -33,7 +38,7 @@ import {
 } from "../../src/capture/checked.ts";
 import { register as registerRecallTool } from "../../src/tools/recall.ts";
 import { AUTO_CAPTURE_TAG, CODE_CHECKED_TAG } from "../../src/core/tags.ts";
-import { memoryRoot } from "../../src/core/config/paths.ts";
+import { allowCertExec, memoryRoot } from "../../src/core/config/paths.ts";
 import { formatLine } from "../../src/core/logfmt/format.ts";
 import { resetState } from "../../src/core/state.ts";
 import {
@@ -47,6 +52,7 @@ import { type TransformOutput, contextualPull } from "../../src/inject/pull.ts";
 import { selectRelevant } from "../../src/recall/relevant.ts";
 import {
   certificatesFor,
+  confineCertificateWithIdentity,
   runCertificate,
   VERIFIED_CAVEAT_BODY,
 } from "../../src/recall/verify.ts";
@@ -56,6 +62,16 @@ import { loadAll } from "../../src/store/files/load.ts";
 import type { ToolDeps, ToolEditorLike } from "../../src/tools/deps.ts";
 import { removeStore } from "../helpers/remove-store.ts";
 import { sleep } from "../helpers/logfmt.ts";
+import {
+  canPlaceSymlink,
+  canRunShell,
+  hasSwapperTools,
+  swapperEnv,
+} from "../helpers/certificate-prerequisites.ts";
+
+// Most cases execute a certificate. Keep the filesystem-only cases portable.
+const test = portableTest.skipIf(!canRunShell);
+const linkTest = portableTest.skipIf(!canRunShell || !canPlaceSymlink);
 
 const SID = "ses-verified-tier";
 const VOUCH = "Rely on them directly";
@@ -156,15 +172,21 @@ describe("runCertificate — outcomes", () => {
     expect(v?.output).toContain("tree drifted");
   });
 
-  test("a missing script fails open — the row renders plain, never STALE", () => {
-    seedCerts();
-    expect(runCertificate("nope.sh", repo)).toBeNull();
-  });
+  portableTest(
+    "a missing script fails open — the row renders plain, never STALE",
+    () => {
+      seedCerts();
+      expect(runCertificate("nope.sh", repo)).toBeNull();
+    },
+  );
 
-  test("a directory named as a certificate fails open — never a false STALE", () => {
-    mkdirSync(join(memoryRoot(), "dir-cert"));
-    expect(runCertificate("dir-cert", repo)).toBeNull();
-  });
+  portableTest(
+    "a directory named as a certificate fails open — never a false STALE",
+    () => {
+      mkdirSync(join(memoryRoot(), "dir-cert"));
+      expect(runCertificate("dir-cert", repo)).toBeNull();
+    },
+  );
 
   test("an overrun fails open at the cost gate", () => {
     seedCerts();
@@ -173,22 +195,27 @@ describe("runCertificate — outcomes", () => {
 });
 
 describe("runCertificate — confinement and environment", () => {
-  test("a traversal path is refused and the script never runs", () => {
-    const v = runCertificate("../evil.sh", repo);
-    expect(v).toBeNull();
+  // A missing shell also yields null. Pin the refusal before execution.
+  portableTest("a traversal path is refused and the script never runs", () => {
+    expect(confineCertificateWithIdentity("../evil.sh")).toBeNull();
+    expect(runCertificate("../evil.sh", repo)).toBeNull();
     expect(existsSync(evilRan)).toBe(false);
   });
 
-  test("an absolute path outside the store is refused", () => {
+  portableTest("an absolute path outside the store is refused", () => {
+    expect(confineCertificateWithIdentity(evil)).toBeNull();
     expect(runCertificate(evil, repo)).toBeNull();
     expect(existsSync(evilRan)).toBe(false);
   });
 
-  test("a symlink inside the store cannot launder a path outside it", () => {
-    symlinkSync(evil, join(memoryRoot(), "link.sh"));
-    expect(runCertificate("link.sh", repo)).toBeNull();
-    expect(existsSync(evilRan)).toBe(false);
-  });
+  linkTest(
+    "a symlink inside the store cannot launder a path outside it",
+    () => {
+      symlinkSync(evil, join(memoryRoot(), "link.sh"));
+      expect(runCertificate("link.sh", repo)).toBeNull();
+      expect(existsSync(evilRan)).toBe(false);
+    },
+  );
 
   test("the child env is minimal: REPO_DIR and PATH, nothing inherited", () => {
     process.env.OSI_LEAK_MARKER = "leaked";
@@ -247,51 +274,63 @@ describe("injection channel (selectRelevant)", () => {
     expect(block).not.toContain(VOUCH);
   });
 
-  test("an infrastructure failure fails open: the row renders plain", async () => {
-    seedCerts();
-    const block = await inject(
-      row({ verify: "nope.sh", tags: [AUTO_CAPTURE_TAG] }),
-    );
-    expect(block).toContain("[unverified]");
-    expect(block).not.toContain("STALE");
-    expect(block).not.toContain("premise certificate:");
-    expect(block).not.toContain(VOUCH);
-  });
+  portableTest(
+    "an infrastructure failure fails open: the row renders plain",
+    async () => {
+      seedCerts();
+      const block = await inject(
+        row({ verify: "nope.sh", tags: [AUTO_CAPTURE_TAG] }),
+      );
+      expect(block).toContain("[unverified]");
+      expect(block).not.toContain("STALE");
+      expect(block).not.toContain("premise certificate:");
+      expect(block).not.toContain(VOUCH);
+    },
+  );
 
-  test("F2: a missing certificate fails open WITHOUT the inherited marker", async () => {
-    seedCerts();
-    const block = await inject(
-      row({ verify: "nope.sh", tags: [AUTO_CAPTURE_TAG, CODE_CHECKED_TAG] }),
-    );
-    expect(block).toContain("[unverified]");
-    expect(block).not.toContain("[code-checked]");
-    expect(block).not.toContain(VOUCH);
-    expect(block).not.toContain("STALE");
-  });
+  portableTest(
+    "F2: a missing certificate fails open WITHOUT the inherited marker",
+    async () => {
+      seedCerts();
+      const block = await inject(
+        row({ verify: "nope.sh", tags: [AUTO_CAPTURE_TAG, CODE_CHECKED_TAG] }),
+      );
+      expect(block).toContain("[unverified]");
+      expect(block).not.toContain("[code-checked]");
+      expect(block).not.toContain(VOUCH);
+      expect(block).not.toContain("STALE");
+    },
+  );
 
-  test("F2: a refused certificate also strips the inherited marker", async () => {
-    seedCerts();
-    const block = await inject(
-      row({
-        verify: "../evil.sh",
-        tags: [AUTO_CAPTURE_TAG, CODE_CHECKED_TAG],
-      }),
-    );
-    expect(block).toContain("[unverified]");
-    expect(block).not.toContain("[code-checked]");
-    expect(block).not.toContain(VOUCH);
-    expect(existsSync(evilRan)).toBe(false);
-  });
+  portableTest(
+    "F2: a refused certificate also strips the inherited marker",
+    async () => {
+      seedCerts();
+      const block = await inject(
+        row({
+          verify: "../evil.sh",
+          tags: [AUTO_CAPTURE_TAG, CODE_CHECKED_TAG],
+        }),
+      );
+      expect(block).toContain("[unverified]");
+      expect(block).not.toContain("[code-checked]");
+      expect(block).not.toContain(VOUCH);
+      expect(existsSync(evilRan)).toBe(false);
+    },
+  );
 
-  test("a directory certificate renders the row plain — no false STALE", async () => {
-    mkdirSync(join(memoryRoot(), "dir-cert"));
-    const block = await inject(
-      row({ verify: "dir-cert", tags: [AUTO_CAPTURE_TAG] }),
-    );
-    expect(block).toContain("[unverified]");
-    expect(block).not.toContain("STALE");
-    expect(block).not.toContain("(no output)");
-  });
+  portableTest(
+    "a directory certificate renders the row plain — no false STALE",
+    async () => {
+      mkdirSync(join(memoryRoot(), "dir-cert"));
+      const block = await inject(
+        row({ verify: "dir-cert", tags: [AUTO_CAPTURE_TAG] }),
+      );
+      expect(block).toContain("[unverified]");
+      expect(block).not.toContain("STALE");
+      expect(block).not.toContain("(no output)");
+    },
+  );
 
   test("the verified suffix points at the certificate's absolute on-disk path", async () => {
     seedCerts();
@@ -430,38 +469,55 @@ describe("write path — the choke point validates and persists verify (R1)", ()
     expect(rendered.get(rows[0])?.tags).toContain(CODE_CHECKED_TAG);
   });
 
-  test("a smuggled reference is refused: the row stores plain, never the token", async () => {
-    seedCerts();
-    symlinkSync(evil, join(memoryRoot(), "link.sh"));
-    mkdirSync(join(memoryRoot(), "adir"));
-    const smuggled = [
-      evil,
-      "../evil.sh",
-      "link.sh",
-      "nope.sh",
-      "adir",
-      "pass.sh\u0000x",
-      "",
-    ];
-    for (const [i, verify] of smuggled.entries()) {
-      const { line } = await append(verify, `refused ${i}`);
+  portableTest.skipIf(!canPlaceSymlink)(
+    "a symlink to an outside file is refused at write time",
+    async () => {
+      symlinkSync(evil, join(memoryRoot(), "link.sh"));
+      const { line } = await append("link.sh", "refused link");
       expect(line).not.toContain("verify=");
-    }
-    const rows = await loadAll();
-    expect(rows).toHaveLength(smuggled.length);
-    for (const r of rows) expect(r.verify).toBeUndefined();
-    expect(existsSync(evilRan)).toBe(false);
-  });
+      const rows = await loadAll();
+      expect(rows).toHaveLength(1);
+      expect(rows[0].verify).toBeUndefined();
+      expect(existsSync(evilRan)).toBe(false);
+    },
+  );
 
-  test("write-time validation is hygiene: delete the script, the render fails open", async () => {
-    seedCerts();
-    const { line } = await append(PASS, "the recipe held at write time");
-    expect(line).toContain("verify=pass.sh");
-    rmSync(join(memoryRoot(), PASS));
-    const rows = (await loadAll()).filter((m) => m.verify);
-    expect(rows).toHaveLength(1);
-    expect(certificatesFor(rows, repo).size).toBe(0);
-  });
+  portableTest(
+    "a smuggled reference is refused: the row stores plain, never the token",
+    async () => {
+      seedCerts();
+      mkdirSync(join(memoryRoot(), "adir"));
+      const smuggled = [
+        evil,
+        "../evil.sh",
+        "nope.sh",
+        "adir",
+        "pass.sh\u0000x",
+        "",
+      ];
+      for (const [i, verify] of smuggled.entries()) {
+        const { line } = await append(verify, `refused ${i}`);
+        expect(line).not.toContain("verify=");
+      }
+      const rows = await loadAll();
+      expect(rows).toHaveLength(smuggled.length);
+      for (const r of rows) expect(r.verify).toBeUndefined();
+      expect(existsSync(evilRan)).toBe(false);
+    },
+  );
+
+  portableTest(
+    "write-time validation is hygiene: delete the script, the render fails open",
+    async () => {
+      seedCerts();
+      const { line } = await append(PASS, "the recipe held at write time");
+      expect(line).toContain("verify=pass.sh");
+      rmSync(join(memoryRoot(), PASS));
+      const rows = (await loadAll()).filter((m) => m.verify);
+      expect(rows).toHaveLength(1);
+      expect(certificatesFor(rows, repo).size).toBe(0);
+    },
+  );
 });
 
 describe("producer — catalog: numeric-claim (the writer's source)", () => {
@@ -506,19 +562,22 @@ describe("producer — catalog: numeric-claim (the writer's source)", () => {
     expect(runCertificate(name!, repo)?.stale).toBe(true);
   });
 
-  test("a claim outside the catalog keeps the row plain — the writer refuses", () => {
-    seedRepoConst("2150");
-    expect(
-      materializePremiseCertificate(repo, { verdict: "undecidable" }),
-    ).toBeUndefined();
-    expect(
-      materializePremiseCertificate(undefined, {
-        verdict: "agrees",
-        ref: "VAT_BPS",
-        claim: "2150",
-      }),
-    ).toBeUndefined();
-  });
+  portableTest(
+    "a claim outside the catalog keeps the row plain — the writer refuses",
+    () => {
+      seedRepoConst("2150");
+      expect(
+        materializePremiseCertificate(repo, { verdict: "undecidable" }),
+      ).toBeUndefined();
+      expect(
+        materializePremiseCertificate(undefined, {
+          verdict: "agrees",
+          ref: "VAT_BPS",
+          claim: "2150",
+        }),
+      ).toBeUndefined();
+    },
+  );
 });
 
 describe("render cost — aggregate bound and per-render memo (R3)", () => {
@@ -554,7 +613,7 @@ describe("render cost — aggregate bound and per-render memo (R3)", () => {
 });
 
 describe("open-time integrity (R7)", () => {
-  test("an in-store symlink to a regular file still runs", () => {
+  linkTest("an in-store symlink to a regular file still runs", () => {
     seedCerts();
     symlinkSync(join(memoryRoot(), PASS), join(memoryRoot(), "alias.sh"));
     expect(runCertificate("alias.sh", repo)).toEqual({
@@ -564,50 +623,89 @@ describe("open-time integrity (R7)", () => {
     });
   });
 
-  test("a certificate swapped to an outside symlink mid-run never executes", async () => {
-    const race = join(memoryRoot(), "race.sh");
-    writeFileSync(race, "#!/bin/sh\nexit 0\n");
-    // The swapper's tick marker: one line per symlink placement, appended by
-    // the swapper itself. Outside the memory root, so the store never sees it.
-    const ticksFile = join(root, "swapper-ticks");
-    // A separate process races the store while this one runs the certificate:
-    // the arch repro escaped on the third call when the check resolved a
-    // regular inside file and the open consumed an outside symlink.
-    const swapper = spawn(
-      "sh",
-      [
-        "-c",
-        `while :; do rm -f '${race}'; ln -s '${evil}' '${race}'; printf 'tick\\n' >> '${ticksFile}'; sleep 0.002; rm -f '${race}'; printf '#!/bin/sh\\nexit 0\\n' > '${race}'; sleep 0.002; done`,
-      ],
-      { stdio: "ignore" },
-    );
-    try {
-      // The race loop below proves nothing until the swapper has actually
-      // placed a symlink: on a loaded runner the spawn can land after all 40
-      // iterations, and the test would pass having raced nothing. Condition-
-      // wait for the first tick — the bound is an anomaly ceiling, not a
-      // budget; a swapper that never ticks is a dead harness, and it says so.
-      const firstTickStart = Date.now();
-      while (!existsSync(ticksFile)) {
-        if (Date.now() - firstTickStart > 10_000) {
-          throw new Error(
-            "R7 race harness: the swapper never placed a symlink — no tick in the marker after 10s, so the race proved nothing",
-          );
+  // Keep a missing utility local to this case, including on CI.
+  const missingTools = canRunShell && canPlaceSymlink && !hasSwapperTools();
+  const hint = "The certificate swapper needs ln and rm on PATH.";
+  const skipSwapper = missingTools && !process.env.GITHUB_ACTIONS;
+  if (skipSwapper)
+    console.warn(`[certificate tests] Skipping the swapper. ${hint}`);
+  portableTest.skipIf(!canRunShell || !canPlaceSymlink || skipSwapper)(
+    "a certificate swapped to an outside symlink mid-run never executes",
+    async () => {
+      if (missingTools) throw new Error(hint);
+      const race = join(memoryRoot(), "race.sh");
+      writeFileSync(race, "#!/bin/sh\necho benign\n");
+      // The swapper's tick marker: one line per symlink placement, appended by
+      // the swapper itself. Outside the memory root, so the store never sees it.
+      const ticksFile = join(root, "swapper-ticks");
+      const running = join(root, "swapper-running");
+      writeFileSync(running, "");
+      // A separate process races the store while this one runs the certificate:
+      // the arch repro escaped on the third call when the check resolved a
+      // regular inside file and the open consumed an outside symlink.
+      const swapper = Bun.spawn({
+        cmd: [
+          "sh",
+          "-ec",
+          `while test -f "$4"; do
+           rm -f "$1"
+           ln -s "$2" "$1"
+           test -L "$1"
+           printf 'tick\\n' >> "$3"
+           sleep 0.002
+           rm -f "$1"
+           printf '#!/bin/sh\\necho benign\\n' > "$1"
+           sleep 0.002
+         done`,
+          "swapper",
+          race,
+          evil,
+          ticksFile,
+          running,
+        ],
+        env: swapperEnv(),
+        stdout: "ignore",
+        stderr: "ignore",
+      });
+      const lastTick = () =>
+        existsSync(ticksFile)
+          ? readFileSync(ticksFile, "utf8").lastIndexOf("tick\n")
+          : -1;
+      const deadline = Date.now() + 10_000;
+      async function waitForTick(after: number) {
+        while (lastTick() <= after) {
+          if (swapper.exitCode !== null || Date.now() > deadline)
+            throw new Error("Swapper failed to place a native symlink");
+          await sleep(10);
         }
-        await sleep(10);
       }
-      for (let i = 0; i < 40; i++) runCertificate("race.sh", repo);
-      // The ticks the swapper appended are the evidence the race was real:
-      // a dead swapper fails here instead of passing a race that never ran.
-      const tickCount = readFileSync(ticksFile, "utf8")
-        .trim()
-        .split("\n").length;
-      expect(tickCount).toBeGreaterThan(0);
-    } finally {
-      swapper.kill();
-    }
-    expect(existsSync(evilRan)).toBe(false);
-  });
+      try {
+        await waitForTick(-1);
+        for (let i = 0; i < 20; i++) runCertificate("race.sh", repo);
+        // A fast batch can finish entirely in the link phase. Observe the
+        // benign script, then require a new link before the second batch.
+        while (runCertificate("race.sh", repo)?.output !== "benign") {
+          if (swapper.exitCode !== null || Date.now() > deadline)
+            throw new Error("Swapper never exposed the benign certificate");
+          await sleep(5);
+        }
+        await waitForTick(lastTick());
+        for (let i = 0; i < 20; i++) runCertificate("race.sh", repo);
+        await waitForTick(lastTick());
+      } finally {
+        // Git's sh.exe may launch another shell. Signal the loop itself.
+        rmSync(running, { force: true });
+        const timer = setTimeout(() => swapper.kill(), 2000);
+        try {
+          await swapper.exited;
+        } finally {
+          clearTimeout(timer);
+        }
+      }
+      expect(swapper.exitCode).toBe(0);
+      expect(existsSync(evilRan)).toBe(false);
+    },
+  );
 });
 
 describe("kill semantics (R8)", () => {
@@ -683,8 +781,10 @@ describe("operator opt-in gate (OPENCODE_MEMORY_ALLOW_CERT_EXEC)", () => {
     expect(certificatesFor(rows, repo).size).toBe(0);
   });
 
-  test("default off: the certificate never runs, on any path", () => {
+  portableTest("default off: the certificate never runs, on any path", () => {
     delete process.env.OPENCODE_MEMORY_ALLOW_CERT_EXEC;
+    // A missing shell could also yield a null result. Check the gate directly.
+    expect(allowCertExec()).toBe(false);
     seedCerts();
     const marker = join(root, "gate-ran");
     writeCert("gate.sh", `touch '${marker}'\nexit 0`);
@@ -695,19 +795,22 @@ describe("operator opt-in gate (OPENCODE_MEMORY_ALLOW_CERT_EXEC)", () => {
 });
 
 describe("certificatesFor — fail-open contract", () => {
-  test("a fail-open row that carried the tag is returned with it stripped", () => {
-    seedCerts();
-    const m = row({
-      verify: "nope.sh",
-      tags: [AUTO_CAPTURE_TAG, CODE_CHECKED_TAG],
-    });
-    const map = certificatesFor([m], repo);
-    expect(map.size).toBe(1);
-    expect(map.get(m)?.tags).toEqual([AUTO_CAPTURE_TAG]);
-    expect(map.get(m)?.content).toBe(m.content);
-  });
+  portableTest(
+    "a fail-open row that carried the tag is returned with it stripped",
+    () => {
+      seedCerts();
+      const m = row({
+        verify: "nope.sh",
+        tags: [AUTO_CAPTURE_TAG, CODE_CHECKED_TAG],
+      });
+      const map = certificatesFor([m], repo);
+      expect(map.size).toBe(1);
+      expect(map.get(m)?.tags).toEqual([AUTO_CAPTURE_TAG]);
+      expect(map.get(m)?.content).toBe(m.content);
+    },
+  );
 
-  test("a fail-open row without the tag stays out of the map", () => {
+  portableTest("a fail-open row without the tag stays out of the map", () => {
     seedCerts();
     const m = row({ verify: "nope.sh", tags: [AUTO_CAPTURE_TAG] });
     expect(certificatesFor([m], repo).size).toBe(0);

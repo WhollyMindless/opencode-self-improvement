@@ -47,30 +47,10 @@ import {
 } from "../../src/recall/verify.ts";
 import type { Memory } from "../../src/store/model/memory.ts";
 import { removeStore } from "../helpers/remove-store.ts";
-
-// The lstat-class guards below need a box that can place a real symlink.
-// Probe the capability once — the same discriminator
-// windows-identity-probe.test.ts prints as symlinkSync.ok — and record the
-// guards as skips where it refuses. The guards used to swallow a
-// symlinkSync failure (console.warn plus return), which Bun records as a
-// PASS, so a policy-restricted box said the guard ran when it did not; the
-// pass/skip count now answers "did the lstat-class guard run on this box".
-const canPlaceSymlink = (() => {
-  const dir = mkdtempSync(join(tmpdir(), "osi-cert-id-symlink-probe-"));
-  try {
-    const target = join(dir, "target");
-    const link = join(dir, "link");
-    writeFileSync(target, "x");
-    try {
-      symlinkSync(target, link);
-      return lstatSync(link).isSymbolicLink();
-    } catch {
-      return false;
-    }
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
-})();
+import {
+  canPlaceSymlink,
+  canRunShell,
+} from "../helpers/certificate-prerequisites.ts";
 
 let root: string;
 let evil: string;
@@ -363,7 +343,9 @@ describe("swap refusal through the real open", () => {
   });
 });
 
-describe("per-render memo (lifetime and key)", () => {
+const shellSuite = describe.skipIf(!canRunShell);
+
+shellSuite("per-render memo (lifetime and key)", () => {
   // certificatesFor shares work WITHIN a render — each distinct certificate
   // CONTENT runs once, however many rows name it — and nothing BETWEEN
   // renders. These two tests pin both edges: hoisting the memo out of the

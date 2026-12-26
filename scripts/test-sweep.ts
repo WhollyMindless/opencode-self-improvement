@@ -332,8 +332,8 @@ export const MUTANTS: Mutant[] = [
   {
     id: "blocklist-poison-filter-off",
     file: "src/store/files/load.ts",
-    find: `if (m && !blocked.has(m.ts)) out.push(m);`,
-    replace: `if (m) out.push(m);`,
+    find: `if (blocked.has(m.ts)) return;`,
+    replace: "/* sweep: allow blocked rows */",
     invariant: "blocked (poisoned) rows are filtered from every read path",
     class: "guard",
   },
@@ -364,10 +364,10 @@ export const MUTANTS: Mutant[] = [
   {
     id: "snapshot-overwrite",
     file: "src/store/files/snapshots.ts",
-    find: `const handle = await open(snap, "wx", 0o600);`,
-    replace: `const handle = await open(snap, "w", 0o600);`,
-    invariant: "claimSnapshot bumps names with O_EXCL: a snapshot is never",
-    class: "D4", // overwritten, across processes and not just in one
+    find: `await link(tmp, snap);`,
+    replace: `await (await import("node:fs/promises")).rename(tmp, snap);`,
+    invariant: "Publishing a snapshot never overwrites an earlier copy",
+    class: "D4",
   },
   {
     id: "visible-global-off",

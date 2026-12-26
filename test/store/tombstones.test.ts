@@ -33,7 +33,11 @@ import { dirname, join } from "node:path";
 import { memoryRoot } from "../../src/core/config/paths.ts";
 import { formatLine } from "../../src/core/logfmt/format.ts";
 import { resetState } from "../../src/core/state.ts";
-import { numericTokens, polaritySigns } from "../../src/core/tokenize.ts";
+import {
+  FIGURE_GRAMMAR_VERSION,
+  numericTokens,
+  polaritySigns,
+} from "../../src/core/tokenize.ts";
 import { runWriteGate } from "../../src/gate/gate.ts";
 import {
   resetSessionScopes,
@@ -45,9 +49,11 @@ import { prune } from "../../src/store/files/prune.ts";
 import { REDACTED_SECRET, redactSecrets } from "../../src/store/secrets.ts";
 import {
   findRejection,
+  probeRejection,
   rejectedFile,
 } from "../../src/store/tombstones/rejection.ts";
 import {
+  figureMatchMode,
   NEAR_FLOOR,
   removeTombstone,
   resetTombstoneCache,
@@ -343,6 +349,10 @@ describe("the tombstone holds hashes, never values", () => {
     });
     expect(second.recorded).toBe(false);
     expect(await tombstones()).toHaveLength(1);
+    expect((await tombstones())[0]).toMatchObject({
+      num: [],
+      num_v: FIGURE_GRAMMAR_VERSION,
+    });
   });
 
   // A bulk forget is the common shape (prune deletes by scope+type, not by row),
@@ -369,6 +379,7 @@ describe("the tombstone holds hashes, never values", () => {
 
     const all = await tombstones();
     expect(all).toHaveLength(40);
+    expect(all.every((t) => t.num_v === FIGURE_GRAMMAR_VERSION)).toBe(true);
     // Every one of them must be individually matched by the gate, which is the
     // whole point: a rejection that failed to parse rejects nothing.
     const refused: number[] = [];
@@ -577,6 +588,137 @@ describe("a near-match releases a changed value, not only a rewording", () => {
     // written from now on carries both signatures.
     expect((await findRejection(DAYS_IS))?.kind).toBe("near");
     expect((await promote(DAYS_IS)).reason).toBe("previously_rejected");
+  });
+});
+
+describe("persisted figure grammar", () => {
+  test("a grammar bump retires even empty unstamped signatures", () => {
+    // A future grammar could recognize words like ten and twenty.
+    expect(figureMatchMode({ num: [] }, "1")).toBe("standard");
+    expect(figureMatchMode({ num: [] }, "2")).toBe("exact_only");
+    expect(figureMatchMode({ num: ["hash"] }, "2")).toBe("exact_only");
+    expect(figureMatchMode({ num_v: "2", num: [] }, "2")).toBe("standard");
+    expect(figureMatchMode({}, "2")).toBe("standard");
+  });
+
+  test("bump the persisted figure version when canonical tokens change", () => {
+    expect([
+      FIGURE_GRAMMAR_VERSION,
+      numericTokens("1,024 1.5. 007 1_000 E1,2 v1.2.3 -5 30%"),
+    ]).toEqual([
+      "1",
+      ["007", "1.5", "1024", "1_000", "30", "5", "e12", "v1.2.3"],
+    ]);
+  });
+  const claim = (value: string) =>
+    `the production service limits daily audit records per archive to ${value}`;
+  const opts = { reason: "policy", source: "forget" };
+
+  test.each([
+    ["1,024", "1024", "1 and 024"],
+    ["1.5.", "1.5", "1.6"],
+  ])(
+    "current signatures distinguish a correction from a restatement of %s",
+    async (figure, same, changed) => {
+      await tombstone(claim(figure), opts);
+      resetTombstoneCache();
+      expect((await findRejection(claim(same)))?.kind).toBe("near");
+      expect((await probeRejection(claim(changed))).vetoed?.differs).toBe(
+        "numeric_value",
+      );
+    },
+  );
+
+  test.each([
+    ["1,024", "1 and 024"],
+    ["1.5.", "1.5"],
+  ])(
+    "unversioned %s cannot decide a numeric near-match",
+    async (figure, candidate) => {
+      // For these isolated figures the old digit-bearing word tokens were
+      // exactly the sketch tokens, including the split comma and trailing dot.
+      await writeRawTombstone(claim(figure), "old", {
+        num: sketchOf(figure),
+        pol: [],
+      });
+      const before = readFileSync(rejectedFile(), "utf8");
+      expect((await findRejection(claim(figure)))?.kind).toBe("exact");
+      expect((await probeRejection(claim(candidate))).vetoed?.differs).toBe(
+        "figure_grammar",
+      );
+      expect((await promote(claim(candidate))).action).toBe("promoted");
+      expect((await tombstone(claim(figure), opts)).recorded).toBe(false);
+      expect(readFileSync(rejectedFile(), "utf8")).toBe(before);
+    },
+  );
+
+  test("an incompatible row cannot mask a weaker current match or lose exact priority", async () => {
+    await writeRawTombstone(claim("1,024"), "unknown", {
+      num_v: "1-future",
+      num: sketchOf("1024"),
+      pol: [],
+    });
+    const before = readFileSync(rejectedFile(), "utf8");
+    const candidate = claim("1024");
+    expect((await probeRejection(candidate)).vetoed?.differs).toBe(
+      "figure_grammar",
+    );
+    const current = `${candidate} under the updated nightly retention policy`;
+    expect(jac(sketchOf(candidate), sketchOf(current))).toBeLessThan(
+      jac(sketchOf(candidate), sketchOf(claim("1,024"))),
+    );
+    await tombstone(current, opts);
+    expect(readFileSync(rejectedFile(), "utf8").startsWith(before)).toBe(true);
+    expect((await findRejection(candidate))?.tombstone.reason).toBe("policy");
+    expect((await findRejection(claim("1,024")))?.kind).toBe("exact");
+  });
+
+  test.each([true, false])(
+    "future grammar requires exact evidence even if it tracked figures: %s",
+    async (tracked) => {
+      await writeRawTombstone(claim("ten"), "future", {
+        num_v: "future",
+        num: tracked ? sketchOf("ten") : [],
+        pol: [],
+      });
+      expect((await findRejection(claim("ten")))?.kind).toBe("exact");
+      const candidate = claim(tracked ? "twenty" : "20");
+      const result = await runWriteGate(
+        { type: "decision", scope: "http", content: candidate },
+        ctx(),
+      );
+      expect(result.action).toBe("promoted");
+      const log = readFileSync(
+        join(
+          memoryRoot(),
+          "evidence",
+          `${new Date().toISOString().slice(0, 10)}.logfmt`,
+        ),
+        "utf8",
+      );
+      expect(log).toContain("differs=figure_grammar");
+      expect(log).toContain("action=allow_unverified");
+      expect(log).not.toContain("daily audit records");
+    },
+  );
+
+  test("omissions, additions and polarity still work without two figure sets", async () => {
+    const mode =
+      "the service must enable anonymous access for production control endpoints";
+    await writeRawTombstone(`${mode} until 2028`, "old", {
+      num: sketchOf("2028"),
+      pol: ["pos"],
+    });
+    expect((await findRejection(mode))?.kind).toBe("near");
+    const flipped = `${mode.replace("enable", "disable")} until 2029`;
+    expect((await probeRejection(flipped)).vetoed?.differs).toBe("polarity");
+    expect(
+      (await probeRejection(mode.replace("enable", "disable"))).vetoed?.differs,
+    ).toBe("polarity");
+    await writeRawTombstone(mode, "empty", { num: [], pol: ["pos"] });
+    expect((await findRejection(`${mode} until 2029`))?.tombstone.reason).toBe(
+      "empty",
+    );
   });
 });
 
@@ -793,7 +935,7 @@ function jac(a: string[], b: string[]): number {
 async function writeRawTombstone(
   content: string,
   reason: string,
-  sigs: { num?: string[]; pol?: string[] } = {},
+  sigs: { num_v?: string; num?: string[]; pol?: string[] } = {},
 ): Promise<void> {
   const file = rejectedFile();
   await mkdir(dirname(file), { recursive: true });
@@ -805,6 +947,7 @@ async function writeRawTombstone(
       source: "forget",
       rejected_at: new Date().toISOString(),
       sig: sketchOf(content).join("."),
+      num_v: sigs.num_v,
       ...(sigs.num ? { num: sigs.num.join(".") } : {}),
       ...(sigs.pol ? { pol: sigs.pol.join(".") } : {}),
     })}\n`,
