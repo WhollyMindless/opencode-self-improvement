@@ -179,7 +179,7 @@ describe("capture prompt asks for a lesson, in rule form, attested", () => {
   test("with nothing attested the prompt says so and forbids a lesson", () => {
     const p = buildCapturePrompt("agent: tried the fix", 3, "", "", []);
     expect(p).not.toContain("ATTESTED FAILURES");
-    expect(p).toMatch(/No command failed/);
+    expect(p).toMatch(/No command failure is available to cite/);
   });
 
   test("the prompt is unchanged when the argument is omitted", () => {

@@ -24,6 +24,8 @@ interface Cursor {
   order?: number;
   /** Lifetime count when the successful pass built its prompt. */
   calls?: number;
+  /** Counters restart when the bounded session ledger evicts this session. */
+  ledger?: WeakRef<SessionState>;
   /** Message count at the last completed capture. */
   msgs: number;
   /** Turn index at that capture; the signal window is turns after this. */
@@ -93,13 +95,21 @@ export function advanceCaptureCursor(
   fp?: string,
   order?: number,
   calls?: number,
+  ledger?: SessionState,
 ): void {
   if (order !== undefined && (cursors.get(sid)?.order ?? 0) > order) return;
   if (cursors.size >= MAX_CURSORS && !cursors.has(sid)) {
     const oldest = cursors.keys().next().value;
     if (oldest !== undefined) cursors.delete(oldest);
   }
-  cursors.set(sid, { msgs, turn, fp, order, calls });
+  cursors.set(sid, {
+    msgs,
+    turn,
+    fp,
+    order,
+    calls,
+    ledger: ledger && new WeakRef(ledger),
+  });
 }
 
 export function resetCaptureCursors(): void {
@@ -112,7 +122,14 @@ export function resetCaptureCursors(): void {
 // an old observation or hide a new one. Identity is per entry, which lets the
 // same error be offered again when it really happens again. Weak, so an entry
 // leaves with the capped call ledger that owns it.
-const answeredEvidence = new WeakSet<object>();
+const answeredEvidence = new WeakMap<object, number>();
+
+// A waiter using another model or sampling profile reopens the owner's
+// window. Only that owner's answers may be replayed.
+function alreadyAnswered(entry: object, reopen?: number): boolean {
+  const order = answeredEvidence.get(entry);
+  return order !== undefined && order !== reopen;
+}
 
 /**
  * Is this array still the transcript the cursor was counting?
@@ -244,13 +261,14 @@ export function captureSignalSince(
   s: SessionState,
   sinceTurn: number,
   sinceCalls?: number,
+  reopen?: number,
 ): SignalVerdict {
   // Turn tracking never ran (no session.prompt observed), so the window is
   // meaningless rather than empty. Capture: a policy that silently stops
   // storing is the failure mode this file exists to avoid, and this is the
   // one case where "no evidence" does not mean "nothing happened".
   if (s.turns === 0) return { ok: true, why: "no-turn-tracking" };
-  return signalFromCalls(s, sinceTurn, sinceCalls);
+  return signalFromCalls(s, sinceTurn, sinceCalls, reopen);
 }
 
 // A late read alone contributes nothing to the prompt. Even without
@@ -267,6 +285,7 @@ function signalFromCalls(
   s: SessionState,
   sinceTurn: number,
   sinceCalls?: number,
+  reopen?: number,
 ): SignalVerdict {
   const includes = inCaptureWindow(s, sinceTurn, sinceCalls);
   const inWindow = s.calls.filter(includes);
@@ -300,7 +319,7 @@ function signalFromCalls(
     )
   )
     return { ok: true, why: "newCommandPassed" };
-  if (attestedGateFailures(s, sinceTurn, sinceCalls).length)
+  if (attestedGateFailures(s, sinceTurn, sinceCalls, reopen).length)
     return { ok: true, why: "gateUnrecovered" };
   // The window is real and held tool calls, none of them durable: reads,
   // greps, a repeated command. Skip, and leave the cursor alone so the next
@@ -337,6 +356,7 @@ export function attestedGateFailures(
   s: SessionState,
   sinceTurn: number,
   sinceCalls?: number,
+  reopen?: number,
 ): { cmd: string; arg?: string }[] {
   // Same reasoning as captureSignalSince: with no turn tracking the window is
   // meaningless rather than empty, and a policy that quietly stops reporting
@@ -349,7 +369,7 @@ export function attestedGateFailures(
   // cannot be undone by two calls sharing a millisecond.
   s.calls.forEach((c, i) => {
     if (!c.gateCheck || c.status !== "FAIL" || !c.cmd) return;
-    if (answeredEvidence.has(c)) return;
+    if (alreadyAnswered(c, reopen)) return;
     if (tracked && !includes(c, i)) return;
     if (out.some((f) => f.cmd === c.cmd)) return;
     if (out.length >= 8) return;
@@ -380,6 +400,7 @@ export function attestedFindings(
   s: SessionState,
   sinceTurn: number,
   sinceCalls?: number,
+  reopen?: number,
 ): { finding: string; arg?: string }[] {
   // Same reasoning as attestedGateFailures: with no turn tracking the window
   // is meaningless rather than empty, and a policy that quietly stops
@@ -395,7 +416,7 @@ export function attestedFindings(
     if (tracked && !includes(c, i)) return;
     for (const f of c.findings) {
       if (out.length >= 8) return;
-      if (answeredEvidence.has(f)) continue;
+      if (alreadyAnswered(f, reopen)) continue;
       const key = findingKey(f);
       if (seen.has(key)) continue;
       seen.add(key);
@@ -420,27 +441,33 @@ export function offerEvidence(
   s: SessionState,
   sinceTurn: number,
   sinceCalls?: number,
+  reopen?: number,
 ) {
-  const failures = attestedGateFailures(s, sinceTurn, sinceCalls);
-  const findings = attestedFindings(s, sinceTurn, sinceCalls);
-  const commands = new Set(failures.map((f) => f.cmd));
-  const recorded = s.calls.flatMap((c) => c.findings ?? []);
+  const failures = attestedGateFailures(s, sinceTurn, sinceCalls, reopen);
+  const findings = attestedFindings(s, sinceTurn, sinceCalls, reopen);
+  const includes = inCaptureWindow(s, sinceTurn, sinceCalls);
+  const calls =
+    s.turns || sinceCalls !== undefined ? s.calls.filter(includes) : s.calls;
   const listed = new Set(findings.map((f) => f.finding));
-  const keys = new Set(
-    recorded.filter((f) => listed.has(`${f.type}: ${f.msg}`)).map(findingKey),
-  );
   const entries: object[] = [
-    ...s.calls.filter(
+    ...calls.filter(
       (c) =>
-        c.gateCheck && c.status === "FAIL" && !!c.cmd && commands.has(c.cmd),
+        c.gateCheck &&
+        c.status === "FAIL" &&
+        !alreadyAnswered(c, reopen) &&
+        failures.some((f) => f.cmd === c.cmd && f.arg === (c.arg || undefined)),
     ),
-    ...recorded.filter((f) => keys.has(findingKey(f))),
+    ...calls
+      .flatMap((c) => c.findings ?? [])
+      .filter(
+        (f) => !alreadyAnswered(f, reopen) && listed.has(`${f.type}: ${f.msg}`),
+      ),
   ];
   return {
     failures,
     findings,
-    answered(): void {
-      for (const entry of entries) answeredEvidence.add(entry);
+    answered(order: number): void {
+      for (const entry of entries) answeredEvidence.set(entry, order);
     },
   };
 }

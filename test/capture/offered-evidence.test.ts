@@ -7,7 +7,8 @@ import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { resetCaptureCursors } from "../../src/capture/policy.ts";
 import { CaptureRequestError } from "../../src/capture/request.ts";
-import { resetState } from "../../src/core/state.ts";
+import { resetState, session } from "../../src/core/state.ts";
+import { SESSION_CAP } from "../../src/core/lru.ts";
 import { resetCaptureCooldowns, resetSessionModels } from "../../src/index.ts";
 import { type LoadedPlugin, loadPlugin, withTempStore } from "../harness.ts";
 import { readEvidenceLog } from "../helpers/logfmt.ts";
@@ -35,10 +36,10 @@ describe("a capture prompt offers each ledger observation once", () => {
     await plugin?.cleanup();
   });
 
-  async function load() {
+  async function load(options: Record<string, unknown> = {}) {
     const repo = join(fixture.root, "repo");
     mkdirSync(repo, { recursive: true });
-    plugin = await loadPlugin(repo, { captureModel: "fake/model" });
+    plugin = await loadPlugin(repo, { captureModel: "fake/model", ...options });
     plugin.capture.generate.response = "[]";
     plugin.capture.context.messages = [
       { role: "user", content: "Probe the decimal field. ".repeat(10) },
@@ -103,6 +104,53 @@ describe("a capture prompt offers each ledger observation once", () => {
     const second = await capture();
     expect(second).toContain(`Finding: ${OTHER}`);
     expect(second).not.toContain(`Finding: ${FINDING}`);
+  });
+
+  test("a later pass sees a new command failure in the same tracked turn", async () => {
+    await load({ captureOnSignal: true });
+    await prompt();
+    await run("bun test ./one.test.ts", "1 fail", 1);
+    expect(await capture()).toContain("one.test.ts");
+    await run("bun test ./two.test.ts", "1 fail", 1);
+    const second = await capture();
+    expect(second).toContain("two.test.ts");
+    expect(second).not.toContain("one.test.ts");
+  });
+
+  test("an unlisted command in the same family is still available", async () => {
+    await load();
+    await run("bun test ./one.test.ts", "1 fail", 1);
+    await run("bun test ./two.test.ts", "1 fail", 1);
+    expect(await capture()).toContain("one.test.ts");
+    expect(await capture()).toContain("two.test.ts");
+  });
+
+  test("a resumed session does not inherit an evicted ledger's call boundary", async () => {
+    await load({ captureOnSignal: true });
+    await prompt();
+    await run("ls", "first");
+    await run("bun test ./one.test.ts", "1 fail", 1);
+    await capture();
+    for (let i = 0; i < SESSION_CAP; i++) session("other-" + i);
+    await prompt();
+    await prompt();
+    await run("bun test ./resumed.test.ts", "1 fail", 1);
+    expect(await capture()).toContain("resumed.test.ts");
+  });
+
+  test("without turn tracking a later pass offers findings beyond the first eight", async () => {
+    await load({ captureOnSignal: true });
+    for (let i = 0; i < 9; i++)
+      await run(
+        "python probe.py",
+        PROBE.replace("conversion", "step" + i + " conversion"),
+      );
+    const first = await capture();
+    expect(first).toContain("Finding: TypeError: step7");
+    expect(first).not.toContain("Finding: TypeError: step8");
+    const second = await capture();
+    expect(second).toContain("Finding: TypeError: step8");
+    expect(second).not.toContain("Finding: TypeError: step7");
   });
 
   test("a finding that happens again is offered again", async () => {

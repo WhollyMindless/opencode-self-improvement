@@ -824,8 +824,17 @@ export function configureAutoCapture(
         // after the live prompt. Use both prompt boundaries for this waiter.
         const newerSeed =
           prior && (latest.order ?? 0) > prior.order ? latest : undefined;
-        const sinceCalls =
-          overlap && Math.max(overlap.calls, newerSeed?.calls ?? 0);
+        // Only the same ledger can reuse a lifetime count. Without turn
+        // tracking ordinary passes still need unlisted entries beyond the cap.
+        const currentLedger = session(sid);
+        const sinceCalls = overlap
+          ? Math.max(overlap.calls, newerSeed?.calls ?? 0)
+          : currentLedger.turns === 0
+            ? undefined
+            : cursor.ledger && cursor.ledger.deref() !== currentLedger
+              ? 0
+              : cursor.calls;
+        const reopen = prior && !overlap ? prior.order : undefined;
         let transcript = seeded;
         let msgs = seededMsgs;
         // The array AS READ, before any delta slice: the cursor's fingerprint
@@ -854,6 +863,7 @@ export function configureAutoCapture(
             session(sid),
             cursor.turn,
             sinceCalls,
+            reopen,
           );
           if (
             !verdict.ok &&
@@ -1071,8 +1081,14 @@ export function configureAutoCapture(
         // not `[]`, means "this caller does not know about lessons" and leaves
         // the prompt byte-identical to before; an empty array is a statement
         // that nothing failed, and the prompt says so.
-        const { callsTotal, turns } = session(sid);
-        const evidence = offerEvidence(session(sid), cursor.turn, sinceCalls);
+        const promptLedger = session(sid);
+        const { callsTotal, turns } = promptLedger;
+        const evidence = offerEvidence(
+          promptLedger,
+          cursor.turn,
+          sinceCalls,
+          reopen,
+        );
         const attested = evidence.failures.map((f) =>
           // Ledger args are raw tool input. A failing
           // `bun test --token=sk-...` put the credential verbatim into the
@@ -1767,7 +1783,7 @@ export function configureAutoCapture(
         const handled = decoded && !writeFailed;
         if (pass.live?.waiters && !handled) return;
         if (sessionBindingToken(sid) !== binding) return;
-        if (handled) evidence.answered();
+        if (handled) evidence.answered(order);
         if (captureDelta || captureOnSignal) {
           // A different model can need its own pass over unchanged text.
           // Only a changed live read can replace a newer seed's prefix.
@@ -1780,6 +1796,7 @@ export function configureAutoCapture(
             preserve ? preserve.fp : prefixFingerprint(readMsgs, total),
             order,
             handled ? callsTotal : undefined,
+            promptLedger,
           );
         }
         if (handled && pass.live && readMsgs && modelTag) {
