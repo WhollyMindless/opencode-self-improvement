@@ -1,5 +1,6 @@
 import { expect, spyOn, test } from "bun:test";
-import { mkdirSync } from "node:fs";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { formatLine } from "../../src/core/logfmt/format.ts";
 import { join } from "node:path";
 import type { LifecycleHandlers } from "../../src/host/lifecycle.ts";
 import { resolveRepo, sessionDirFirm } from "../../src/identity/repokey.ts";
@@ -464,14 +465,23 @@ for (const change of ["removed", "replaced"] as const) {
       expect(result.content).toContain("no resolvable repository");
       expect(await loadAll()).toHaveLength(0);
       const repo = resolveRepo(setup);
-      await appendMemory({
-        type: "context",
-        scope: "planning",
-        status: "open",
-        content: "Keep the rollout plan with the deployment checklist.",
-        repo: repo.key,
-        repoPath: repo.path,
-      });
+      const ts = new Date(Date.now() - 30 * 86_400_000).toISOString();
+      mkdirSync(store.memoryDir, { recursive: true });
+      writeFileSync(
+        join(store.memoryDir, `${ts.slice(0, 10)}.logfmt`),
+        formatLine({
+          ts,
+          type: "context",
+          scope: "planning",
+          status: "open",
+          content: "Keep the rollout plan with the deployment checklist.",
+          repo: repo.key,
+          repoPath: repo.path,
+        }) + "\n",
+      );
+      const decay = await d.invoke(sid, "memory_decay", { dryRun: false });
+      expect((await loadAll())[0]?.superseded_by).toBeUndefined();
+      expect(decay.content).toContain("no resolvable repository");
       const forgotten = await d.invoke(sid, "memory_forget", {
         type: "context",
         scope: "planning",
