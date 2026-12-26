@@ -1,12 +1,12 @@
 import { expect, spyOn, test } from "bun:test";
-import { createOpenCodeMemoryHost } from "../../src/adapters/opencode/memory-host.ts";
-import { createOpenCodeLifecycle } from "../../src/adapters/opencode/lifecycle.ts";
 import {
   mergeSampling,
   parseCaptureOptions,
 } from "../../src/adapters/opencode/capture-options.ts";
-import type { LifecycleHandlers } from "../../src/host/lifecycle.ts";
 import type { PluginCtx } from "../../src/adapters/opencode/context.ts";
+import { createOpenCodeLifecycle } from "../../src/adapters/opencode/lifecycle.ts";
+import { createOpenCodeMemoryHost } from "../../src/adapters/opencode/memory-host.ts";
+import type { LifecycleHandlers } from "../../src/host/lifecycle.ts";
 
 function fixture(options?: Record<string, unknown>) {
   const hooks = new Map<string, (event: any) => Promise<void> | void>();
@@ -916,4 +916,56 @@ test("a disposed rewrite hook ignores late generate requests", async () => {
   };
   await hook(event);
   expect(event.request).toBe(request);
+});
+
+test("compaction fences overlapping context deliveries for that session", async () => {
+  const f = fixture();
+  const gate = Promise.withResolvers<void>();
+  const paused = Promise.withResolvers<void>();
+  let block = "old";
+  const registration = await createOpenCodeLifecycle(f.ctx).register(
+    handlers({
+      async compact() {
+        await gate.promise;
+      },
+      async context(event) {
+        event.relevance = block;
+        event.isRelevanceLive = () => true;
+        if (block === "paused") await paused.promise;
+      },
+    }),
+  );
+  const user = (id: string) => ({
+    role: "user",
+    id,
+    metadata: { ocsiRelevance: "", ocsiRelevanceMessageID: id },
+    content: [{ type: "text", text: id }],
+  });
+  const request = async (sessionID: string, ...ids: string[]) => {
+    const messages = ids.map(user);
+    await f.hooks.get("context")!({ sessionID, messages, system: [] });
+    return messages;
+  };
+  await request("other", "one");
+  block = "paused";
+  const inFlight = request("s", "one");
+  const compact = f.hooks.get("compaction")!({
+    sessionID: "s",
+    messages: [],
+    system: [],
+  });
+  block = "during";
+  await request("s", "two");
+  gate.resolve();
+  await compact;
+  paused.resolve();
+  await inFlight;
+  block = "fresh";
+  const after = await request("s", "one", "two", "three");
+  expect(after.slice(0, 2)).toEqual([user("one"), user("two")]);
+  expect(JSON.stringify(after[2])).toContain("fresh");
+  expect(JSON.stringify((await request("other", "one", "two"))[0])).toContain(
+    "old",
+  );
+  await registration.dispose();
 });

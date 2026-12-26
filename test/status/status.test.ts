@@ -348,6 +348,18 @@ describe("cache math", () => {
 });
 
 describe("renderMemoryReport", () => {
+  test("other hosts get no unsupported slash commands", () => {
+    for (const captureHarness of ["dsh", "unknown", "future-host", undefined]) {
+      const text = renderMemoryReport({
+        captureHarness,
+        status: null,
+        store: payload().store,
+        blocked: [],
+      });
+      expect(text).not.toContain("/memory");
+    }
+  });
+
   test("no epoch: says so plainly", () => {
     const text = renderMemoryReport({
       status: null,
@@ -1815,6 +1827,57 @@ describe("captureHealth provider-refusal terminals", () => {
     expect(new Set(rendered).size).toBe(CAPTURE_REFUSAL_REASONS.length);
   });
 
+  for (const reason of CAPTURE_REFUSAL_REASONS) {
+    test(`${reason} keeps earlier cut passes alongside the provider advice`, () => {
+      const render = (...cuts: string[]) =>
+        captureLines(
+          captureHealth(
+            [
+              heartbeat,
+              ...cuts,
+              start(20, "refused"),
+              refused(10, "refused", reason),
+            ],
+            30,
+            nowMs,
+          ),
+        );
+      const [advice] = render();
+      expect(advice).toContain(reason);
+      expect(advice).not.toContain("cut pass");
+      expect(render(start(40, "a"))).toEqual([
+        `${advice} — 1 cut pass in the window (started, no completion)`,
+      ]);
+      expect(render(start(40, "a"), start(30, "b"))).toEqual([
+        `${advice} — 2 cut passes in the window (started, no completion)`,
+      ]);
+    });
+  }
+
+  test("a queue loss stays separate from a refusal and its cut count", () => {
+    const health = captureHealth(
+      [
+        heartbeat,
+        start(30, "a"),
+        refused(20, "b", "rate_limited"),
+        formatLine({
+          ev: "auto_capture_skipped",
+          ts: at(10),
+          session: "c",
+          reason: "queue_full",
+        }),
+      ],
+      30,
+      nowMs,
+    );
+    const lines = captureLines(health);
+    expect(lines).toHaveLength(2);
+    expect(lines[0]).toContain("rate_limited");
+    expect(lines[0]).toContain("1 cut pass in the window");
+    expect(lines[1]).toContain("queue_full");
+    expect(lines[1]).not.toContain("cut pass");
+  });
+
   const permanentCauses = {
     quota_exhausted: "the model's quota is exhausted",
     auth_failed: "the provider would not accept the credentials",
@@ -2063,6 +2126,24 @@ async function poll<T>(
 }
 
 describe("memory_status tool + epoch wiring", () => {
+  test("the session panel counts skipped rows and missing content separately", async () => {
+    writeFileSync(
+      join(memoryRoot(), `${dateStr()}.logfmt`),
+      "ts=2026-01-01T00:00:00Z type=learning scope=build\ntype=learning scope=build\n",
+    );
+    const epochs = createInjectionEpochs({
+      budget: 1200,
+      frontierBudget: 3600,
+      measuredTurns: new Map(),
+      noteHits: async () => {},
+    });
+    await epochs.prompt("damaged", "build command");
+    expect((await epochs.buildPayload("damaged"))?.store).toMatchObject({
+      malformed: 1,
+      missingContent: 1,
+    });
+  });
+
   test("chat and epoch summaries retain the same mixed-repository totals", async () => {
     const repoA = join(root, "repo-a"),
       repoB = join(root, "repo-b");

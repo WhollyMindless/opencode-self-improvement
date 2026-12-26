@@ -54,6 +54,7 @@ export function createOpenCodeCapture(
   const session = locked || mixed ? ctx.session : undefined;
   return {
     subscribedEvents: CAPTURE_EVENT_TYPES,
+    captureProfile: (model) => forModel(entries, model),
     capabilityLabels: {
       turnEndEvents: "event.subscribe",
       generateText: locked
