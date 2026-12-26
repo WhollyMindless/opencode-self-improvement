@@ -22,7 +22,7 @@
   header h1 span { color:var(--accent); }
   .spacer { flex:1; }
 
-  .counts { display:flex; gap:6px; font-size:13px; color:var(--muted); }
+  .counts { display:flex; flex-wrap:wrap; gap:6px; font-size:13px; color:var(--muted); }
   .counts b { color:var(--text); font-weight:600; }
 
   .card { background:var(--panel); border:1px solid var(--border); border-radius:var(--radius); box-shadow:var(--shadow); }
@@ -86,6 +86,8 @@
     <span>blocked <b id="cBlocked">0</b></span>
     <span>deleted <b id="cDeleted">0</b></span>
     <span>rejected <b id="cRejected">0</b></span>
+    <span title="Includes older rows that may use today’s rules but lack a version. These skip numeric near-matches. Incompatible versions block exact matches only.">stale figures <b id="cStaleFigures">0</b></span>
+    <span title="These rejections have no numeric signature. A changed number alone cannot override a near-match.">untracked figures <b id="cUntrackedFigures">0</b></span>
   </div>
   <span class="spacer"></span>
   <code id="rootLabel" style="color:var(--muted);font-size:12px"></code>
@@ -219,7 +221,6 @@ function render() {
       <td class="actions"><button class="btn warn" data-action="un-reject" data-ch="${esc(t.ch)}" title="Lift this rejection so the value can be stored again">un-reject</button></td>
     </tr>`).join("");
     $("empty").style.display = rows.length ? "none" : "block";
-    $("cRejected").textContent = DATA.rejections.length;
     return;
   }
 
@@ -257,11 +258,13 @@ function render() {
   $("cSuper").textContent = DATA.memories.filter((m) => m.superseded_by).length;
   $("cBlocked").textContent = DATA.blocked.length;
   $("cDeleted").textContent = DATA.deleted.length;
-  $("cRejected").textContent = DATA.rejections.length;
 }
 
 async function refresh() {
   DATA = await api("/api/data");
+  $("cRejected").textContent = DATA.rejections.length;
+  $("cStaleFigures").textContent = DATA.rejectionFigures.stale;
+  $("cUntrackedFigures").textContent = DATA.rejectionFigures.untracked;
   const scopes = [...new Set(DATA.memories.map((m) => m.scope))].sort();
   const types = [...new Set(DATA.memories.map((m) => m.type))].sort();
   $("fScope").innerHTML = `<option value="">any scope</option>` + scopes.map((s) => `<option>${esc(s)}</option>`).join("");
