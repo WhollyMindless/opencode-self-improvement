@@ -402,7 +402,7 @@ describe("the prompt block", () => {
     const p = buildCapturePrompt("t", 3, "", "", [], []);
     expect(p).not.toContain("ATTESTED FINDINGS");
     expect(p).toInclude(
-      "No exception observations were recorded from this session's tool output",
+      "No exception observations are available to cite in this pass",
     );
   });
 
