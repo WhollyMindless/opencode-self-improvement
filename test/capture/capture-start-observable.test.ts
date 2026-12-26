@@ -5,8 +5,8 @@
 //
 // The contract:
 //   `auto_capture_start` is written synchronously AFTER the context read and
-//     every skip decision, immediately before the model call. It means exactly
-//     one thing: the pass reached the model call. A pass disposed during the
+//     every skip decision. It records admission to adapter preparation before
+//     the SDK call is guaranteed. A pass disposed during the
 //     context read returns at its abort check and leaves no trace (the teardown
 //     contract), so this line is never written before the context read.
 //   `auto_capture_skipped` is written when a turn deliberately skips (no signal,
@@ -18,7 +18,7 @@
 // The states a reader distinguishes from the evidence log:
 //   ran to a verdict              -> auto_capture_start + capture_cost/capture_lag
 //   deliberately skipped          -> auto_capture_skipped, no start line
-//   reached the model, no verdict -> auto_capture_start, no capture_cost
+//   admitted, no verdict          -> auto_capture_start, no capture_cost
 //   disposed, no turn-end seen    -> auto_capture_dispose, no start line
 //   arrived, never started        -> auto_capture_seen discard=none, no start,
 //                                    no skip (pinned in capture-arrival-receipt)
@@ -177,13 +177,13 @@ test("a deliberately skipped turn records no start line and is not reported as a
   expect(loaded.capture.generate.calls.length).toBe(0);
   expect(ev.some((l) => l.ev === "auto_capture_skipped")).toBe(true);
   // The invariant: a deliberate skip writes NO start line. `auto_capture_start`
-  // means "the pass reached the model call," so writing it here would make a
+  // means "the pass reached adapter preparation," so writing it here would make a
   // healthy skip indistinguishable from a pass cut mid-model-call.
   expect(ev.some((l) => l.ev === "auto_capture_start")).toBe(false);
   // And the rendered health must not diagnose this healthy skip as a lost pass.
   const rendered = captureLines(captureHealth(rawLines())).join("\n");
   expect(rendered).not.toMatch(
-    /started|reached the model call|cut by host teardown/,
+    /started|reached adapter preparation|cut by host teardown/,
   );
 });
 
@@ -217,7 +217,7 @@ test("a cut outranks a later dispose from another instance", () => {
     `ev=auto_capture_dispose ts=${ago(1)} armed=true turn_end_events=0 passes=0 reason=no_turn_end_observed`,
   ];
   const rendered = captureLines(captureHealth(lines, 30, now)).join("\n");
-  expect(rendered).toContain("reached the model call");
+  expect(rendered).toContain("reached adapter preparation");
   expect(rendered).not.toContain("NEVER FIRED");
 });
 

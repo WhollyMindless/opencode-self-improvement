@@ -157,20 +157,38 @@ describe("auto-capture end-to-end (turn end -> gate)", () => {
       type: "session.execution.succeeded",
       data: { sessionID: "ses-thin" },
     });
-    await waitFor(() => loaded.capture.context.calls.length === 1);
-    await sleep(50);
-    expect(loaded.capture.generate.calls.length).toBe(0);
     // The skip must be visible: an unrecorded thin transcript is
     // indistinguishable from a host that never emitted the trigger, and that
     // ambiguity is what kept a dead auto-capture looking alive.
-    expect(
-      evidence().some(
-        (l) =>
-          l.ev === "auto_capture_skipped" &&
-          l.reason === "transcript_too_thin" &&
-          l.session === "ses-thin",
-      ),
-    ).toBe(true);
+    await waitFor(
+      () =>
+        evidence().some(
+          (l) =>
+            l.ev === "auto_capture_skipped" &&
+            l.reason === "transcript_too_thin" &&
+            l.session === "ses-thin",
+        ),
+      { message: "transcript_too_thin for ses-thin" },
+    );
+    // A later pass marks the point where the thin one would have reached the
+    // model: they share one seat, so only the later call may have arrived.
+    loaded.capture.generate.response = "[]";
+    loaded.capture.context.messages = [
+      { role: "user", content: "long enough to mine. ".repeat(20) },
+    ];
+    loaded.capture.events.push({
+      type: "session.execution.succeeded",
+      data: { sessionID: "ses-control" },
+    });
+    await waitFor(
+      () =>
+        evidence().some(
+          (l) => l.ev === "auto_capture_finish" && l.session === "ses-control",
+        ),
+      { message: "auto_capture_finish for ses-control" },
+    );
+    expect(loaded.capture.context.calls).toEqual(["ses-thin", "ses-control"]);
+    expect(loaded.capture.generate.calls.length).toBe(1);
     await loaded.cleanup();
   });
 
@@ -229,7 +247,7 @@ describe("auto-capture end-to-end (turn end -> gate)", () => {
       (l) => l.ev === "auto_capture_refused" && l.reason === "capture_threw",
     );
     expect(line?.session).toBe("ses-throw");
-    expect(String(line?.error)).toContain("capture model exploded");
+    expect(line?.error).toBeUndefined();
     await loaded.cleanup();
   });
 

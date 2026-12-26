@@ -35,8 +35,11 @@ cd opencode-self-improvement && bun install
 ```
 
 ```json
-{ "plugins": ["/full/path/to/opencode-self-improvement/index.ts"] }
+{ "plugins": ["/full/path/to/opencode-self-improvement"] }
 ```
+
+Use the directory, not its `index.ts`: OpenCode skips a file path with the warning
+`configured plugin path must be a directory`.
 
 Then `git pull` and restart opencode to update.
 

@@ -1,12 +1,5 @@
-// Contract: a recognized credential in ordinary tool output never
-// persists in durable evidence and never rides back into the model through
-// memory_evidence — with auto-capture OFF (the default configuration this
-// leaked in) or ON. The scrub lives at the write boundaries: record() scrubs
-// every string field, and afterTool redacts the COMPLETE tool text BEFORE
-// summarize() folds/truncates, so a token cannot survive as a prefix fragment
-// past the 80-char cut and PEM END markers cannot be cut off before matching.
-// Audit reasons (deletions.logfmt) carry the same rule. Fixing NEW writes says
-// nothing about old files — remediation stays separate.
+// Tool receipts omit output even when credential redaction leaves it intact.
+// Deletion reasons keep their text with recognized credentials redacted.
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -94,16 +87,25 @@ async function driveToolResult(
   return plugin;
 }
 
-test("a recognized credential in tool output never reaches evidence or memory_evidence (auto-capture off)", async () => {
+test("tool output stays out of evidence and memory_evidence (auto-capture off)", async () => {
   expect(redactSecrets(TOKEN)).toBe("[redacted]"); // the scrub knows this shape
-  const p = await driveToolResult(`GITHUB_TOKEN=${TOKEN}`);
+  const p = await driveToolResult(
+    `cobalt archive opens after midnight GITHUB_TOKEN=${TOKEN}`,
+  );
 
   const raw = evidenceText();
   expect(raw).toContain("tool_result"); // the line WAS written — telemetry survives
   expect(raw).not.toContain(TOKEN);
-  expect(raw).toContain("[redacted]");
+  expect(raw).not.toContain("output_summary");
+  expect(raw).not.toContain("cobalt");
 
-  const returned = await p.tools.memory_evidence.execute({ ev: "tool_result" });
+  const returned = await p.tools.memory_evidence.execute(
+    { ev: "tool_result" },
+    { sessionID: "ses-a", id: "inspect" },
+  );
+  expect(returned.content).toContain("tool=read");
+  expect(returned.content).toContain("status=PASS");
+  expect(returned.content).not.toContain("cobalt");
   expect(returned.content).not.toContain(TOKEN);
 });
 
@@ -113,25 +115,23 @@ test("the same holds with auto-capture on", async () => {
     captureModel: "fake/model",
   });
   expect(evidenceText()).not.toContain(TOKEN);
+  expect(evidenceText()).not.toContain("config dump");
 });
 
 test("a credential crossing the 80-char summary boundary leaves no prefix fragment", async () => {
-  // The old summarize-first path kept chars 0..79, slicing the token at its
-  // 12th character — a PREFIX redactSecrets never sees as a whole token and
-  // appendLog happily stored. Redaction now runs on the complete text first.
   const padding = "a".repeat(70);
   await driveToolResult(`${padding}TOK=${TOKEN} rest`);
   const raw = evidenceText();
   expect(raw).not.toContain("ghp_"); // no fragment of the token survives
-  expect(raw).toContain("[redac"); // (the scrub's marker may itself sit at the 80-char cut)
+  expect(raw).not.toContain(padding);
 });
 
-test("multiline private-key material is scrubbed whole, not folded into fragments", async () => {
+test("multiline tool output leaves no private-key fragments", async () => {
   await driveToolResult(`cat deploy.pem\n${PEM}\n(done)`);
   const raw = evidenceText();
   expect(raw).not.toContain("PRIVATE KEY");
   expect(raw).not.toContain("TUlJRVp4SUJBQUtDQVFFQWZh"); // no body line survives
-  expect(raw).toContain("[redacted]");
+  expect(raw).not.toContain("deploy.pem");
 });
 
 test("deletion audit records scrub a credential carried in the reason", async () => {

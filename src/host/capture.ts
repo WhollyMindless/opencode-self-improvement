@@ -88,6 +88,10 @@ export interface MemoryCaptureHost {
   readTranscript?: (
     sessionID: string,
   ) => Promise<CaptureTranscript | undefined>;
+  /** Stable adapter settings for this model, compared only across overlapping passes. */
+  captureProfile?: (
+    model: SessionModelRef,
+  ) => Readonly<Record<string, unknown>> | undefined;
   /** Resolves with the answer; no post-answer work belongs in the adapter. */
   generateText?: (input: {
     sessionID: string;
