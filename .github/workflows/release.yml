@@ -47,16 +47,26 @@ jobs:
       - name: Wait for the ci run of this commit, require success
         env:
           GH_TOKEN: ${{ github.token }}
+          # This job has no checkout step, so gh has no workspace git remote to
+          # infer the repository from; name it explicitly.
+          GH_REPO: ${{ github.repository }}
         run: |
-          set -uo pipefail
+          set -euo pipefail
           sha="$GITHUB_SHA"
           deadline=$(( $(date +%s) + 1200 )) # bounded ~20 min
           interval=30
           while :; do
+            # A gh failure fails the step with gh's error in the log. An error
+            # folded into an empty list would read as "no run yet" and blame
+            # the wait bound for what is really an API failure.
             runs="$(gh run list --workflow ci.yml --limit 100 \
-                      --json databaseId,headSha,status,conclusion 2>/dev/null || echo '[]')"
-            match="$(printf '%s' "$runs" | jq -c --arg sha "$sha" \
-                      '[ .[] | select(.headSha == $sha) ] | .[0] // empty')"
+              --json databaseId,headSha,status,conclusion,event,headBranch)"
+            # Only the push-triggered run on main is this merge's ci verdict:
+            # a workflow_dispatch or pull_request run of the same sha says
+            # nothing about the pushed tree. gh run list reports each run's
+            # latest attempt, so a rerun of this run replaces the entry in
+            # place and the gate re-reads its new status.
+            match="$(printf '%s' "$runs" | jq -c --arg sha "$sha" '[ .[] | select(.headSha == $sha and .event == "push" and .headBranch == "main") ] | .[0] // empty')"
             if [ -n "$match" ]; then
               if [ "$(printf '%s' "$match" | jq -r '.status')" = "completed" ]; then
                 conclusion="$(printf '%s' "$match" | jq -r '.conclusion // ""')"
