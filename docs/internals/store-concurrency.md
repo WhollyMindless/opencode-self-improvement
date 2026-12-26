@@ -15,6 +15,73 @@ The lock covers one **file**, not the store directory. Two sessions writing diff
 
 Two unsupported placements. The write-ahead log needs mmap'd shared memory, which SQLite does not provide on network filesystems, so a memory root on SMB, NFS or a OneDrive-mounted folder is **not supported**: writes there can report a disk I/O error rather than serialise. Configure `OPENCODE_MEMORY_DIR` on local disk. And during the update that introduced this lock, a session still running the previous release honours `<date>.logfmt.lock` while an updated session honours the SQLite lock, so those two do not exclude each other until every running session has restarted.
 
+## Detecting damage and choosing a recovery copy
+
+A successful rename publishes all the bytes the writer supplied. Those bytes
+can already contain damage. If a day file looks damaged, stop writers and
+preserve a private byte copy of the store, including its snapshots and audit
+files, before trying another write. A normal append can change the evidence.
+Snapshots do not validate the rows they copy. The newest copy can therefore
+contain the same damage as the primary. In version 0.55.1 the writer also
+reserves the final undo name before writing the bytes. An interruption can
+leave a partial or empty copy that undo lists and can report as restored
+when the primary is missing. [#817](https://github.com/abogartz/opencode-self-improvement/pull/817)
+addresses publication for new copies. It cannot verify existing ones.
+
+### What the current checks miss
+
+In a disposable store with no blocks or other memories, make a single valid row in today's day file. End it
+with `content=` followed by one of these byte sequences, including the final
+line feed. Run startup, then append a second row with `appendMemory`. In a
+separate trial, snapshot the original file, remove the test primary and run
+`restoreSnapshot` in admin `check` mode.
+
+| Original bytes after `content=` | Startup `store_rows` | First row after either operation |
+| --- | ---: | --- |
+| `EF BF BD 0A` (literal U+FFFD) | 1 | `EF BF BD 0A` |
+| `E2 82 0A` (incomplete UTF-8 character) | 1 | `EF BF BD 0A` |
+
+Both reads counted zero malformed rows. The direct append created no
+snapshot. The restore reported success in both trials. Decoding the file as
+text had already made the two inputs indistinguishable. Searching decoded
+text for U+FFFD would also flag the valid row.
+
+The malformed counter catches invalid timestamps after checking for `ts`,
+`type` and `scope`. A row missing one of those fields is skipped before
+the counter runs. The row count excludes blocked memories. It can be zero for an intact file.
+Comparing a parsed row with its newly formatted bytes also gives false
+alarms. Older rows can contain raw Windows paths inside quotes, and older
+writers can append fields after `esc=1`. Both forms can load correctly and
+change spelling when formatted again.
+
+### Proposed safeguards for [#587](https://github.com/abogartz/opencode-self-improvement/issues/587)
+
+Start with a read-only diagnostic during the existing startup read. Check
+the original bytes for invalid UTF-8 before decoding, check required fields
+and quoting with legacy rules, and report read errors. Count physical lines
+before skipping blanks. Report a file identifier, line when known and a
+reason without quoting memory text. Do not repair files at startup. A
+missing day or a cleanly truncated file needs independent evidence of what
+should exist.
+
+A [warm benchmark](https://github.com/abogartz/opencode-self-improvement/issues/587#issuecomment-8037482535)
+measured a median 0.097 ms to read and hash a 500-row file and 6.43 ms for
+50,000 rows on Windows with Bun 1.4.4. These synthetic measurements exclude
+cold startup, publishing the backup and time waiting on the lock. A digest
+can detect a change to known bytes but cannot establish that a memory is correct.
+
+Keep recovery explicit. Under the day-file lock, verify the previous bytes
+before retaining a backup. Bind the length and digest to an immutable copy
+and publish its completion record last. Keep the last verified copy if any
+step fails. For whole-file recovery, require an administrator to preserve
+the damaged bytes privately, recheck the backup under lock and respect
+deletions, rejections and blocks. Stop if preservation or validation fails.
+Report omissions and possible loss of newer writes. Session undo can omit rows
+private to other repositories when the primary is missing. If no verified
+copy exists, report that and leave the files alone.
+
+## Store permissions
+
 On POSIX systems, new store directories use owner-only `0700` permissions and new files use `0600` (subject to a more restrictive umask) — including temporary replacements, snapshots, locks, status files and append-only logs. Accessing an existing store removes group/other permissions from its root, and tightens directories and files as they are written. Old descendants are not migrated recursively: a tightened root already stops other users from reaching them.
 
 Three limits on that guarantee, stated plainly because they are privacy limits.
@@ -24,3 +91,12 @@ Three limits on that guarantee, stated plainly because they are privacy limits.
 3. On Windows the plugin changes no ACLs; privacy there depends entirely on the directory's existing ACL.
 
 A store root that is itself a symlink is refused; configure its real directory instead. Ancestors outside the store are left as they are.
+
+## Undo snapshots
+
+Each snapshot is written to a private temporary file in `snapshots/`. Only after
+the write succeeds does a hard link give the copy its final undo name. If another
+writer already used that name, the next timestamp is tried. The filesystem must
+support hard links. If publication fails, the snapshot writer returns the error.
+A process killed during the copy can leave a `.snapshot-*.tmp` file. Undo ignores
+these files. Publication alone cannot detect damage already in the source file.

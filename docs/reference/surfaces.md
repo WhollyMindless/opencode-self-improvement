@@ -16,9 +16,10 @@ The plugin ships a TUI half (`@opencode/plugin/tui`) that loads automatically.
   how much of the budget it uses), **CACHE** (busts this session and the measured
   cache-served share of prompt tokens), **INJECTED BLOCK** (the verbatim block, or
   an explicit abstention), **RECENT BLOCKED WRITES** (with gate reasons), **STORE**
-  (active / superseded / open / scopes, plus `malformed` when a row's `ts` is not
-  a valid ISO instant — those rows are skipped by every reader). Keys: `r`
-  refresh, `f` fullscreen.
+  (active / superseded / open / scopes). The `malformed` count covers skipped
+  rows with a missing `ts`, `type` or `scope` or an invalid timestamp. STORE
+  separately counts rows loaded without a `content` field. Press `r` to refresh
+  or `f` for fullscreen.
 - **Block toast** when a write is refused (`notifyBlocked: false` to silence).
 
 ## Desktop / web / IDE
@@ -48,6 +49,32 @@ harnesses, ask the agent to call `memory_status`.
   incomplete**. New `session_usage` receipts retain numeric `write` and flag
   ambiguous totals with `write_status=zero_or_unreported` or
   `write_status=possibly_incomplete`.
+
+The **plugin SDK calls** line counts observed generation attempts by trigger
+(turn-end, cadence or compaction) and selected provider/model. A compaction
+summary belongs to the host. Only the separate memory review adds a call.
+OpenCode observes both `generate.text` and `session.generate` after route
+checks. The latter inherits the live session model, so the selection may
+differ from the actual model. Other adapters and older releases without
+dispatch instrumentation have incomplete coverage. Model labels follow
+evidence visibility. Calls outside the reader's scope still contribute to
+store totals under `private`. The display lists the ten largest groups.
+
+Each observed dispatch has its own opaque attempt ID. Repeated receipts
+for that ID count once per harness. A reply counts as completed even if
+parsing or storage fails. Outcomes follow the result observed by the
+capture request. When an SDK response races a cancellation or deadline,
+the first result received by the request wins. A cancelled request can
+still consume provider resources. An unmatched start is unknown and a late
+reply cannot reverse a timeout. Hidden SDK retries and provider billing
+are outside this measurement. A missing estimate cannot establish zero cost.
+
+Request overhead is 100 × observed plugin SDK calls / host-only SDK calls.
+It requires complete matching coverage for the same period and a positive
+denominator for each contributing harness. A combined percentage also needs
+independent confirmation that the meter covers every active harness in the
+store. Current hosts lack that independent count, so the report shows `unavailable`. Session usage, turns and tools
+cannot substitute for a request count.
 
 The breakdown covers retained telemetry in the trailing thirty days. Retrieval
 credits are throttled, and rotated or dropped records can reduce counts. These

@@ -12,6 +12,9 @@ Pin the exact engine release tested by your adapter and rerun its tests before
 upgrading. A matching API version is a necessary check, not evidence that an
 untested engine release works with your adapter.
 
+See [what setup can verify](../internals/host-contract.md#what-setup-can-verify)
+for port and declaration checks, compaction diagnostics and their limits.
+
 ## Experimental version policy
 
 Both `/host` and `/status` export `ADAPTER_API_VERSION` and
@@ -195,6 +198,11 @@ inject it after restart, verify that another project cannot see it, and check
 status and idempotent cleanup. The Node process uses a scoped `tsx` import and
 asserts that no Bun global exists. This initial stage
 requires no vendor host SDK, source link or live model.
+
+A separate consumer checks one shared store using the same installed engine.
+Bun and Node each write a project memory and a global memory. Each reads the
+other's pair through automatic injection and explicit recall in a fresh process.
+A different project sees only the two global memories through both channels.
 
 The versioned consumer fixes the expected API version, checks mismatch
 rejection, and exercises the status stamp along with its memory/lifecycle
