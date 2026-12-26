@@ -150,21 +150,18 @@ describe("identifier tokenisation", () => {
     expect(scoreMemories("db_id", rows, 3)[0]).toBe(rows[0]);
   });
 
-  test("tokenisation cost stays linear on adversarial text", () => {
-    // A memory_remember call can plant a 4,000-char row; the scan is one pass
-    // with no backtracking. The bound is calibrated, not guessed: 20 calls on
-    // 4,000 uppercase characters cost ~34 ms with this scan and ~200 ms with
-    // the regex chain it replaces, so 150 ms fails the old path and every
-    // super-linear regression while staying clear of loaded-runner noise
-    // (a 40 ms budget tripped at 42 ms under load).
-    for (const evil of [
-      "A".repeat(4000),
-      "a-a-a-".repeat(1000),
-      "a".repeat(4000),
-    ]) {
-      const t0 = performance.now();
-      for (let i = 0; i < 20; i++) words(evil);
-      expect(performance.now() - t0).toBeLessThan(150);
-    }
+  test("long runs preserve whole identifiers and acronym boundaries", () => {
+    // Measure scaling separately with bun run bench:tokenizer.
+    const capitals = "A".repeat(4000);
+    const lower = "a".repeat(4000);
+    const hyphens = "a-a-a-".repeat(1000);
+    expect(words(capitals)).toEqual([lower]);
+    expect(words(lower)).toEqual([lower]);
+    expect(words(hyphens)).toEqual([hyphens.slice(0, -1)]);
+    expect(words(`${capitals}Server`)).toEqual([
+      `${lower}server`,
+      lower,
+      "server",
+    ]);
   });
 });
