@@ -73,15 +73,16 @@ test("valid numeric strings and partial tool lists preserve usable settings", ()
 });
 
 test("a pinned model and disabled master switch do not hide ignored settings", async () => {
+  const secret = "do-not-log-this-option-value";
   const warn = spyOn(console, "warn").mockImplementation(() => {});
   try {
     const plugin = await loadPlugin(store.root, {
       autoCapture: false,
       captureOnCompact: true,
       captureModel: "fake/model",
-      captureOptions: { malformed: "private" },
+      captureOptions: { malformed: secret },
       generateOverrides: {
-        options: { temperature: "private", reasoning_effort: "none" },
+        options: { temperature: secret, reasoning_effort: "none" },
       },
     });
     try {
@@ -95,7 +96,7 @@ test("a pinned model and disabled master switch do not hide ignored settings", a
       expect(warn.mock.calls).toHaveLength(3);
       for (const row of rows) expect(status).toContain(String(row.message));
       expect(JSON.stringify([rows, warn.mock.calls, status])).not.toContain(
-        "private",
+        secret,
       );
       expect(evidence().find((row) => row.ev === "plugin_load")?.capture).toBe(
         "switch_mismatch",
