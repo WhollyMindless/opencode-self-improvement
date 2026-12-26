@@ -56,8 +56,7 @@ const CLASSIFIERS: readonly (readonly [RegExp, CaptureRefusalReason])[] = [
 
 /**
  * The refusal class of an error message, or null when the message matches no
- * pattern. Callers pass the mirrored (redacted) message the evidence line
- * carries, so classification and evidence cannot diverge.
+ * pattern. Classify the scrubbed message locally and report only the code.
  */
 export function classifyProviderRefusal(
   message: string,

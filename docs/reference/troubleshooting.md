@@ -33,3 +33,20 @@ The cases a session actually hits.
 | `auto-capture dispose heartbeat failed (ignored)` at shutdown | If stderr says `OPENCODE_MEMORY_DIR must be an absolute path`, check the full value in the host environment. The warning can cut off the end of the path. Set it to the absolute path of your store directory. For a filesystem error, check whether a regular file occupies that path. On Windows a file there can cause a silent skip. After correcting the environment, restart the host. On desktop, make sure the service gets the new value and run `opencode service restart`. |
 | No `auto_capture_*` lines after a session | If `memory_evidence` reports a path error or this run's `plugin_load` line is missing, check stderr for `plugin_load heartbeat hook failed`. A relative `OPENCODE_MEMORY_DIR` can prevent both recording and reading evidence. If the line shows `capture=on`, check `capture_triggers` for the enabled [capture triggers](../../README.md#auto-capture) and `subscribed` for the events the plugin listens for. Also check stderr at shutdown for the warning above. A store path refused at shutdown leaves [no heartbeat or drop count](../internals/auto-capture-evidence.md#when-the-store-root-is-refused-at-shutdown) for that attempt. Missing lines alone don't establish a cause. |
 | Auto-capture does nothing | Check the `plugin_load` line in `memory_evidence` for the startup setting: `capture=on` (the default), `capture=off` (you set `autoCapture: false`), `invalid_model`, `no_capabilities`, `switch_mismatch`, or `unverified_host_lifetime` (the plugin disabled capture itself because the host shutdown contract could not be verified — not your switch; oh-my-pi only). An `auto_capture_skipped` line with `reason=queue_full`, `capture_unavailable` or `host_shutdown` is a host-queue loss, and `reason=binding_unavailable` says the turn's capture model could not be resolved while its usage receipt was still recorded; `memory_status` prints these beside the capture line; other skip reasons are ordinary decisions, not losses. If `memory_status` instead says capture is off for this session because the provider refused the call, the session's model refused the capture call — `quota_exhausted`, `auth_failed`, or `model_unavailable` — and capture stopped attempting for that session; the status line names the condition. Attempts resume when the session switches to a different model, or pin a dedicated `captureModel` that serves background calls to keep capturing; a `rate_limited` refusal is transient and retries after a backoff window instead of suspending. An `auto_capture_gate_failed` line with `reason=gate_unavailable` means the gate's own database was unusable, so the pass ran ungated — capture still worked, the bound did not. On desktop, changing any of these options needs `opencode service restart`. The same `plugin_load` line carries `subscribed=[…]`, listing the event types that subscription really reacts to. |
+
+## Privacy of capture diagnostics
+
+New `tool_result` events record the tool and its heuristic status.
+The status defaults to `PASS` for read, edit and write. Check the tool itself
+to confirm success. When capture fails on a provider call, `auto_capture_refused`
+records a reason code such as `quota_exhausted` or `capture_threw`. These events omit
+tool output and provider error messages. For compaction, use the refusal
+event to find the reason behind a `capture_failed` warning. Existing session-fact
+and rejected-candidate records have separate retention rules.
+
+Upgrading leaves existing evidence files and host logs in place. Before sharing
+older logs, review them for private text, including `output_summary` and
+`auto_capture_refused` error fields. Share only the metadata you need. To
+remove historical copies, stop writers and selectively redact affected fields
+under your retention policy, including any archived copies. Deleting a whole
+day file also removes unrelated evidence.
