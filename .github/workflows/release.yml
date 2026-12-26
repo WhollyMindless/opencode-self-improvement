@@ -32,7 +32,54 @@ concurrency:
   cancel-in-progress: false # never abort a half-finished publish
 
 jobs:
+  # Publish proceeds only once the ci run for this exact commit concluded green.
+  # The push to main that starts this workflow also starts ci.yml, so a run
+  # exists for github.sha; the version-bump commit semantic-release pushes later
+  # carries [skip ci] and re-triggers neither workflow, so the gate never polls
+  # for a run that will not come. Bounded: a stuck or absent run fails the gate
+  # instead of hanging the release, and a red ci blocks the publish.
+  gate:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read # resolve and poll the ci workflow run for this SHA
+    steps:
+      - name: Wait for the ci run of this commit, require success
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -uo pipefail
+          sha="$GITHUB_SHA"
+          deadline=$(( $(date +%s) + 1200 )) # bounded ~20 min
+          interval=30
+          while :; do
+            runs="$(gh run list --workflow ci.yml --limit 100 \
+                      --json databaseId,headSha,status,conclusion 2>/dev/null || echo '[]')"
+            match="$(printf '%s' "$runs" | jq -c --arg sha "$sha" \
+                      '[ .[] | select(.headSha == $sha) ] | .[0] // empty')"
+            if [ -n "$match" ]; then
+              if [ "$(printf '%s' "$match" | jq -r '.status')" = "completed" ]; then
+                conclusion="$(printf '%s' "$match" | jq -r '.conclusion // ""')"
+                run_id="$(printf '%s' "$match" | jq -r '.databaseId')"
+                if [ "$conclusion" = "success" ]; then
+                  echo "ci run $run_id for $sha concluded success - publishing"
+                  exit 0
+                fi
+                echo "::error::ci run $run_id for $sha concluded '$conclusion' - not publishing"
+                exit 1
+              fi
+            else
+              echo "no ci run for $sha yet - waiting"
+            fi
+            if [ "$(date +%s)" -ge "$deadline" ]; then
+              echo "::error::no completed ci run for $sha within the bound - not publishing"
+              exit 1
+            fi
+            sleep "$interval"
+          done
+
   release:
+    needs: gate
     # Defence in depth: branches: ["main"] in release.config.js already stops
     # semantic-release on any other branch. This also keeps a workflow_dispatch
     # from another branch from reaching the OIDC step at all, should that
