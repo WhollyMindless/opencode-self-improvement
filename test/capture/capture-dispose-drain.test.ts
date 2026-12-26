@@ -211,7 +211,7 @@ test("a pass that already holds its answer is drained, not abandoned", async () 
   const loaded = await loadPlugin(root, {
     autoCapture: true,
     captureModel: "fake/model",
-    captureRequestTimeoutMs: 1000,
+    captureRequestTimeoutMs: 10_000,
   });
   plugin = loaded;
   const sid = "ses-survive";

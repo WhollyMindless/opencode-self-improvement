@@ -942,7 +942,7 @@ describe("captureHealth arrival receipts", () => {
           nowMs,
         ),
       )[0],
-    ).toContain("reached the model call");
+    ).toContain("reached adapter preparation");
   });
 
   test("a store with no seen lines renders the pre-receipt verdicts exactly", () => {
@@ -959,7 +959,7 @@ describe("captureHealth arrival receipts", () => {
     expect(
       captureLines(captureHealth([heartbeat, start(at(2))], 30, nowMs)),
     ).toEqual([
-      "  auto-capture: ARMED — a pass reached the model call but recorded no verdict; the turn-end event arrived and the pass did not complete.",
+      "  auto-capture: ARMED — a pass reached adapter preparation but recorded no capture outcome.",
     ]);
   });
 });
@@ -1042,7 +1042,7 @@ describe("captureHealth cut-pass reporting", () => {
     expect(h.cutPasses).toBe(1);
     const lines = captureLines(h);
     expect(lines).toEqual([
-      "  auto-capture: ARMED — a pass reached the model call but recorded no verdict; the turn-end event arrived and the pass did not complete.",
+      "  auto-capture: ARMED — a pass reached adapter preparation but recorded no capture outcome.",
     ]);
     expect(lines.join("\n")).not.toMatch(/cut pass/i);
   });
@@ -1825,6 +1825,57 @@ describe("captureHealth provider-refusal terminals", () => {
       return line;
     });
     expect(new Set(rendered).size).toBe(CAPTURE_REFUSAL_REASONS.length);
+  });
+
+  for (const reason of CAPTURE_REFUSAL_REASONS) {
+    test(`${reason} keeps earlier cut passes alongside the provider advice`, () => {
+      const render = (...cuts: string[]) =>
+        captureLines(
+          captureHealth(
+            [
+              heartbeat,
+              ...cuts,
+              start(20, "refused"),
+              refused(10, "refused", reason),
+            ],
+            30,
+            nowMs,
+          ),
+        );
+      const [advice] = render();
+      expect(advice).toContain(reason);
+      expect(advice).not.toContain("cut pass");
+      expect(render(start(40, "a"))).toEqual([
+        `${advice} — 1 cut pass in the window (started, no completion)`,
+      ]);
+      expect(render(start(40, "a"), start(30, "b"))).toEqual([
+        `${advice} — 2 cut passes in the window (started, no completion)`,
+      ]);
+    });
+  }
+
+  test("a queue loss stays separate from a refusal and its cut count", () => {
+    const health = captureHealth(
+      [
+        heartbeat,
+        start(30, "a"),
+        refused(20, "b", "rate_limited"),
+        formatLine({
+          ev: "auto_capture_skipped",
+          ts: at(10),
+          session: "c",
+          reason: "queue_full",
+        }),
+      ],
+      30,
+      nowMs,
+    );
+    const lines = captureLines(health);
+    expect(lines).toHaveLength(2);
+    expect(lines[0]).toContain("rate_limited");
+    expect(lines[0]).toContain("1 cut pass in the window");
+    expect(lines[1]).toContain("queue_full");
+    expect(lines[1]).not.toContain("cut pass");
   });
 
   const permanentCauses = {
