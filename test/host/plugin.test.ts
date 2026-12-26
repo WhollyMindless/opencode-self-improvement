@@ -1,7 +1,7 @@
 // Smoke test: the V2 plugin's setup registers the full surface (tools, tool &
 // session hooks) and the memory-first prompt injection works. This is what
 // "install from scratch as an opencode extension" depends on.
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { appendFileSync, mkdirSync, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -10,6 +10,10 @@ import { memoryRoot } from "../../src/core/config/paths.ts";
 import { formatLine } from "../../src/core/logfmt/format.ts";
 import { resetState } from "../../src/core/state.ts";
 import { loadPlugin } from "../harness.ts";
+import { readEvidenceLog, ev } from "../helpers/logfmt.ts";
+import { waitFor } from "../helpers/wait-for.ts";
+import { droppedEvidenceWrites } from "../../src/telemetry/record.ts";
+import { resolveRepo, setRepoScope } from "../../src/identity/repokey.ts";
 import { removeStore } from "../helpers/remove-store.ts";
 
 let root: string;
@@ -29,6 +33,74 @@ afterEach(() => {
 const dir = () => join(process.env.OPENCODE_MEMORY_DIR!, "..", "repo");
 
 describe("plugin wiring (OpenCode V2)", () => {
+  test.each([true, false])(
+    "failed subscriptions keep their warnings (writable evidence: %s)",
+    async (writable) => {
+      const plugin = await loadPlugin(dir(), {});
+      const owner = resolveRepo(dir());
+      const store = memoryRoot();
+      const warn = spyOn(console, "warn").mockImplementation(() => {});
+      try {
+        await waitFor(() => plugin.capture.events.subscribeCalls === 2);
+        // Another instance can own the ambient repository when the bus fails.
+        setRepoScope({ key: "b".repeat(40), path: join(root, "other") });
+        if (!writable)
+          process.env.OPENCODE_MEMORY_DIR = "refused-relative-store";
+        plugin.capture.events.push(null);
+        plugin.capture.events.push({
+          get type() {
+            throw new Error("private event marker");
+          },
+        });
+        const warnings = () =>
+          warn.mock.calls.map(([message]) => String(message));
+        await waitFor(
+          () =>
+            warnings().some((s) => s.includes("lifecycle subscription")) &&
+            warnings().some((s) =>
+              s.includes("auto-capture (idle) subscription"),
+            ),
+        );
+        expect(
+          warnings().filter((s) => s.includes("subscription")),
+        ).toHaveLength(2);
+        if (!writable) {
+          expect(droppedEvidenceWrites()).toMatchObject({
+            dropped: 2,
+            lastEvent: "subscription_failed",
+          });
+        }
+      } finally {
+        process.env.OPENCODE_MEMORY_DIR = store;
+        warn.mockRestore();
+        setRepoScope(null);
+        await plugin.cleanup();
+      }
+      const failures = ev(readEvidenceLog(), "subscription_failed");
+      expect(failures.map((row) => row.subsystem).sort()).toEqual(
+        writable ? ["capture", "lifecycle"] : [],
+      );
+      for (const row of failures) {
+        expect(row).toEqual({
+          ev: "subscription_failed",
+          ts: expect.any(String),
+          harness: "opencode",
+          repo: owner.key,
+          repoPath: owner.path,
+          subsystem: row.subsystem,
+          reason: "subscription_error",
+        });
+      }
+      expect(droppedEvidenceWrites()).toBeNull();
+    },
+  );
+
+  test("normal shutdown emits no subscription failure", async () => {
+    const plugin = await loadPlugin(dir(), {});
+    await plugin.cleanup();
+    expect(ev(readEvidenceLog(), "subscription_failed")).toHaveLength(0);
+  });
+
   test("default export is the plugin and setup registers tools + hooks", async () => {
     expect(pluginDefault).toBe(SelfImprovement);
     expect(pluginDefault.id).toBe("opencode-self-improvement");
