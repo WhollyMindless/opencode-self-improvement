@@ -257,6 +257,57 @@ describe("pending session identity", () => {
     expect(sessionDirFirm("ses-late-tool")).toBe(b);
   });
 
+  test("an old miss cannot release a second caller from the new lookup", async () => {
+    const sid = "ses-second-caller";
+    const old = parked(undefined);
+    const current = parked(b);
+    const port: Parameters<typeof createSessionContext>[0] = {
+      fromSession: async () => old.value,
+    };
+    const identity = createSessionContext(port, {
+      instanceDir: a,
+      liveRoot: a,
+    });
+    const event = track(identity.bindSessionFromApi(sid));
+    await old.started;
+    port.fromSession = async () => current.value;
+    identity.useRegisteredDirectories(port);
+    const first = track(identity.bindSessionIdentity(sid));
+    await current.started;
+    old.release();
+    await event;
+    let settled = false;
+    const second = track(
+      identity.bindSessionIdentity(sid).then(() => {
+        settled = true;
+      }),
+    );
+    await nextTurn();
+    expect(settled).toBe(false);
+    current.release();
+    await Promise.all([first, second]);
+    expect(sessionDirFirm(sid)).toBe(b);
+  });
+
+  test("a changed method's late answer still binds an unresolved session", async () => {
+    const sid = "ses-late-changed";
+    const old = parked(b);
+    const port: Parameters<typeof createSessionContext>[0] = {
+      fromSession: async () => old.value,
+    };
+    const identity = createSessionContext(port, {
+      instanceDir: a,
+      liveRoot: a,
+    });
+    const event = track(identity.bindSessionFromApi(sid));
+    await old.started;
+    port.fromSession = async () => undefined;
+    identity.useRegisteredDirectories(port);
+    old.release();
+    await event;
+    expect(sessionDirFirm(sid)).toBe(b);
+  });
+
   test("an ordinary event row still replaces an older directory", async () => {
     const sid = "ses-event-move";
     const row = parked(b);
