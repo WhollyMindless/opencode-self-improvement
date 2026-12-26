@@ -117,7 +117,11 @@ async function setupAttributedMemory(
     toolIds,
     bindSessionFromApi,
     bindSessionIdentity,
-  } = createSessionContext(host.tools.directories, { instanceDir, liveRoot });
+  } = createSessionContext(host.tools.directories, {
+    instanceDir,
+    liveRoot,
+    duringRegistration: () => host.tools.directories,
+  });
 
   // ---- tools --------------------------------------------------------------
   // Use ledger. `query` is what retrieval was asked with; what gets

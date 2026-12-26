@@ -263,6 +263,66 @@ for (const pending of [false, true]) {
   });
 }
 
+for (const [method, change] of [
+  ["fromSession", "method"],
+  ["fromSession", "port"],
+  ["fromSession", "port with transcript"],
+  ["fromTranscript", "method"],
+  ["fromTranscript", "port"],
+] as const) {
+  test(`a replaced ${method} cannot confirm the old repository before registration returns (${change})`, async () => {
+    const sid = `early-${method}-${change}`;
+    const old = join(store.root, "old");
+    const own = join(store.root, "own");
+    mkdirSync(old);
+    mkdirSync(own);
+    const d = new TestHost("early", { directory: store.root });
+    const paused = (
+      method === "fromSession"
+        ? d.sessionDirectoryReads
+        : d.transcriptDirectoryReads
+    ).pause("original lookup");
+    let calls = 0;
+    const replacement = async () => {
+      calls++;
+      return own;
+    };
+    const register = d.host.lifecycle.register;
+    d.host.lifecycle.register = async (handlers) => {
+      const registration = await register(handlers);
+      const early = handlers.prompt({ sessionID: sid, text: "Resume work" });
+      await paused.entered;
+      if (change === "port with transcript")
+        d.host.tools.directories = {
+          fromTranscript: replacement,
+          fromSession: async () => old,
+        };
+      else if (change === "port")
+        d.host.tools.directories = { [method]: replacement };
+      else d.host.tools.directories[method] = replacement;
+      paused.resolve(old);
+      await early;
+      return registration;
+    };
+    const runtime = await d.start();
+    try {
+      await d.invoke(sid, "memory_remember", {
+        type: "context",
+        scope: "archive",
+        status: "open",
+        content:
+          "The archive rollout will evaluate retention policies before the next deployment.",
+      });
+      expect(calls).toBe(1);
+      expect((await loadAll()).map((row) => row.repoPath)).toEqual([
+        resolveRepo(own).path,
+      ]);
+    } finally {
+      await runtime.dispose();
+    }
+  });
+}
+
 for (const change of ["none", "method", "attached"] as const) {
   test(`a resumed session reads its own repository after an early identity event (port change: ${change})`, async () => {
     const sid = `resumed-${change}`;

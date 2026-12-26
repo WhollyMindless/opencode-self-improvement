@@ -627,6 +627,27 @@ describe("pending session identity", () => {
     expect(sessionDir(sid)).toBeUndefined();
   });
 
+  test("a fresh method on every read cannot keep registration waiting", async () => {
+    const sid = "ses-changing-getter";
+    let calls = 0;
+    const port = {
+      get fromSession() {
+        return async () => {
+          if (++calls > 2) throw new Error("unexpected extra retry");
+          return b;
+        };
+      },
+    };
+    const identity = createSessionContext(port, {
+      instanceDir: a,
+      liveRoot: a,
+    });
+    await identity.bindSessionIdentity(sid);
+    expect(calls).toBe(2);
+    expect(sessionDirFirm(sid)).toBeUndefined();
+    expect(sessionDir(sid)).toBe(b);
+  });
+
   test("a port that builds a new function on every read still answers", async () => {
     const early = parked(b);
     let calls = 0;

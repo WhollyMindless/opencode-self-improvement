@@ -25,7 +25,12 @@ export function createSessionContext(
   {
     instanceDir,
     liveRoot,
-  }: { instanceDir: string | undefined; liveRoot: string },
+    duringRegistration,
+  }: {
+    instanceDir: string | undefined;
+    liveRoot: string;
+    duringRegistration?: () => SessionDirectories;
+  },
 ) {
   const gateContext = (sid?: string): GateContext => {
     // Every session-scoped member resolves for the CALLER's session when it
@@ -109,35 +114,45 @@ export function createSessionContext(
   // Bumped once registration returns. A host can change its methods, or attach
   // an API behind them, without replacing the port.
   let epoch = 0;
+  const liveDirectories = () =>
+    epoch === 0 && duringRegistration ? duringRegistration() : directories;
   // At most one read per session and current method runs at a time.
   interface Lookup {
     started: number;
-    current: () => boolean;
-    done: Promise<void>;
+    current: (port: SessionDirectories) => boolean;
+    done: Promise<"replaced" | undefined>;
   }
   function lookUp(
     pending: Map<string, Lookup>,
     method: keyof SessionDirectories,
     sid: string,
   ): Lookup {
-    const source = directories;
+    let source = directories;
     let read: SessionDirectories[typeof method] | null = null;
     const lookup: Lookup = {
       started: epoch,
-      current: () =>
-        source === directories && (read === null || source[method] === read),
+      current: (port) =>
+        source === port && (read === null || source[method] === read),
       // Published below before the host is called: concurrent callers must
       // await this identity source rather than fall through to a provisional one.
       done: Promise.resolve().then(async () => {
         try {
+          if (epoch === 0) source = liveDirectories();
           read = source[method];
           const dir = await read?.call(source, sid);
           if (dir === undefined) return;
-          if (lookup.started === epoch || lookup.current())
+          // Before registration returns, the host can already have replaced
+          // the port or method even though the epoch has not changed.
+          const live = liveDirectories();
+          if ((epoch > 0 && lookup.started === epoch) || lookup.current(live)) {
             rememberSessionDir(sid, dir);
-          // A method the host replaced during registration no longer speaks for
-          // the session. Its answer is a guess until the replacement is asked.
-          else if (source === directories) bindSessionStandIn(sid, dir);
+            return;
+          }
+          if (source === live) bindSessionStandIn(sid, dir);
+          if (epoch === 0) {
+            if (method === "fromSession") apiBindTried.delete(sid);
+            return "replaced" as const;
+          }
         } catch {
           // no lookup on this host, or an unknown session: stay unbound
         } finally {
@@ -149,14 +164,13 @@ export function createSessionContext(
     return lookup;
   }
   const messageBindings = new Map<string, Lookup>();
-  // Both readers resolve to the epoch their answer belongs to. A read that was
-  // pending at registration belongs to the epoch before it.
-  async function askTranscript(sid: string): Promise<number> {
+  // Readers return their starting epoch, or "replaced" when the host changed
+  // the source before registration could advance the epoch.
+  async function askTranscript(sid: string) {
     const lookup =
       messageBindings.get(sid) ??
       lookUp(messageBindings, "fromTranscript", sid);
-    await lookup.done;
-    return lookup.started;
+    return (await lookup.done) ?? lookup.started;
   }
 
   // Serve-host reality (recorded on 2.1.4 `serve --service`): the plugin
@@ -179,10 +193,10 @@ export function createSessionContext(
     apiBindTried.clear();
     for (const pending of [messageBindings, apiBindings])
       for (const [sid, lookup] of pending)
-        if (!lookup.current()) pending.delete(sid);
+        if (!lookup.current(port)) pending.delete(sid);
   }
 
-  async function askRow(sid: string): Promise<number> {
+  async function askRow(sid: string) {
     // An event may already be fetching this row. Join it before consulting
     // the completed-attempt cache, which also records attempts still in flight.
     let lookup = apiBindings.get(sid);
@@ -192,8 +206,7 @@ export function createSessionContext(
       apiBindOrder.touch(sid);
       lookup = lookUp(apiBindings, "fromSession", sid);
     }
-    await lookup.done;
-    return lookup.started;
+    return (await lookup.done) ?? lookup.started;
   }
 
   async function bindSessionFromApi(sid: string | undefined): Promise<void> {
@@ -201,7 +214,8 @@ export function createSessionContext(
     const started = epoch;
     const asked = await askRow(sid);
     // Joined a read from before registration, which found nothing.
-    if (asked < started && !sessionDirFirm(sid)) await askRow(sid);
+    if (asked !== "replaced" && asked < started && !sessionDirFirm(sid))
+      await askRow(sid);
   }
 
   // Identity must resolve BEFORE a row is stamped or a read is partitioned:
@@ -214,12 +228,20 @@ export function createSessionContext(
     if (!sid || sid === "?" || sessionDirFirm(sid)) return;
     // Registration can return while either is pending. Ask the transcript, then
     // the row, until both have answered for the host as it is now.
-    let transcript = -1;
-    let row = -1;
+    let transcript: number | "replaced" = -1;
+    let row: number | "replaced" = -1;
+    let retried = false;
     while (!sessionDirFirm(sid)) {
       if (transcript !== epoch) transcript = await askTranscript(sid);
       else if (row !== epoch) row = await askRow(sid);
       else break;
+      if (transcript === "replaced" || row === "replaced") {
+        // Restart at the transcript once. A getter may return a different
+        // function on every read, so it cannot drive an endless retry.
+        if (retried && epoch === 0) break;
+        retried = true;
+        transcript = row = -1;
+      }
     }
     bindSessionProvisional(sid, instanceDir);
   }
