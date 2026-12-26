@@ -23,6 +23,24 @@ Which event runs what: a pull request runs every job above — the `windows-late
 
 The test scripts run files across at most four worker processes with Bun's file isolation. To reproduce an order-dependent failure the way it would appear in one shared process, run `bun test ./test/` or `bun test ./e2e/ --timeout 240000` directly.
 
+## Windows certificate tests
+
+Run the tests with Git for Windows' `usr\bin` on PATH so the certificate
+scripts can use `sh`, `env`, `grep`, `sleep` and `touch`. The symlink swapper
+also needs `ln` and `rm`. For a default installation, use this in the
+current PowerShell session.
+
+```powershell
+$env:PATH = "C:\Program Files\Git\usr\bin;$env:PATH"
+bun test ./test/recall/ --timeout=20000
+```
+
+Local tests report skips when the shell is unavailable or Windows refuses
+native symlink creation. Portable identity checks still run. To exercise
+the link cases, use a checkout and temporary directory on a machine that
+allows native symlinks. GitHub Actions requires both a working shell and
+native symlinks so the Windows job detects lost coverage.
+
 ## Host interface and reference harness
 
 The [host contract](host-contract.md) specifies the ports, semantic obligations,
