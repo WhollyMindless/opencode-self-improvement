@@ -501,6 +501,44 @@ describe("pending session identity", () => {
     expect(sessionDirFirm(sid)).toBe(b);
   });
 
+  test("a firm row releases a caller waiting on a second transcript", async () => {
+    const sid = "ses-overlap";
+    const row = parked(undefined);
+    const late = parked(a);
+    let transcripts = 0;
+    let rows = 0;
+    const port: Port = {
+      fromTranscript: async () =>
+        ++transcripts === 3 ? late.value : undefined,
+      fromSession: async () => (rows++ ? b : row.value),
+    };
+    const identity = createSessionContext(port, {
+      instanceDir: a,
+      liveRoot: a,
+    });
+    let returned = false;
+    const first = track(
+      identity.bindSessionIdentity(sid).then(() => {
+        returned = true;
+      }),
+    );
+    await row.started;
+    identity.useRegisteredDirectories(port);
+    const second = track(identity.bindSessionIdentity(sid));
+    await nextTurn();
+    row.release();
+    await late.started;
+    await second;
+    await nextTurn();
+    expect(sessionDirFirm(sid)).toBe(b);
+    expect(returned).toBe(true);
+    expect([transcripts, rows]).toEqual([3, 2]);
+    late.release();
+    await first;
+    await nextTurn();
+    expect(sessionDirFirm(sid)).toBe(b);
+  });
+
   test("an event after registration asks again when the lookup it joined missed", async () => {
     const sid = "ses-event-joined";
     const early = parked(undefined);
@@ -593,6 +631,33 @@ describe("pending session identity", () => {
     await caller;
     expect(sessionDir(sid)).toBe(b);
   });
+
+  test.each(["miss", "reject", "firm"] as const)(
+    "write protection for a detached row ends on %s",
+    async (outcome) => {
+      const sid = "ses-detached";
+      const old = parked(undefined, outcome === "reject");
+      const port: Port = { fromSession: async () => old.value };
+      const identity = createSessionContext(port, {
+        instanceDir: a,
+        liveRoot: a,
+      });
+      const event = track(identity.bindSessionFromApi(sid));
+      await old.started;
+      port.fromSession = async () => (outcome === "firm" ? b : undefined);
+      identity.useRegisteredDirectories(port);
+      await identity.bindSessionIdentity(sid);
+      if (outcome !== "firm") {
+        expect(identity.ownerlessWriter(sid)).toBe(sid);
+        expect(identity.gateContext(sid).writeAt?.ok).toBe(false);
+        old.release();
+        await event;
+      }
+      expect(identity.ownerlessWriter(sid)).toBeNull();
+      expect(identity.gateContext(sid).writeAt?.ok).toBe(true);
+      expect(sessionDir(sid)).toBe(outcome === "firm" ? b : a);
+    },
+  );
 
   test("a stand-in never replaces a firm binding", async () => {
     const sid = "ses-firm";

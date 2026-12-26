@@ -423,6 +423,55 @@ for (const first of ["answers", "fails", "finds nothing"] as const) {
   });
 }
 
+for (const change of ["removed", "replaced"] as const) {
+  test(`a pending ${change} session method cannot send a write to the setup repository`, async () => {
+    const setup = join(store.root, "setup");
+    const own = join(store.root, "own");
+    mkdirSync(setup);
+    mkdirSync(own);
+    const d = new TestHost("early", { directory: setup });
+    const started = Promise.withResolvers<void>();
+    const answer = Promise.withResolvers<string>();
+    const port = d.host.tools.directories;
+    port.fromSession = async () => {
+      started.resolve();
+      return answer.promise;
+    };
+    const register = d.host.lifecycle.register;
+    d.host.lifecycle.register = async (handlers) => {
+      const registration = await register(handlers);
+      handlers.identity({ sessionID: "writer" });
+      await started.promise;
+      if (change === "removed") delete port.fromSession;
+      else port.fromSession = async () => undefined;
+      return registration;
+    };
+    const runtime = await d.start();
+    try {
+      const remember = () =>
+        d.invoke("writer", "memory_remember", {
+          type: "context",
+          scope: "archive",
+          status: "open",
+          content:
+            "The archive rollout will evaluate retention policies before the next deployment.",
+        });
+      const result = await remember();
+      expect(result.content).toContain("no resolvable repository");
+      expect(await loadAll()).toHaveLength(0);
+      answer.resolve(own);
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      await remember();
+      expect((await loadAll()).map((row) => row.repoPath)).toEqual([
+        resolveRepo(own).path,
+      ]);
+    } finally {
+      answer.resolve(own);
+      await runtime.dispose();
+    }
+  });
+}
+
 test("a callable directory source can enable session lookup during registration", async () => {
   const d = new TestHost("callable");
   let receiver: unknown;
