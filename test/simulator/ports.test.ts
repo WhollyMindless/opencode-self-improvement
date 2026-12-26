@@ -206,6 +206,51 @@ test("model resolution is session-specific and failures and missing models remai
   });
 });
 
+test("idle event failures keep private text out of warnings and raw evidence", async () => {
+  const marker = "private idle failure";
+  const warning = spyOn(console, "warn").mockImplementation(() => {});
+  try {
+    await runScenario("idle event failure", async (s) => {
+      const h = s.host("host", {
+        directory: store.root,
+        options: { autoCapture: true },
+      });
+      const handled = Promise.withResolvers<void>();
+      h.host.capture.turnEndEvents = async function* () {
+        // A throwing getter fails inside the event body while the iterator stays healthy.
+        yield {
+          get sessionID(): string {
+            throw new Error(marker);
+          },
+        };
+        handled.resolve();
+      };
+      await h.start();
+      await handled.promise;
+      expect(h.generation.calls).toHaveLength(0);
+    });
+
+    const warnings = warning.mock.calls.map((args) => args.join(" "));
+    expect(warnings.join("\n")).not.toContain(marker);
+    expect(warnings).toContain(
+      "[opencode-self-improvement] auto-capture (idle) hook failed (ignored): capture_threw",
+    );
+    const lines = await captureLagLines(2);
+    expect(lines.join("\n")).not.toContain(marker);
+    const refusal = lines
+      .map(parseLine)
+      .find((row) => row?.ev === "auto_capture_refused");
+    expect(refusal).toMatchObject({
+      session: "?",
+      trigger: "idle",
+      reason: "capture_threw",
+    });
+    expect(refusal).not.toHaveProperty("error");
+  } finally {
+    warning.mockRestore();
+  }
+});
+
 test("lifecycle errors reach diagnostics before cleanup and are dropped afterward", async () => {
   const warning = spyOn(console, "warn").mockImplementation(() => {});
   try {
