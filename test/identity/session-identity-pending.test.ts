@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdirSync } from "node:fs";
 import { basename, join } from "node:path";
 import {
+  rememberSessionDir,
   resetSessionScopes,
   resolveRepo,
   sessionDir,
@@ -140,6 +141,164 @@ describe("pending session identity", () => {
       expect(sessionDirFirm(sid)).toBe(b);
     },
   );
+
+  // Registration can replace the port or change the methods on the same one.
+  describe.each(["same port", "new port"] as const)(
+    "after registration on the %s",
+    (kind) => {
+      type Port = Parameters<typeof createSessionContext>[0];
+      function setup(early: Port) {
+        const port = { ...early };
+        const identity = createSessionContext(port, {
+          instanceDir: a,
+          liveRoot: a,
+        });
+        const register = (next: Port) =>
+          identity.useRegisteredDirectories(
+            kind === "same port" ? Object.assign(port, next) : next,
+          );
+        return { identity, register };
+      }
+
+      test.each(["fromTranscript", "fromSession"] as const)(
+        "a new %s is read while the old one is still pending",
+        async (method) => {
+          const sid = "ses-changed";
+          const old = parked(a);
+          const { identity, register } = setup({
+            [method]: async () => old.value,
+          });
+          const early = track(identity.bindSessionIdentity(sid));
+          await old.started;
+          register({ [method]: async () => b });
+          await identity.bindSessionIdentity(sid);
+          expect(sessionDirFirm(sid)).toBe(b);
+          old.release();
+          await early;
+          expect(sessionDirFirm(sid)).toBe(b);
+        },
+      );
+
+      test("a transcript miss landing just before it still consults the new transcript", async () => {
+        const sid = "ses-transcript-edge";
+        const old = parked(undefined);
+        const { identity, register } = setup({
+          fromTranscript: async () => old.value,
+        });
+        const early = track(identity.bindSessionIdentity(sid));
+        await old.started;
+        old.release();
+        // Same tick: the caller has not resumed from its miss yet.
+        register({ fromTranscript: async () => b, fromSession: async () => a });
+        await early;
+        expect(sessionDirFirm(sid)).toBe(b);
+      });
+
+      test("a row miss landing just before it cannot release the caller to the setup repository", async () => {
+        const sid = "ses-row-edge";
+        const old = parked(undefined);
+        const row = parked(b);
+        const { identity, register } = setup({
+          fromSession: async () => old.value,
+        });
+        let settled = false;
+        const early = track(
+          identity.bindSessionIdentity(sid).then(() => {
+            settled = true;
+          }),
+        );
+        await old.started;
+        old.release();
+        register({ fromSession: async () => row.value });
+        await row.started;
+        await nextTurn();
+        expect(settled).toBe(false);
+        row.release();
+        await early;
+        expect(sessionDirFirm(sid)).toBe(b);
+      });
+
+      test("a miss from an early identity event is looked up again", async () => {
+        const sid = "ses-event";
+        const { identity, register } = setup({
+          fromSession: async () => undefined,
+        });
+        await identity.bindSessionFromApi(sid);
+        register({ fromSession: async () => b });
+        await identity.bindSessionIdentity(sid);
+        expect(sessionDirFirm(sid)).toBe(b);
+      });
+    },
+  );
+
+  test("an unchanged lookup that outlives registration still answers", async () => {
+    const event = parked(b);
+    const transcript = parked(b);
+    const port = {
+      fromTranscript: async (sid: string) =>
+        sid === "ses-late-tool" ? transcript.value : undefined,
+      fromSession: async (sid: string) =>
+        sid === "ses-late-tool" ? a : event.value,
+    };
+    const identity = createSessionContext(port, {
+      instanceDir: a,
+      liveRoot: a,
+    });
+    const early = track(identity.bindSessionFromApi("ses-late-event"));
+    const tool = track(identity.bindSessionIdentity("ses-late-tool"));
+    await Promise.all([event.started, transcript.started]);
+    identity.useRegisteredDirectories(port);
+    // A row that arrives first must not hide the transcript still in flight.
+    await identity.bindSessionFromApi("ses-late-tool");
+    event.release();
+    transcript.release();
+    await Promise.all([early, tool]);
+    expect(sessionDirFirm("ses-late-event")).toBe(b);
+    expect(sessionDirFirm("ses-late-tool")).toBe(b);
+  });
+
+  test("an ordinary event row still replaces an older directory", async () => {
+    const sid = "ses-event-move";
+    const row = parked(b);
+    const port = {
+      fromTranscript: async () => a,
+      fromSession: async () => row.value,
+    };
+    const identity = createSessionContext(port, {
+      instanceDir: a,
+      liveRoot: a,
+    });
+    identity.useRegisteredDirectories(port);
+    const event = track(identity.bindSessionFromApi(sid));
+    await row.started;
+    await identity.bindSessionIdentity(sid);
+    expect(sessionDirFirm(sid)).toBe(a);
+    row.release();
+    await event;
+    expect(sessionDirFirm(sid)).toBe(b);
+  });
+
+  test("an API attached behind an unchanged method is found after an early miss", async () => {
+    const sid = "ses-wrapper";
+    let backing: string | undefined;
+    const transcript = parked(undefined);
+    const port = {
+      fromTranscript: async () => transcript.value,
+      fromSession: async () => backing,
+    };
+    const identity = createSessionContext(port, {
+      instanceDir: a,
+      liveRoot: a,
+    });
+    await identity.bindSessionFromApi(sid);
+    const tool = track(identity.bindSessionIdentity(sid));
+    await transcript.started;
+    backing = b;
+    identity.useRegisteredDirectories(port);
+    transcript.release();
+    await tool;
+    expect(sessionDirFirm(sid)).toBe(b);
+  });
 
   test.each([false, true])(
     "shares a pending row miss (throw=%s), retaining the completed-attempt cache",

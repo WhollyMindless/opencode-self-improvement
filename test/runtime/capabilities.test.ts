@@ -1,7 +1,10 @@
 import { expect, spyOn, test } from "bun:test";
+import { mkdirSync } from "node:fs";
+import { join } from "node:path";
 import type { LifecycleHandlers } from "../../src/host/lifecycle.ts";
-import { sessionDirFirm } from "../../src/identity/repokey.ts";
+import { resolveRepo, sessionDirFirm } from "../../src/identity/repokey.ts";
 import { setupMemory } from "../../src/runtime/setup.ts";
+import { appendMemory } from "../../src/store/files/append.ts";
 import { readEvidenceLog } from "../helpers/logfmt.ts";
 import { withTempStore } from "../helpers/temp-store.ts";
 import { TestHost } from "../simulator/host.ts";
@@ -256,6 +259,55 @@ for (const pending of [false, true]) {
       await runtime.dispose();
     }
     expect(sessionDirFirm("early")).toBe(store.root);
+  });
+}
+
+for (const change of ["none", "method", "attached"] as const) {
+  test(`a resumed session reads its own repository after an early identity event (port change: ${change})`, async () => {
+    const sid = `resumed-${change}`;
+    const setup = join(store.root, `setup-${change}`);
+    const own = join(store.root, `own-${change}`);
+    for (const dir of [setup, own]) mkdirSync(dir);
+    const d = new TestHost("early", {
+      directory: setup,
+      capabilities: { sessionDirectory: change !== "attached" },
+    });
+    if (change === "none") d.directories.set(sid, own);
+    const port = d.host.tools.directories;
+    const register = d.host.lifecycle.register;
+    let live!: LifecycleHandlers;
+    d.host.lifecycle.register = async (handlers) => {
+      live = handlers;
+      const registration = await register(handlers);
+      handlers.identity({ sessionID: sid });
+      // Let the early lookup finish before the host changes its port.
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      if (change !== "none") port.fromSession = async () => own;
+      return registration;
+    };
+    const runtime = await d.start();
+    try {
+      for (const [dir, content] of [
+        [setup, "SETUP_PRIVATE"],
+        [own, "OWN_PRIVATE"],
+      ] as const) {
+        const repo = resolveRepo(dir);
+        await appendMemory({
+          type: "context",
+          scope: "planning",
+          status: "open",
+          content,
+          repo: repo.key,
+          repoPath: repo.path,
+        });
+      }
+      await live.prompt({ sessionID: sid, text: "Resume the planning work" });
+      const { content } = await d.invoke(sid, "memory_recall", {});
+      expect(content).toContain("OWN_PRIVATE");
+      expect(content).not.toContain("SETUP_PRIVATE");
+    } finally {
+      await runtime.dispose();
+    }
   });
 }
 

@@ -105,6 +105,19 @@ export function createSessionContext(
   // below is what actually resolves serve-host sessions.
   // One-shot: never overwrites an event-bound entry.
   let directories = initialDirectories;
+  // Bumped once registration returns. A host can change its methods, or attach
+  // an API behind them, without replacing the port.
+  let epoch = 0;
+  // A read that outlives registration still answers for its own method. If the
+  // host changed that method, the answer cannot replace a firm binding.
+  const accepts = (
+    source: SessionDirectories,
+    started: number,
+    unchanged: () => boolean,
+    sid: string,
+  ) =>
+    source === directories &&
+    (started === epoch || !sessionDirFirm(sid) || unchanged());
   const messageBindings = new Map<string, Promise<void>>();
   async function bindSessionFromMessages(
     sid: string | undefined,
@@ -115,10 +128,13 @@ export function createSessionContext(
     // Publish the promise before invoking the host: concurrent callers must
     // await this identity source rather than fall through to a provisional one.
     const source = directories;
+    const started = epoch;
     const binding = Promise.resolve().then(async () => {
       try {
-        const dir = await source.fromTranscript?.(sid);
-        if (source === directories && dir !== undefined)
+        const read = source.fromTranscript;
+        const dir = await read?.call(source, sid);
+        const unchanged = () => source.fromTranscript === read;
+        if (dir !== undefined && accepts(source, started, unchanged, sid))
           rememberSessionDir(sid, dir);
       } catch {
         // no context access or host error: the event stream still binds later
@@ -128,7 +144,7 @@ export function createSessionContext(
     try {
       await binding;
     } finally {
-      if (source === directories) messageBindings.delete(sid);
+      if (started === epoch) messageBindings.delete(sid);
     }
   }
 
@@ -144,11 +160,11 @@ export function createSessionContext(
     apiBindTried.delete(evicted),
   );
   const apiBindings = new Map<string, Promise<void>>();
-  // Registration may replace the port after an early identity event. Neither
-  // misses nor pending reads belong to the replacement. Keep firm bindings.
+  // Neither a miss nor a pending read from before registration may stand in
+  // for a lookup after it. Keep firm bindings.
   function useRegisteredDirectories(port: SessionDirectories) {
-    if (port === directories) return;
     directories = port;
+    epoch++;
     messageBindings.clear();
     apiBindings.clear();
     apiBindTried.clear();
@@ -164,10 +180,13 @@ export function createSessionContext(
     apiBindTried.add(sid);
     apiBindOrder.touch(sid);
     const source = directories;
+    const started = epoch;
     const binding = Promise.resolve().then(async () => {
       try {
-        const dir = await source.fromSession?.(sid);
-        if (source === directories && dir !== undefined)
+        const read = source.fromSession;
+        const dir = await read?.call(source, sid);
+        const unchanged = () => source.fromSession === read;
+        if (dir !== undefined && accepts(source, started, unchanged, sid))
           rememberSessionDir(sid, dir);
       } catch {
         // no session.get on this host (or unknown session): stay unbound
@@ -177,7 +196,7 @@ export function createSessionContext(
     try {
       await binding;
     } finally {
-      if (source === directories) apiBindings.delete(sid);
+      if (started === epoch) apiBindings.delete(sid);
     }
   }
 
@@ -189,11 +208,11 @@ export function createSessionContext(
   // scope of whoever loaded last (multi-setup residue).
   async function bindSessionIdentity(sid: string | undefined): Promise<void> {
     if (!sid || sid === "?" || sessionDirFirm(sid)) return;
-    const source = directories;
+    const started = epoch;
     await bindSessionFromMessages(sid);
-    if (source !== directories) return bindSessionIdentity(sid);
+    if (started !== epoch) return bindSessionIdentity(sid);
     if (!sessionDirFirm(sid)) await bindSessionFromApi(sid);
-    if (source !== directories) return bindSessionIdentity(sid);
+    if (started !== epoch) return bindSessionIdentity(sid);
     bindSessionProvisional(sid, instanceDir);
   }
 
