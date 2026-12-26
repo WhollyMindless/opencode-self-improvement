@@ -4,9 +4,13 @@ import { strict as assert } from "node:assert";
 import { testRender } from "@opentui/solid";
 import type { KeymapLayer } from "@opencode/plugin/tui/context";
 
-let keys: () => KeymapLayer;
+let keys: () => KeymapLayer = () => assert.fail("missing panel keymap");
+let focused = true;
+const actions: string[] = [];
 function press(key: string) {
-  const command = keys().commands?.find((c) => c.bind === key);
+  const layer = keys();
+  assert.equal(layer.enabled, true);
+  const command = layer.commands?.find((c) => c.bind === key);
   assert(command, key);
   command.run();
 }
@@ -33,12 +37,20 @@ const panel = await testRender(
         sessionID: "ses_x",
         width: 65,
         presentation: "panel",
-        focused: true,
+        get focused() {
+          return focused;
+        },
         focus() {},
-        close() {},
-        toggleFullscreen() {},
+        close() {
+          actions.push("close");
+        },
+        toggleFullscreen() {
+          actions.push("fullscreen");
+        },
       }}
-      refresh={async () => {}}
+      refresh={async (sid) => {
+        actions.push(`refresh ${sid}`);
+      }}
       blocked={[]}
       status={{
         apiVersion: "0.1.0",
@@ -119,6 +131,13 @@ try {
       ),
     );
   }
+  focused = false;
+  assert.equal(keys().enabled, false);
+  focused = true;
+  press("r");
+  press("f");
+  press("escape");
+  assert.deepEqual(actions, ["refresh ses_x", "fullscreen", "close"]);
 } finally {
   panel.renderer.destroy();
 }
