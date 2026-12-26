@@ -11,6 +11,8 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setImmediate } from "node:timers/promises";
+import * as requests from "../../src/capture/request.ts";
+import * as logfmt from "../../src/core/logfmt/publish.ts";
 import { type Fields, parseLine } from "../../src/core/logfmt/format.ts";
 import { resetState } from "../../src/core/state.ts";
 import { evidenceDir } from "../../src/core/config/paths.ts";
@@ -157,31 +159,102 @@ function ownEvidenceLog(): Fields[] {
 }
 
 test("request timeout during compaction prevents late answers reaching the write gate", async () => {
+  const deadlineMs = 1000;
   const loaded = await loadPlugin(root, {
     autoCapture: true,
     captureModel: "fake/model",
-    captureRequestTimeoutMs: 1000,
+    captureRequestTimeoutMs: deadlineMs,
   });
   plugin = loaded;
   const sid = "ses-dispose";
   await ground(loaded, sid);
   const park = parked();
-  loaded.capture.generate.park = park.promise;
-  loaded.capture.generate.response = CANDIDATE;
-  await loaded.sessionHooks.compaction?.({
-    sessionID: sid,
-    system: [],
-    messages: thickMessages(),
+  let answered = false;
+  loaded.capture.generate = {
+    calls: [],
+    park: park.promise,
+    get response() {
+      answered = true;
+      return CANDIDATE;
+    },
+  };
+
+  // Keep preparation, seat retries and the watchdog on real time. Capture
+  // only the timer armed synchronously by this request's constructor.
+  const create = requests.createCaptureRequest;
+  let expire: (() => void) | undefined;
+  const factory = spyOn(
+    requests,
+    "createCaptureRequest",
+  ).mockImplementationOnce((ms, cancellation) => {
+    const timer = spyOn(globalThis, "setTimeout");
+    try {
+      const request = create(ms, cancellation);
+      const result = timer.mock.results[0];
+      if (
+        ms === deadlineMs &&
+        timer.mock.calls.length === 1 &&
+        timer.mock.calls[0][1] === ms &&
+        result?.type === "return"
+      ) {
+        clearTimeout(result.value);
+        expire = timer.mock.calls[0][0];
+      }
+      return request;
+    } finally {
+      timer.mockRestore();
+    }
   });
-  await waitFor(() => loaded.capture.generate.calls.length === 1);
+  const append = spyOn(logfmt, "appendLog");
+  try {
+    await loaded.sessionHooks.compaction?.({
+      sessionID: sid,
+      system: [],
+      messages: thickMessages(),
+    });
+    await waitFor(() => loaded.capture.generate.calls.length === 1, {
+      message: "compaction generation to start",
+    });
+    if (!expire) throw new Error("capture request deadline was not armed");
 
-  await loaded.cleanup();
-  const mark = evidenceBytes(); // the disposal bound, in bytes
-  park.release(); // the pass wakes AFTER disposal
-  await sleep(100);
+    const cleanup = Promise.resolve(loaded.cleanup());
+    let disposed = false;
+    const settled = () => {
+      disposed = true;
+    };
+    // Observe rejection too, then propagate it when we join cleanup below.
+    void cleanup.then(settled, settled);
+    await setImmediate();
+    expect(disposed).toBe(false);
+    expire();
+    expire = undefined;
+    await waitFor(() => disposed, {
+      message: "compaction to drain after expiry",
+    });
+    await cleanup;
+    const mark = evidenceBytes();
+    expect(answered).toBe(false);
+    expect(
+      ownEvidenceLog()
+        .filter((l) => l.ev === "auto_capture_finish" && l.session === sid)
+        .map((l) => l.reason),
+    ).toEqual(["request_timeout"]);
 
-  expect(await capturedRows()).toEqual([]);
-  expect(appendedSince(mark)).toBe("");
+    // Catch an attempted append even if its filesystem work is still pending.
+    append.mockClear();
+    park.release();
+    await sleep(100);
+    expect(answered).toBe(true);
+    expect(loaded.capture.generate.calls).toHaveLength(1);
+    expect(await capturedRows()).toEqual([]);
+    expect(append).not.toHaveBeenCalled();
+    expect(appendedSince(mark)).toBe("");
+  } finally {
+    factory.mockRestore();
+    append.mockRestore();
+    expire?.();
+    park.release();
+  }
 });
 
 test("control: the same pass with no disposal does promote (so the check is what stops it)", async () => {
@@ -211,7 +284,7 @@ test("a pass that already holds its answer is drained, not abandoned", async () 
   const loaded = await loadPlugin(root, {
     autoCapture: true,
     captureModel: "fake/model",
-    captureRequestTimeoutMs: 1000,
+    captureRequestTimeoutMs: 10_000,
   });
   plugin = loaded;
   const sid = "ses-survive";

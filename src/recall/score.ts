@@ -54,7 +54,8 @@ export function words(text: string): string[] {
         continue;
       }
       if (isUpper && cur) {
-        const prev = cur.charCodeAt(cur.length - 1)!;
+        // Reading from the growing segment can flatten it on every capital.
+        const prev = id.charCodeAt(i - 1)!;
         const next = i + 1 < id.length ? id.charCodeAt(i + 1)! : 0;
         const boundary =
           (prev >= 97 && prev <= 122) || // getUser -> get | User

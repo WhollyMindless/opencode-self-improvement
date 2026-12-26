@@ -5,6 +5,7 @@ import { resetCaptureCooldowns, resetSessionModels } from "../../src/index.ts";
 import { loadAll } from "../../src/store/files/load.ts";
 import { loadPlugin, withTempStore } from "../harness.ts";
 import { readEvidenceLog } from "../helpers/logfmt.ts";
+import { waitForCapture } from "./wait-for-capture.ts";
 
 // The brief sentence the store turned into a permanent hint-channel row: the
 // user did type it, so attribution alone cannot refuse it.
@@ -75,15 +76,7 @@ async function capture(
     type: "session.execution.succeeded",
     data: { sessionID: sid },
   });
-  const deadline = Date.now() + 6000;
-  while (
-    !readEvidenceLog().some(
-      (event) => event.ev === "capture_lag" && event.session === sid,
-    )
-  ) {
-    if (Date.now() >= deadline) throw new Error("capture did not complete");
-    await Bun.sleep(5);
-  }
+  await waitForCapture(sid);
   return loaded;
 }
 
