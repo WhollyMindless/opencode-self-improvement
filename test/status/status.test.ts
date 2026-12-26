@@ -3,6 +3,8 @@
 // the /memory TUI panel reads the same files). Also /memory-report command
 // install parity.
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { createStatusRefresh } from "../../src/adapters/opencode/tui/refresh.ts";
+import { readStatus as readSnapshot } from "../../src/status/index.ts";
 import {
   mkdirSync,
   mkdtempSync,
@@ -114,6 +116,77 @@ const payload = (over: Partial<StatusPayload> = {}): StatusPayload => ({
 });
 
 describe("status files", () => {
+  test("home keeps the global count but never borrows a session badge", async () => {
+    await writeStatus(payload());
+    let visible: StatusPayload | null = null;
+    let size: number | undefined;
+    const view = createStatusRefresh({
+      read: readSnapshot,
+      readBlocked: async () => [],
+      status: (value) => {
+        visible = value;
+      },
+      storeSize: (value) => {
+        size = value;
+      },
+      blocked() {},
+      clearBlocked() {},
+    });
+    await view.refresh();
+    expect(size).toBe(3);
+    expect(visible).toBeNull();
+    await view.select("ses_x");
+    expect(visible).toMatchObject({ sessionID: "ses_x", blockChars: 70 });
+    const pending = view.select("ses_missing");
+    expect(visible).toBeNull();
+    await pending;
+    expect(visible).toBeNull();
+    await view.select("ses_x");
+    await view.select(undefined);
+    expect(visible).toBeNull();
+    expect((await readSnapshot())?.sessionID).toBe("ses_x");
+  });
+
+  test("late status and blocked reads cannot publish after switching sessions", async () => {
+    await writeStatus(payload());
+    const old = await readSnapshot("ses_x");
+    if (!old) throw new Error("missing fixture");
+    const delayed = Promise.withResolvers<typeof old>();
+    const started = Promise.withResolvers<void>();
+    const rows = Promise.withResolvers<[]>();
+    let commits = 0;
+    let visible: StatusPayload | null = null;
+    const view = createStatusRefresh({
+      read: (sid) => (sid === "ses_x" ? delayed.promise : readSnapshot(sid)),
+      readBlocked: async (sid) => {
+        if (sid === "ses_y") {
+          started.resolve();
+          return rows.promise;
+        }
+        return [];
+      },
+      status: (value) => {
+        visible = value;
+      },
+      storeSize() {},
+      blocked() {
+        commits++;
+      },
+      clearBlocked() {},
+    });
+    const x = view.select("ses_x");
+    await writeStatus(payload({ sessionID: "ses_y", blockChars: 15 }));
+    const y = view.select("ses_y");
+    await started.promise;
+    delayed.resolve(old);
+    await x;
+    expect(visible).toMatchObject({ sessionID: "ses_y", blockChars: 15 });
+    await view.select(undefined);
+    rows.resolve([]);
+    await y;
+    expect(commits).toBe(1);
+    expect(visible).toBeNull();
+  });
   test("round-trip write/read (global latest + per-session)", async () => {
     await writeStatus(payload());
     const got = await readStatus();
