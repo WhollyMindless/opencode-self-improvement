@@ -74,15 +74,20 @@ export function captureLag(
   return { p50: p50 ?? 0, p95: p95 ?? 0, n: lags.length };
 }
 
-/** `capture_lag` lines for the trailing window, newest evidence files first. */
-export async function captureLagLines(days = 30): Promise<string[]> {
+/** Read intersecting UTC files newest first. Consumers apply the exact cutoff. */
+export async function captureLagLines(
+  days = 30,
+  now = Date.now(),
+): Promise<string[]> {
+  if (!Number.isFinite(days) || days <= 0) return [];
   const dir = evidenceDir();
   const out: string[] = [];
-  for (let d = 0; d < days; d++) {
-    const day = new Date(Date.now() - d * 86_400_000)
-      .toISOString()
-      .split("T")[0]!;
-    out.push(...(await readLines(join(dir, `${day}.logfmt`))));
+  // A rolling 30-day window includes part of a 31st calendar date.
+  const dayMs = 86_400_000;
+  const first = Math.floor((now - days * dayMs) / dayMs);
+  for (let day = Math.floor(now / dayMs); day >= first; day--) {
+    const date = new Date(day * dayMs).toISOString().slice(0, 10);
+    out.push(...(await readLines(join(dir, `${date}.logfmt`))));
   }
   return out;
 }
@@ -116,6 +121,7 @@ export interface CaptureCost {
   source: "estimate";
 }
 
+/** Like captureLag, accepts undated lines. Status filters them before aggregation. */
 export function captureCost(
   lines: string[],
   days = 30,
