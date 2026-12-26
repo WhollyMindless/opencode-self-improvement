@@ -20,11 +20,13 @@ opencode plugin add opencode-self-improvement
 
 Restart OpenCode. For the desktop app, run `opencode service restart`.
 
-1. In your project, ask the agent to remember a real convention, such as “Remember that this repo uses `bun test` to run its tests.”
-2. Open a fresh session in the same repo and ask “How do we run tests in this repo?”
+1. In a fresh project with a `test` script in its root `package.json`, run `/repo-init` in OpenCode. In the `memory_init` tool output, look for the exact command `npm run test` and check the `Memories:` line for `collapsed=0` and `blocked=0`.
+2. Open a fresh session in the same repo and ask “How do I run the test script?”
 3. Use `/memory` in the terminal UI or `/memory-report` in chat to see what memory reached the session.
 
-To seed your repo's build, test, lint, and typecheck commands, run `/repo-init` in OpenCode. Use `/repo-init force` after a refactor. [See manual, pinned, and checkout installs](docs/reference/install.md).
+`/repo-init` detects up to eight commands, including build, lint, and typecheck scripts. Use `/repo-init force` after a refactor. [See manual, pinned, and checkout installs](docs/reference/install.md).
+
+**Check what was saved.** The script list shows what the plugin detected. If it blocked or combined writes, ask the agent to verify the command with `memory_recall`. `npm run test:e2e` runs a different script. For a blocked write, inspect `memory_evidence ev=write_blocked` and read the script before retrying. Confirm any team convention the agent inferred.
 
 ![Ten-second demo: remember, recall, correct, undo](docs/assets/demo.gif)
 *Scripted turns using the real plugin and store with a fake model. Regenerate with `vhs demo.tape`.*
@@ -75,7 +77,7 @@ Zero configuration is the default.
 | `injectBudget` | `1200` | Character cap on the injected relevance block and each contextual pull. |
 | `frontierBudget` | `3 × injectBudget` | Character cap on the session-start open-threads block. A thread longer than the budget is not injected and is reported as omitted. |
 
-Everything else goes in the object form of the plugin entry — capture options, `contradictionSurface`, `notifyBlocked`, the contextual pull's scope — documented in [docs/reference/options.md](docs/reference/options.md). Read [docs/reference/flags.md](docs/reference/flags.md) before flipping `OPENCODE_MEMORY_DEDUP`, `OPENCODE_MEMORY_SYMPTOM`, `OPENCODE_MEMORY_ORDER` or `OPENCODE_MEMORY_QUERY_GATE` — each switches off behaviour a measurement decided.
+See [options](docs/reference/options.md) for the plugin object settings, including capture, `contradictionSurface`, `notifyBlocked` and contextual pull scope. Read [Research flags](docs/reference/flags.md) before changing capture or recall safeguards.
 
 ## Auto-capture
 
@@ -83,7 +85,7 @@ At turn-end and compaction, auto-capture can use a model call to propose up to `
 
 It also fires mid-session, on a cadence: after `captureEveryNTurns` usage receipts that are new to the session's accounting have counted, a capture pass runs. The default is 5 — the cadence the knob was benchmarked at, in issue #666. What counts as one receipt differs by adapter, so 5 is not 5 turns on any of them. The full row, including how to turn the trigger off (`0`, on every adapter), is in [docs/reference/options.md](docs/reference/options.md).
 
-`captureSeatLimit` (default `1`) bounds how many capture passes may hold opencode's one capture seat at once — the seat key is a constant, not derived from a model or a provider, so every session and every capture model in the store competes for the same seat, and a dual-model session never uses more than one at a time. Counted across every process sharing the store. A pass that finds the seat busy waits its own admission budget and then defers — the session's window is kept and a later trigger runs the pass, so no work is lost. Set it to `0` for the unbounded behavior.
+`captureSeatLimit` defaults to `1` concurrent capture pass across all processes, sessions, providers and models sharing a store. A dual-model pass uses one seat at a time. If the wait for a seat times out, the capture cursor stays put and any applicable cooldown stays in effect. Another eligible trigger is needed to try again. Set `0` for unlimited concurrency.
 
 Auto-capture is on by default and sends conversation content to your configured model — reasoning excluded, credentials best-effort scrubbed — until you set `autoCapture` to `false`. When the inherited model refuses the call — quota, auth, or availability — capture stops for that session and `memory_status` names the refusal instead of reading healthy.
 
@@ -95,12 +97,12 @@ Auto-capture is on by default and sends conversation content to your configured 
 
 ## Development
 
-CI runs `bun run gate` (typecheck + lint + unit tests + terminal smoke and BDD) as required checks; the same sequence is one command locally. Use Bun **1.4.4** to match CI.
+Run `bun run gate` locally for comment checks, typechecking, lint, unit tests and terminal smoke including BDD. CI also runs `bun run test:adapter-package`. Pull requests require `lint`, `test`, `test-windows` and `smoke`. Use Bun **1.4.4** to match CI.
 
 ```sh
 bun run gate          # full gate: typecheck + lint + tests + smoke
 bun run gate:hooks    # once per clone: run the gate on `git push`
-bun run test          # unit tests (tests/)
+bun run test          # unit tests (test/)
 bun run test:simulator # scripted host scenarios; no harness CLI or model service
 bun run test:e2e      # BDD integration (e2e/) — needs opencode on PATH or OPENCODE_BIN
 ```

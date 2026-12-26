@@ -6,7 +6,7 @@ import { buildCapturePrompt } from "../../src/capture/prompt.ts";
 import { resetCaptureCooldowns, resetSessionModels } from "../../src/index.ts";
 import { loadAll } from "../../src/store/files/load.ts";
 import { loadPlugin, withTempStore } from "../harness.ts";
-import { readEvidenceLog } from "../helpers/logfmt.ts";
+import { waitForCapture } from "./wait-for-capture.ts";
 
 const fact = {
   type: "context",
@@ -49,6 +49,7 @@ describe("capture guidance provenance", () => {
     });
 
     test("real capture keeps the reserved tag only on guided promotions", async () => {
+      const sid = "guided-capture";
       const repo = join(fixture.root, "repo");
       mkdirSync(repo);
       plugin = await loadPlugin(repo, {
@@ -58,7 +59,7 @@ describe("capture guidance provenance", () => {
       await plugin["tool.execute.after"](
         {
           tool: "read",
-          sessionID: "guided-capture",
+          sessionID: sid,
           callID: "read",
           args: { filePath: "pricing.ts" },
         },
@@ -78,18 +79,9 @@ describe("capture guidance provenance", () => {
       ]);
       plugin.capture.events.push({
         type: "session.execution.succeeded",
-        data: { sessionID: "guided-capture" },
+        data: { sessionID: sid },
       });
-      const deadline = Date.now() + 4000;
-      while (
-        !readEvidenceLog().some(
-          (event) =>
-            event.ev === "capture_lag" && event.session === "guided-capture",
-        )
-      ) {
-        if (Date.now() >= deadline) throw new Error("capture did not complete");
-        await Bun.sleep(5);
-      }
+      await waitForCapture(sid);
       const rows = await loadAll();
       expect(rows.find((row) => row.scope === "pricing")?.tags).toEqual([
         "auto-capture",

@@ -6,6 +6,8 @@ import { decodeTranscript } from "../../src/adapters/opencode/transcript.ts";
 import { describe, expect, test } from "bun:test";
 import {
   advanceCaptureCursor,
+  attestedFindings,
+  attestedGateFailures,
   captureCursor,
   captureSignalSince,
   deltaMessages,
@@ -50,6 +52,26 @@ const state = (calls: ToolResult[], turns = 5): SessionState =>
   }) as SessionState;
 
 describe("captureSignalSince", () => {
+  test("only fresh calls in a trimmed same-turn ledger reach the waiter", () => {
+    const s = state(
+      ["old", "late"].map((cmd) =>
+        call({
+          cmd,
+          tool: "bash",
+          status: "FAIL",
+          turn: 5,
+          gateCheck: true,
+          findings: [{ type: "Error", msg: cmd }],
+        }),
+      ),
+    );
+    s.callsTotal = 2001;
+    expect(captureSignalSince(s, 5).ok).toBe(false);
+    expect(captureSignalSince(s, 5, 2000).why).toBe("gateUnrecovered");
+    expect(attestedGateFailures(s, 5, 2000)).toEqual([{ cmd: "late" }]);
+    expect(attestedFindings(s, 5, 2000)).toEqual([{ finding: "Error: late" }]);
+  });
+
   test("an edit in the window is a signal", () => {
     expect(
       captureSignalSince(state([call({ tool: "edit", turn: 3 })]), 2).why,

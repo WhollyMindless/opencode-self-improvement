@@ -12,7 +12,10 @@ import {
 import type { guarded as Guarded } from "../core/hooks.ts";
 import { peekTurn, setCurrent } from "../core/state.ts";
 import type { CompactCapture, TurnCapture } from "../host/capture.ts";
-import type { MemoryLifecycleHost } from "../host/lifecycle.ts";
+import type {
+  CompactionEvent,
+  MemoryLifecycleHost,
+} from "../host/lifecycle.ts";
 import {
   bindSessionProvisional,
   rememberSessionDir,
@@ -52,6 +55,7 @@ export interface RideAt {
 }
 
 interface HookDependencies {
+  observeCompaction?: (phase: CompactionEvent["phase"]) => void;
   guarded: typeof Guarded;
   sessions: ReturnType<typeof createInjectionEpochs>;
   instanceDir: string | undefined;
@@ -104,6 +108,7 @@ async function reportPullLosses(losses: PullLoss[]): Promise<void> {
 export async function registerHooks(
   host: MemoryLifecycleHost,
   {
+    observeCompaction,
     guarded,
     sessions,
     instanceDir,
@@ -339,6 +344,7 @@ export async function registerHooks(
     // while it still exists, BEFORE the summarizer replaces it.
     compact: (event) =>
       guarded("session.compaction (onCompacting)", async () => {
+        observeCompaction?.(event.phase);
         const sid =
           typeof event?.sessionID === "string" ? event.sessionID : undefined;
         setCurrent({ sessionID: event?.sessionID });

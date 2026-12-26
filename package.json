@@ -1,6 +1,6 @@
 {
   "name": "opencode-self-improvement",
-  "version": "0.55.10",
+  "version": "0.56.5",
   "description": "Durable memory for opencode: remember facts, decisions, and commands across sessions, plus a one-command per-repo setup (/repo-init).",
   "main": "index.ts",
   "exports": {
@@ -72,8 +72,10 @@
     "gate:hooks": "git config core.hooksPath .githooks",
     "typecheck": "bun x tsc --noEmit -p tsconfig.json",
     "bench": "bun bench/runners/inject-cost.ts",
+    "bench:tokenizer": "bun bench/runners/tokenizer-growth.ts",
     "bench:recall": "bun bench/runners/recall-quality.ts",
     "bench:write": "bun bench/runners/write-latency.ts",
+    "bench:write-caps": "bun bench/runners/write-caps.ts",
     "bench:availability": "bun bench/runners/availability-policy-compare.ts",
     "bench:availability-replay": "bun bench/runners/availability-store-replay.ts",
     "bench:dedup": "bun bench/runners/dedup-live-replay.ts",
