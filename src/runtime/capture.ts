@@ -11,7 +11,9 @@ import {
   parseGenerateSampling,
   toCaptureGenerateOptions,
 } from "../host/sampling.ts";
+import { observeInference, selectedModel } from "../telemetry/inference.ts";
 import { existsSync } from "node:fs";
+import { isDeepStrictEqual } from "node:util";
 import {
   CaptureRequestError,
   captureRequestTimeout,
@@ -43,6 +45,7 @@ import { quarantineCandidate } from "../store/quarantine/quarantine.ts";
 import { flattenMemoryText } from "../store/sanitize.ts";
 import { redactSecrets } from "../store/secrets.ts";
 import {
+  captureEvidenceContext,
   recordBestEffort,
   recordCaptureLagBestEffort,
   recordSyncBestEffort,
@@ -76,12 +79,12 @@ import {
 import { lagSince } from "../capture/lag.ts";
 import {
   advanceCaptureCursor,
-  attestedGateFailures,
-  attestedFindings,
   captureCursor,
   captureSignalSince,
   deltaMessages,
   guidedStatementInWindow,
+  offerEvidence,
+  hasLateCaptureEvidence,
   prefixFingerprint,
   transcriptReplaced,
 } from "../capture/policy.ts";
@@ -213,6 +216,25 @@ type TurnCadenceEntry = {
 
 const activeCadence = new Map<string, TurnCadenceEntry>();
 const turnCadenceState = new Map<string, TurnCadenceEntry>();
+
+// Idle and cadence read the same live session, even across registrations.
+// Keep only active passes. A later, non-overlapping trigger remains independent.
+type LiveWindow = {
+  turn: number;
+  model: string;
+  calls: number;
+  messages: CaptureTranscript;
+  policy: readonly unknown[];
+  order: number;
+  cursor: ReturnType<typeof captureCursor>;
+};
+type LiveCapture = {
+  key: object | string;
+  done: PromiseWithResolvers<LiveWindow | undefined>;
+  waiters: number;
+};
+const liveCaptures = new Map<object | string, LiveCapture>();
+let captureOrder = 0;
 
 function turnCadenceEntry(sid: string): TurnCadenceEntry {
   let entry = activeCadence.get(sid) ?? turnCadenceState.get(sid);
@@ -459,6 +481,13 @@ export function configureAutoCapture(
           ? source
           : "host_resolved";
       settings = { requestTimeoutMs, captureEveryNTurns, lookupSource };
+      const windowPolicy = [
+        captureDelta,
+        captureOnSignal,
+        captureMax,
+        guidedRules,
+        captureGenerateOptions,
+      ];
       const inFlight = new Set<Promise<unknown>>();
       let turnEndSeen = 0;
       let passesStarted = 0;
@@ -489,6 +518,8 @@ export function configureAutoCapture(
          * path, including a throw, so a claim is never stranded on a pass
          * that ended. */
         seatClaim?: string;
+        live?: LiveCapture;
+        consumed?: LiveWindow;
       };
       async function runPass(
         sid: string,
@@ -574,11 +605,14 @@ export function configureAutoCapture(
           }
         } finally {
           pass.request.finish();
-          if (pass.seatClaim !== undefined) {
-            // Release the seat claim on EVERY exit path — completion, skip,
-            // throw — so a finished pass never costs the seat a TTL window.
-            // Best-effort inside: a refused release expires on its own.
-            await releaseSeatClaim(pass.seatClaim);
+          try {
+            if (pass.seatClaim !== undefined)
+              await releaseSeatClaim(pass.seatClaim);
+          } finally {
+            if (pass.live) {
+              liveCaptures.delete(pass.live.key);
+              pass.live.done.resolve(pass.consumed);
+            }
           }
           if (pass.started)
             await recordBestEffort(
@@ -644,6 +678,8 @@ export function configureAutoCapture(
         pass: CapturePass,
       ): Promise<void> {
         const captureGate = gate;
+        // A compaction seed is already frozen when model lookup begins.
+        const seedOrder = seeded.length >= 200 ? ++captureOrder : undefined;
         const binding = sessionBindingToken(sid);
         const bindingChanged = () => {
           if (sessionBindingToken(sid) === binding) return false;
@@ -657,16 +693,62 @@ export function configureAutoCapture(
           return true;
         };
         const captureReader = captureGate.reader ?? readerFromSid(sid);
-        // Completion advances only to the turn this pass describes, even when
-        // default-model lookup or generation allows later turns to arrive.
-        const turnAtStart = session(sid).turns;
         // resolve the model BEFORE any skip so every capture evidence
         // line below can carry model= (cost attributable to a named model —
         // the real answer to the cost-surprise concern that justified the
         // required captureModel). Resolution itself is token-free.
-        // Freeze the source with the selection. The session may change while
-        // the host resolves its default or the pass waits for a seat.
+        // Freeze the inherited model before waiting on another pass.
         const inherited = modelRef ? null : sessionModel(sid);
+        // Wait before reading the cursor or taking a seat. Cancellation and
+        // timeout belong to this waiter and cannot release another pass.
+        // Compaction owns a separate, pre-replacement transcript.
+        let seatWaitBudgetMs = Math.floor(
+          requestTimeoutMs * SEAT_ADMISSION_WAIT_FRACTION,
+        );
+        let prior: LiveWindow | undefined;
+        if (trigger !== "compaction") {
+          const key = binding ?? sid;
+          for (;;) {
+            const active = liveCaptures.get(key);
+            if (!active) break;
+            const started = performance.now();
+            recordSyncBestEffort(
+              "auto_capture_deferred",
+              {
+                session: sid,
+                trigger,
+                reason: "session_busy",
+                wait_budget_ms: seatWaitBudgetMs,
+                wait_ms: seatWaitBudgetMs,
+              },
+              true,
+              sid,
+              captureGate.evidenceContext,
+            );
+            active.waiters++;
+            try {
+              const result = await pass.request.waitForAdmission(
+                active.done.promise,
+                seatWaitBudgetMs,
+              );
+              seatWaitBudgetMs -= Math.ceil(performance.now() - started);
+              if (result === null || seatWaitBudgetMs <= 0 || bindingChanged())
+                return;
+              prior = result;
+            } finally {
+              active.waiters--;
+            }
+          }
+          pass.live = {
+            key,
+            done: Promise.withResolvers<LiveWindow | undefined>(),
+            waiters: 0,
+          };
+          liveCaptures.set(key, pass.live);
+        }
+        // The waiter's window starts after admission. Later turns during
+        // lookup or generation still belong to a subsequent pass.
+        const turnAtStart = session(sid).turns;
         const model =
           modelRef ??
           inherited ??
@@ -676,7 +758,8 @@ export function configureAutoCapture(
         pass.model = model ?? undefined;
         // Ownership is frozen, but the transcript has not been read yet.
         if (bindingChanged()) return;
-        const modelTag = model ? modelRefTag(model) : undefined;
+        // Sanitize evidence only. The SDK and refusal key keep the exact ref.
+        const modelTag = model ? selectedModel(modelRefTag(model)) : undefined;
         // an instance with no workspace cannot say which repository the
         // mined rows belong to, and rows with no owner are exactly what the
         // store refuses. Skip BEFORE the model call — no tokens spent on a
@@ -724,23 +807,46 @@ export function configureAutoCapture(
         // detecting it needs the messages. The read is a local host call;
         // the expensive artifact the gate saves — the capture model call —
         // is still saved.
-        const cursor = captureCursor(sid);
+        // Compaction can finish ahead of a live pass, even with a shorter transcript.
+        const order = seedOrder ?? ++captureOrder;
+        const policy = [...windowPolicy, host.captureProfile?.(model)];
+        const overlap =
+          prior &&
+          prior.model === modelTag &&
+          isDeepStrictEqual(prior.policy, policy)
+            ? prior
+            : undefined;
+        const latest = captureCursor(sid);
+        // Reopen only the live owner's advance. A compaction that
+        // superseded it keeps its own cursor.
+        const cursor =
+          prior && !overlap && latest.order === prior.order
+            ? prior.cursor
+            : latest;
+        // Compaction may have already captured a failure that arrived
+        // after the live prompt. Use both prompt boundaries for this waiter.
+        const newerSeed =
+          prior && (latest.order ?? 0) > prior.order ? latest : undefined;
+        // Only the same ledger can reuse a lifetime count. Without turn
+        // tracking ordinary passes still need unlisted entries beyond the cap.
+        const currentLedger = session(sid);
+        const sinceCalls = overlap
+          ? Math.max(overlap.calls, newerSeed?.calls ?? 0)
+          : currentLedger.turns === 0
+            ? undefined
+            : cursor.ledger && cursor.ledger.deref() !== currentLedger
+              ? 0
+              : cursor.calls;
+        const reopen = prior && !overlap ? prior.order : undefined;
         let transcript = seeded;
         let msgs = seededMsgs;
         // The array AS READ, before any delta slice: the cursor's fingerprint
         // covers the consumed prefix of that array, not of the window.
         let readMsgs = seededMsgs;
-        // A seeded compaction payload is the pre-compaction window the hook
-        // deliberately handed over (the Compaction Cliff: one round retains 53%
-        // of exact-wording rules), so it is mined whole and the cursor is not
-        // consulted — which also means the cursor advances TO its length, never
-        // past it by the old count.
-        const minedWhole = seededMsgs !== undefined;
-        // True when the context is no longer the array the cursor counted
-        // the offset names a transcript that does not exist, so
-        // the window below is the whole context, mined from the beginning.
+        // A compaction seed is mined whole. Live reads check whether
+        // the current transcript still contains the consumed prefix.
         let deltaRestart = false;
-        if (transcript.length < 200) {
+        if (seedOrder === undefined) {
           msgs = await pass.request.run(() => readTranscript(sid));
           if (bindingChanged()) return;
           readMsgs = msgs;
@@ -756,7 +862,12 @@ export function configureAutoCapture(
           }
         }
         if (captureOnSignal) {
-          let verdict = captureSignalSince(session(sid), cursor.turn);
+          let verdict = captureSignalSince(
+            session(sid),
+            cursor.turn,
+            sinceCalls,
+            reopen,
+          );
           if (
             !verdict.ok &&
             guidedStatementInWindow(
@@ -782,6 +893,23 @@ export function configureAutoCapture(
             return; // nothing durable this window; the cursor does NOT advance
           }
         }
+        const freshEvidence =
+          sinceCalls !== undefined &&
+          hasLateCaptureEvidence(session(sid), sinceCalls);
+        // Late tool evidence may have no new text. Reuse context only
+        // after the signal check so old guidance cannot trigger a pass.
+        if (
+          captureDelta &&
+          !deltaRestart &&
+          overlap &&
+          freshEvidence &&
+          transcript.length < 200
+        ) {
+          msgs = transcriptReplaced(readMsgs, overlap.cursor)
+            ? readMsgs
+            : deltaMessages(readMsgs, overlap.cursor.msgs);
+          transcript = flattenTranscript(msgs);
+        }
         if (transcript.length < 200) {
           // This return used to be silent, and that silence is why a dead
           // auto-capture looked like a working one: "the transcript was too
@@ -803,6 +931,37 @@ export function configureAutoCapture(
           );
           return; // too thin to mine reliably
         }
+        // Compare the unsliced transcript. A newer compaction can
+        // change the shared cursor without changing either live read.
+        const sameRead =
+          prior &&
+          readMsgs &&
+          prior.messages.length === readMsgs.length &&
+          prior.messages.every(
+            (m, i) =>
+              m.role === readMsgs[i].role && m.text === readMsgs[i].text,
+          );
+        if (
+          overlap &&
+          sameRead &&
+          !freshEvidence &&
+          overlap.turn === session(sid).turns
+        ) {
+          pass.consumed = overlap;
+          await recordBestEffort(
+            "auto_capture_skipped",
+            {
+              session: sid,
+              trigger,
+              reason: "overlapping_capture",
+              model: modelTag,
+            },
+            true,
+            sid,
+            captureGate.evidenceContext,
+          );
+          return;
+        }
         // The cross-process seat gate. Every decision above is in-process:
         // this pass can still wait for a seat the OTHER processes of this
         // store root are already using. The key is a CONSTANT — one seat
@@ -814,17 +973,11 @@ export function configureAutoCapture(
         // gate no longer consumes it. Placement is after every skip
         // decision — a deduped, cooled-down, suspended, model-less, or thin
         // pass returns above and cannot consume a slot — and before the
-        // auto_capture_start receipt: the receipt still means exactly one
-        // thing, the pass reached the model call, and a gated pass must not
-        // write it. A deferred pass keeps its window: the cursor advances
-        // only on a completed pass, so the next trigger mines everything
-        // since the last real pass. The condition is the limit alone: the
-        // no-model skip above guarantees a resolved model, and the key does
-        // not read it.
+        // auto_capture_start receipt. A gated pass cannot start preparation
+        // in the adapter or write that receipt. A deferred pass keeps its
+        // window. Only a completed pass advances the cursor for the next
+        // trigger, which mines everything since the last real pass.
         if (captureSeatLimit > 0) {
-          const seatWaitBudgetMs = Math.floor(
-            requestTimeoutMs * SEAT_ADMISSION_WAIT_FRACTION,
-          );
           const admission = await admitCaptureSeat({
             seatKey: GLOBAL_SEAT_KEY,
             limit: captureSeatLimit,
@@ -928,15 +1081,22 @@ export function configureAutoCapture(
         // not `[]`, means "this caller does not know about lessons" and leaves
         // the prompt byte-identical to before; an empty array is a statement
         // that nothing failed, and the prompt says so.
-        const attested = attestedGateFailures(session(sid), cursor.turn).map(
-          (f) =>
-            // Ledger args are raw tool input. A failing
-            // `bun test --token=sk-...` put the credential verbatim into the
-            // ATTESTED FAILURES block — the transcript scrub does not cover
-            // this input. Redact at construction, so the prompt renders the
-            // safe string AND the citation check compares against the same
-            // representation the model was shown (docs/adr/0006).
-            redactSecrets(f.arg ? `${f.cmd} — ${f.arg}` : f.cmd),
+        const promptLedger = session(sid);
+        const { callsTotal, turns } = promptLedger;
+        const evidence = offerEvidence(
+          promptLedger,
+          cursor.turn,
+          sinceCalls,
+          reopen,
+        );
+        const attested = evidence.failures.map((f) =>
+          // Ledger args are raw tool input. A failing
+          // `bun test --token=sk-...` put the credential verbatim into the
+          // ATTESTED FAILURES block — the transcript scrub does not cover
+          // this input. Redact at construction, so the prompt renders the
+          // safe string AND the citation check compares against the same
+          // representation the model was shown (docs/adr/0006).
+          redactSecrets(f.arg ? `${f.cmd} — ${f.arg}` : f.cmd),
         );
         // A lesson citation must copy a COMPLETE displayed field. Substring
         // presence cannot establish that the cited command ran:
@@ -957,18 +1117,16 @@ export function configureAutoCapture(
         }
         // Redact and flatten complete ledger fields before truncating them.
         // The displayed observation is also the exact citation key.
-        const findings = attestedFindings(session(sid), cursor.turn).map(
-          ({ finding, arg }) => ({
-            observation: flattenMemoryText(redactSecrets(finding))
-              .trim()
-              .slice(0, MAX_FINDING_CITATION_CHARS)
-              .trimEnd(),
-            command: flattenMemoryText(redactSecrets(arg ?? ""))
-              .trim()
-              .slice(0, MAX_FINDING_COMMAND_CHARS)
-              .trimEnd(),
-          }),
-        );
+        const findings = evidence.findings.map(({ finding, arg }) => ({
+          observation: flattenMemoryText(redactSecrets(finding))
+            .trim()
+            .slice(0, MAX_FINDING_CITATION_CHARS)
+            .trimEnd(),
+          command: flattenMemoryText(redactSecrets(arg ?? ""))
+            .trim()
+            .slice(0, MAX_FINDING_COMMAND_CHARS)
+            .trimEnd(),
+        }));
         const findingSet = new Set(findings.map((f) => f.observation));
         // Fix-claim verification: whole-field membership keys of every
         // PASS run's recorded arg in this session's ledger. Built once per pass
@@ -994,23 +1152,9 @@ export function configureAutoCapture(
           findings,
         );
         const promptChars = capturePrompt.length;
-        // The receipt that a capture pass began, written SYNCHRONOUSLY at the
-        // last point before the model call — after every skip decision, so a turn
-        // that deliberately skipped (no signal, thin transcript) records
-        // `auto_capture_skipped` and never this line. `auto_capture_start` means
-        // exactly one thing: the pass reached the model call. It must not be
-        // async: an async write here yields the event loop several times and
-        // measurably shrinks the window the model call has to finish before the
-        // host exits. It sits after the context read and the known-rows read on
-        // purpose, so a start line with no `capture_cost` is a pass cut AT the
-        // model call — the state otherwise byte-identical to "disabled" or "ran
-        // and found nothing." The cost of that placement: a pass cut DURING the
-        // context read or the known-rows read, before this line, still leaves no
-        // trace, so that band is silent by design (see the evidence doc). The
-        // write is best-effort: an unwritable evidence log (read-only mount,
-        // foreign owner, ENOSPC) must never abort the pass before its model
-        // call — observability cannot be allowed to cause the loss it exists to
-        // detect.
+        // A capture start records admission. Adapter preflight can still
+        // fail before the first SDK invocation. Keep this synchronous so a
+        // fast host exit cannot preempt the receipt at an extra await.
         const modelSource = modelRef
           ? "explicit"
           : inherited
@@ -1041,20 +1185,33 @@ export function configureAutoCapture(
         // answer is not a refusal either. run() throws nothing but
         // CaptureRequestError outside the callback.
         pass.inProviderCall = true;
-        const text = await pass.request.run((signal) =>
-          generateText({
-            sessionID: sid,
-            model,
-            prompt: capturePrompt,
-            signal,
-            // Undefined unless a valid generateOverrides lock rides the
-            // omitted route: hosts that cannot use it ignore it, hosts that
-            // can translate it to their generation vocabulary.
-            options: captureGenerateOptions,
-          }),
+        const finishInference = observeInference(
+          pass.request.signal,
+          trigger,
+          modelTag,
+          captureGate.evidenceContext ?? captureEvidenceContext(sid),
         );
+        let text: string;
+        try {
+          text = await pass.request.run((signal) =>
+            generateText({
+              sessionID: sid,
+              model,
+              prompt: capturePrompt,
+              signal,
+              // Undefined unless a valid generateOverrides lock rides the
+              // omitted route: hosts that cannot use it ignore it, hosts that
+              // can translate it to their generation vocabulary.
+              options: captureGenerateOptions,
+            }),
+          );
+        } catch (error) {
+          finishInference(false, error);
+          throw error;
+        }
         pass.inProviderCall = false;
         pass.request.finish();
+        const attempt = finishInference(true);
         // bill our own call. `generate.text` resolves to `{ text }` and
         // nothing else — no `usage`, no `tokens` (probed against the running
         // host) — and capture is not part of any session's event stream, so a
@@ -1065,6 +1222,7 @@ export function configureAutoCapture(
         await recordBestEffort(
           "capture_cost",
           {
+            attempt,
             session: sid,
             trigger,
             prompt_chars: promptChars,
@@ -1084,6 +1242,7 @@ export function configureAutoCapture(
         // scanner whether a span closed — a closed span is not an answer
         // (`Draft [analysis].` closes and decodes to nothing).
         let { candidates, decoded } = parseCandidatesDecoded(text, captureMax);
+        let writeFailed = false;
         // Deterministic guided pre-pass (POC, FINDINGS 2026-11-08 §4, option
         // `captureGuidedRules`): the user's own lines decide what is guided —
         // the model phrases it but cannot veto it, and a quote the user never
@@ -1481,6 +1640,7 @@ export function configureAutoCapture(
               { ...captureGate, durable },
             );
           } catch (err) {
+            writeFailed = true;
             // A refused write must not disappear into the hook's fail-soft
             // wrapper. Preserve any earlier gate retirements in the receipt.
             await recordBestEffort(
@@ -1618,26 +1778,37 @@ export function configureAutoCapture(
           captureGate.evidenceContext,
           modelTag,
         );
-        // the window is consumed. Advance when a capture RAN, whatever it
-        // found — zero candidates is an answer, and re-mining an answered
-        // window every turn is precisely the cost this cursor exists to remove.
-        // A skip returns early and leaves the cursor where it was, so the next
-        // signal-bearing turn still mines everything since the last real pass.
+        // Only an already waiting trigger can retry an unusable answer.
+        // Otherwise even a model that always returns prose consumes its window.
+        const handled = decoded && !writeFailed;
+        if (pass.live?.waiters && !handled) return;
+        if (sessionBindingToken(sid) !== binding) return;
+        if (handled) evidence.answered(order);
         if (captureDelta || captureOnSignal) {
-          // A window is consumed by the pass that mined it. A seeded payload or
-          // a replaced transcript IS the whole window, so the cursor becomes its
-          // length; an ordinary delta window sits AFTER what was mined before.
-          const total = !Array.isArray(msgs)
-            ? cursor.msgs
-            : minedWhole || deltaRestart || !captureDelta
-              ? msgs.length
-              : cursor.msgs + msgs.length;
+          // A different model can need its own pass over unchanged text.
+          // Only a changed live read can replace a newer seed's prefix.
+          const preserve = sameRead ? newerSeed : undefined;
+          const total = preserve?.msgs ?? readMsgs?.length ?? cursor.msgs;
           advanceCaptureCursor(
             sid,
             total,
-            turnAtStart,
-            prefixFingerprint(readMsgs, total),
+            Math.max(turnAtStart, preserve?.turn ?? 0),
+            preserve ? preserve.fp : prefixFingerprint(readMsgs, total),
+            order,
+            handled ? callsTotal : undefined,
+            promptLedger,
           );
+        }
+        if (handled && pass.live && readMsgs && modelTag) {
+          pass.consumed = {
+            turn: turns,
+            calls: callsTotal,
+            model: modelTag,
+            messages: readMsgs,
+            policy,
+            order,
+            cursor,
+          };
         }
       }
 

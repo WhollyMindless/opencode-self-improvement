@@ -12,7 +12,7 @@
 // Proves: the estimate sums and windows correctly; a malformed line is skipped
 // rather than guessed; the line is written with its session id even when the
 // reply lands late (the exact race that made a bench read capture as free); the
-// report renders the estimate with its caveat and renders a zero with a reason;
+// report renders the estimate with its caveat and explains missing estimates;
 // and the session's completion tokens appear only when the host reports them.
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync } from "node:fs";
@@ -152,7 +152,7 @@ describe("report rendering", () => {
     expect(r).toContain("3 calls");
   });
 
-  test("a zero says there was no call, which is not the same claim as free", () => {
+  test("missing estimates do not rule out dispatched calls", () => {
     const r = renderMemoryReport({
       ...base,
       status: null,
@@ -167,7 +167,8 @@ describe("report rendering", () => {
         },
       }),
     });
-    expect(r).toContain("capture 0 tok — no capture call in the window");
+    expect(r).toContain("capture token estimate unavailable");
+    expect(r).not.toContain("no capture call");
   });
 
   test("an unread cost is absent, not zero", () => {
@@ -275,12 +276,25 @@ describe("capture bills its own call end-to-end", () => {
     // that stops early sees no line rather than a wrong one.
     expect(evidence().some((f) => f.ev === "capture_cost")).toBe(false);
 
+    const started = evidence().find((f) => f.ev === "inference");
+    expect(started).toMatchObject({
+      trigger: "idle",
+      outcome: "started",
+      selected: "fake/model",
+    });
     release();
     await waitFor(() => evidence().some((f) => f.ev === "capture_cost"), {
       boundMs: 3000,
     });
     const row = evidence().find((f) => f.ev === "capture_cost");
     expect(row?.session).toBe("ses-late");
+    expect(row?.attempt).toBe(started?.attempt);
+    const report = await loaded.tools.memory_status.execute(
+      {},
+      { sessionID: "ses-late", id: "read-status" },
+    );
+    expect(report.content).toContain("1 initiated / 1 completed");
+    expect(report.content).toContain("turn-end · fake/model × 1");
     expect(Number(row?.prompt_chars)).toBeGreaterThan(500);
     expect(Number(row?.text_chars)).toBeGreaterThan(20);
     expect(Number(row?.est_tokens)).toBe(
@@ -291,7 +305,7 @@ describe("capture bills its own call end-to-end", () => {
     await loaded.cleanup();
   });
 
-  test("a capture that throws writes no cost line — nothing was generated", async () => {
+  test("a rejected SDK call has no answer to estimate", async () => {
     const loaded = await loadPlugin(liveRoot, {
       autoCapture: true,
       captureModel: "fake/model",
@@ -349,6 +363,11 @@ describe("capture bills its own call end-to-end", () => {
     }
     release();
     await sleep(150);
+    expect(
+      evidence()
+        .filter((f) => f.ev === "inference")
+        .map((f) => f.outcome),
+    ).toEqual(["started", "timed_out"]);
     expect(evidence().some((f) => f.ev === "capture_cost")).toBe(false);
   });
 });
