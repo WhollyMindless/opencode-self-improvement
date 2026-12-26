@@ -61,7 +61,7 @@ export function parseCaptureOptions(
 ) {
   const entries = new Map<string, Fields>();
   const raw = options?.captureOptions;
-  if (raw === undefined || options?.captureModel !== undefined) return entries;
+  if (raw === undefined) return entries;
   let invalid = !object(raw);
   for (const [ref, vars] of Object.entries(object(raw) ? raw : {})) {
     const slash = ref.indexOf("/");
@@ -85,6 +85,8 @@ export function parseCaptureOptions(
     warn(
       "[opencode-self-improvement] captureOptions: ignored invalid entries or unsupported paths. Expected provider/id keys with sampling objects.",
     );
+  // A pinned model bypasses profiles, even when the entries are valid.
+  if (options?.captureModel !== undefined) entries.clear();
   return entries;
 }
 

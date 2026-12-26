@@ -4,8 +4,8 @@ import { pullScopeFrom } from "../inject/pull.ts";
 
 // Keep the option names here even when a dedicated parser owns the policy.
 export const optionKinds = {
-  injectBudget: "positive",
-  frontierBudget: "positive",
+  injectBudget: "limit",
+  frontierBudget: "limit",
   contradictionSurface: "on",
   notifyBlocked: "on",
   autoCapture: "master",
@@ -13,7 +13,7 @@ export const optionKinds = {
   generateOverrides: "sampling",
   captureOptions: "profiles",
   captureRequestTimeoutMs: "deadline",
-  captureMax: "positive",
+  captureMax: "limit",
   captureOnCompact: "on",
   captureGuidedRules: "off",
   captureOnSignal: "off",
@@ -48,6 +48,14 @@ function suggestion(name: string) {
   return Object.keys(optionKinds).find((key) =>
     closeName(normalized, key.toLowerCase()),
   );
+}
+
+// Preserve existing finite nonzero budgets, including negative caps that
+// suppress injection. Falling back to the default would enable it again.
+function limit(value: unknown) {
+  if (typeof value !== "number" && typeof value !== "string") return;
+  const n = Number(value);
+  return Number.isFinite(n) && n !== 0 ? n : undefined;
 }
 
 function integer(value: unknown) {
@@ -96,16 +104,16 @@ export function checkOptions(raw: Options, invalidProfiles = false) {
           );
         }
         break;
-      case "positive":
-        if (!integer(value)) {
+      case "limit":
+        if (limit(value) === undefined) {
           delete options[key];
           const fallback =
             key === "captureMax"
               ? 3
               : key === "injectBudget"
                 ? injectBudget()
-                : frontierBudget(integer(raw.injectBudget) || injectBudget());
-          warn(key, "must be a positive integer. Using " + fallback + ".");
+                : frontierBudget(limit(raw.injectBudget) ?? injectBudget());
+          warn(key, "must be a finite nonzero number. Using " + fallback + ".");
         }
         break;
       case "count":
@@ -130,6 +138,16 @@ export function checkOptions(raw: Options, invalidProfiles = false) {
             parsed.message.slice(key.length).trim() +
               ". The generate sampling rewrite is off.",
           );
+        } else if (parsed.kind === "lock") {
+          const fields = (value as { options: Record<string, unknown> })
+            .options;
+          if (
+            Object.keys(fields).some((k) => !Object.hasOwn(parsed.sampling, k))
+          )
+            warn(
+              key,
+              "contains invalid or unsupported fields. Only valid sampling fields apply.",
+            );
         }
         break;
       }
@@ -137,7 +155,9 @@ export function checkOptions(raw: Options, invalidProfiles = false) {
         if (invalidProfiles)
           warn(
             key,
-            "contains invalid entries or unsupported paths. Only valid sampling entries apply.",
+            raw.captureModel !== undefined
+              ? "contains invalid entries. The pinned capture model bypasses profiles."
+              : "contains invalid entries or unsupported paths. Only valid sampling entries apply.",
           );
         break;
       case "output":
@@ -151,6 +171,11 @@ export function checkOptions(raw: Options, invalidProfiles = false) {
         break;
     }
   }
+  if (options.autoCapture === false && raw.captureOnCompact === true)
+    warn(
+      "captureOnCompact",
+      "is on but autoCapture is false. Compaction capture stays disabled.",
+    );
   const pullScope = pullScopeFrom(options, (message, option) =>
     warnings.push({ option, message }),
   );

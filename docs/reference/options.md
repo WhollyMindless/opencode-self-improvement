@@ -46,6 +46,11 @@ value such as `"false"` or a close misspelling such as `autocapture` also
 turns capture off, even alongside an explicit enable. Correct the setting and
 restart. Omitting the setting still enables automatic capture.
 
+Use positive whole numbers for `injectBudget`, `frontierBudget` and
+`captureMax`. Existing finite nonzero numbers and numeric strings keep
+their meaning. Zero or an unreadable limit falls back to the configured
+default. A zero seat limit or turn cadence remains an explicit opt-out.
+
 ### Checking automatic capture
 
 Automatic capture can make an extra model call. Set `autoCapture` to

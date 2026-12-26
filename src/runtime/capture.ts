@@ -2061,12 +2061,6 @@ export function configureAutoCapture(
         };
       }
     }
-  } else if (options.captureOnCompact === true) {
-    // autoCapture is the master switch, so an explicit false wins over a
-    // compaction trigger that was never turned off.
-    console.warn(
-      "[opencode-self-improvement] captureOnCompact is on but autoCapture is false; compaction capture stays disabled (autoCapture is the master switch).",
-    );
   }
   return { onCompactCapture, onTurnCapture, cleanup: captureCleanup, settings };
 }

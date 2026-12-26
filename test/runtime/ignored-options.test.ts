@@ -71,6 +71,48 @@ test("valid numeric strings and partial tool lists preserve usable settings", ()
   expect(parsed.warnings.map((w) => w.option)).toEqual(["pullTools"]);
 });
 
+test("a pinned model and disabled master switch do not hide ignored settings", async () => {
+  const warn = spyOn(console, "warn").mockImplementation(() => {});
+  try {
+    const plugin = await loadPlugin(store.root, {
+      autoCapture: false,
+      captureOnCompact: true,
+      captureModel: "fake/model",
+      captureOptions: { malformed: "private" },
+      generateOverrides: {
+        options: { temperature: "private", reasoning_effort: "none" },
+      },
+    });
+    try {
+      const status = await plugin.tool.memory_status!.execute({});
+      const rows = evidence().filter((row) => row.ev === "option_ignored");
+      expect(rows.map((row) => row.option).sort()).toEqual([
+        "captureOnCompact",
+        "captureOptions",
+        "generateOverrides",
+      ]);
+      expect(warn.mock.calls).toHaveLength(3);
+      for (const row of rows) expect(status).toContain(String(row.message));
+      expect(JSON.stringify([rows, warn.mock.calls, status])).not.toContain(
+        "private",
+      );
+      expect(evidence().find((row) => row.ev === "plugin_load")?.capture).toBe(
+        "switch_mismatch",
+      );
+    } finally {
+      await plugin.cleanup();
+    }
+  } finally {
+    warn.mockRestore();
+  }
+});
+
+test("an existing negative injection cap stays disabled", () => {
+  const result = checkOptions({ injectBudget: -1, frontierBudget: "-1" });
+  expect(result.options).toEqual({ injectBudget: -1, frontierBudget: "-1" });
+  expect(result.warnings).toEqual([]);
+});
+
 test("ignored options are reported once without values and don't survive a clean startup", async () => {
   const secret = "do-not-log-this-value";
   const bad = {
