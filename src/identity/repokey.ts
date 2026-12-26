@@ -17,6 +17,8 @@
 // everywhere — which keeps every upgrade non-breaking.
 import { createHash } from "node:crypto";
 import { lstatSync, realpathSync, statSync } from "node:fs";
+import { isAbsolute, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import { runCommandSync } from "../core/runtime/proc.ts";
 import { SESSION_CAP } from "../core/lru.ts";
 
@@ -168,6 +170,54 @@ export function normalizeDirPath(p: string): string {
   return r || "/";
 }
 
+// A local origin is relative to its worktree. Keep hosted URLs and scp
+// syntax on the existing transport-independent path.
+function originIdentity(remote: string, worktree: string): string {
+  let local: string;
+  if (/^file:\/\//i.test(remote)) {
+    try {
+      local = fileURLToPath(remote);
+    } catch {
+      return `local\0${remote}`;
+    }
+  } else if (!isAbsolute(remote) && /^[^/]+:/.test(remote)) {
+    return normalizeRemote(remote);
+  } else {
+    local = resolve(worktree, remote);
+  }
+
+  // A remote can name a Windows network share. Do not make filesystem
+  // requests to it just to derive the repository key.
+  if (process.platform === "win32" && /^[\\/]{2}/.test(local))
+    return normalizeRemote(remote);
+
+  // Preserve old keys on folding filesystems. A case-insensitive leaf can
+  // have case-sensitive parents, so check the entire spelling as well.
+  if (isCaseInsensitivePath(local)) {
+    const actual = statOrNull(local);
+    const folded = statOrNull(local.toLowerCase());
+    const upper = statOrNull(local.toUpperCase());
+    if (
+      actual &&
+      folded &&
+      upper &&
+      actual.dev === folded.dev &&
+      actual.ino === folded.ino &&
+      actual.dev === upper.dev &&
+      actual.ino === upper.ino
+    )
+      return normalizeRemote(remote);
+  }
+  // Namespace BOTH spellings, including the lowercase one. Otherwise the
+  // old shared key would grant one repository access to the other's rows.
+  try {
+    local = realpathSync.native(local);
+  } catch {
+    // An unavailable origin still has a case-preserving absolute path.
+  }
+  return `local\0${local}`;
+}
+
 // Resolve the current repo from any start dir (never throws; a non-git dir
 // simply scopes by the hash of its own normalized path).
 export function resolveRepo(startDir: string): RepoScope {
@@ -176,7 +226,7 @@ export function resolveRepo(startDir: string): RepoScope {
   const remote = git(["git", "remote", "get-url", "origin"], path);
   const key = remote
     ? createHash("sha1")
-        .update(normalizeRemote(remote))
+        .update(originIdentity(remote, path))
         .digest("hex")
         .slice(0, 12)
     : createHash("sha1")
