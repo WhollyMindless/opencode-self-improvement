@@ -70,6 +70,11 @@ announce how long the existing coverage will remain.
 
 `e2e/` boots the **real opencode CLI** against each candidate in a fully isolated instance (fresh config, fresh db, fresh memory store, empty `HOME`) driven by a scripted OpenAI-compatible fake model — no API keys. It covers loading from the source tree and from the packed npm artifact installed runtime-deps-only, plus BDD flows for remember, recall, exact and near duplicates, ungrounded claims, and forget. Needs `opencode` on `PATH` locally, or set `OPENCODE_BIN`. All three terminal smoke jobs run on Ubuntu. The required `test-windows` job runs unit and adapter-package tests.
 
+On `smoke-latest`, the README test also installs the published package in a
+fresh home and checks that OpenCode offers `memory_recall`. To run it locally,
+use `bun test ./test/host/readme-install.test.ts` with the CLI available.
+Without a CLI the test checks only the documented command and package name.
+
 ## The published surface is `package.json`
 
 `exports` is the only import surface other code can reach (`.` → `index.ts`,
