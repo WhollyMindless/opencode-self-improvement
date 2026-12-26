@@ -71,16 +71,9 @@ const childScript = join(here, "seat-gate-child.ts");
 //     dumps show), so no single attempt can ride out a stranded claim.
 //     Coverage of the serialized queue AND one worst-case stranding comes
 //     from the retry window below, not from one long wait.
-//   - CHILD_RETRY_GAP_MS (2500) exceeds the attempt's 2000 ms wait budget
-//     with margin: the product's in-flight suppression covers cadence
-//     passes, so a receipt fired inside the idle-triggered first pass's
-//     resolution could admit a second pass from the same child; the gap
-//     keeps receipts after that pass's wait window. The resolution bound
-//     beyond the wait window is the hold (400 ms) plus the release's
-//     bounded retry (500 ms) — wall-clock bounded, while the receipt gap
-//     stretches with load, so the 2500 ms gap outruns the bound at any
-//     load above ~1.2x, and at nominal the queue ends early enough that
-//     the pass resolves inside the gap. Each child's modelCalls stays 1.
+//   - CHILD_RETRY_GAP_MS (2500) spaces out admission attempts. The child
+//     also waits for the idle pass to settle before sending a retry, since
+//     a slow admission can leave the first call running beyond the gap.
 //   - CHILD_DEADLINE_MS (18000) covers the worst-case sibling admission:
 //     a stranded claim reaps at its TTL (~9000 ms from the holder's
 //     release), and the next receipt lands up to one retry cycle later
@@ -601,6 +594,43 @@ afterEach(async () => {
 });
 
 describe("cross-process seat gate", () => {
+  test.each([
+    { name: "during idle admission", holdMs: 400, timeoutMs: 4000 },
+    { name: "after a request timeout", holdMs: 1000, timeoutMs: 500 },
+  ])(
+    "the child withholds a duplicate retry $name",
+    async ({ holdMs, timeoutMs }) => {
+      const child = spawnChild(root, eventsFile, ctrlDir, {
+        sid: "ses-early-retry",
+        holdMs,
+        timeoutMs,
+        retries: CHILD_RETRIES,
+        retryGapMs: 25,
+        deadlineMs: CHILD_DEADLINE_MS,
+      });
+      const children = [child];
+      const readiness = await waitForReady(children, ctrlDir, READY_BUDGET_MS);
+      await releaseChildren(children, ctrlDir);
+      const results = await allSettledOrTimeout(children, RUNNER_BUDGET_MS);
+      const events = readEvents(eventsFile);
+      dumpSeatGateDiagnostics(
+        children,
+        results,
+        events,
+        peakConcurrency(events),
+        readiness,
+      );
+      expect(readiness[0].ready).toBe(true);
+      expect(results[0].code).toBe(0);
+      expect(childSummary(results[0])).toMatchObject({
+        passDone: true,
+        modelCalls: 1,
+      });
+      expect(events.map((event) => event.ev)).toEqual(["start", "end"]);
+    },
+    45_000,
+  );
+
   test("N=1 keeps three processes on one seat at peak concurrency 1 without dropping a pass", async () => {
     const K = 3;
     const children: ChildHandle[] = [];
@@ -744,13 +774,11 @@ describe("cross-process seat gate", () => {
   }, 45_000);
 
   test("a holder killed mid-model-call frees the seat within the claim TTL, never before", async () => {
-    // The crashed-holder bound: the request timeout is 250 ms here, so the
-    // claim TTL is 250 + 5000 ms. The sibling's admission must land in
-    // [TTL - slack, TTL + retry slack]: before the lower bound the gate
-    // reaped a LIVE claim (the seat runs 2 under real stacking); after
-    // the upper bound the gate is wedged by a dead process.
-    const REQUEST_TIMEOUT_MS = 250;
-    const TTL_MS = REQUEST_TIMEOUT_MS + 5_000;
+    // The holder's 250 ms request timeout sets its claim TTL to 5250 ms.
+    // The interval between model starts includes preparation after admission.
+    // Keep both bounds to catch premature reaping and late recovery.
+    const HOLDER_REQUEST_TIMEOUT_MS = 250;
+    const TTL_MS = HOLDER_REQUEST_TIMEOUT_MS + 5_000;
     // Both children spawn up front; only the release is sequential. The
     // crash holder carries the re-fire window (see the constants): without
     // it its single turn-end pass is one coin flip against the gate db's
@@ -759,7 +787,7 @@ describe("cross-process seat gate", () => {
     const crasher = spawnChild(root, eventsFile, ctrlDir, {
       sid: "ses-crash-holder",
       holdMs: 1_500,
-      timeoutMs: REQUEST_TIMEOUT_MS,
+      timeoutMs: HOLDER_REQUEST_TIMEOUT_MS,
       // Die mid-call: no cleanup, no release, no end event — the claim is
       // orphaned for the TTL to reap.
       crashAfterMs: 50,
@@ -770,7 +798,12 @@ describe("cross-process seat gate", () => {
     const sibling = spawnChild(root, eventsFile, ctrlDir, {
       sid: "ses-retry-sibling",
       holdMs: 100,
-      timeoutMs: REQUEST_TIMEOUT_MS,
+      // Use the contention tests' request budget so the sibling has time
+      // to prepare the model call after admission. Its 2 s admission
+      // budget stays below the orphan's 5.25 s TTL.
+      timeoutMs: 4000,
+      // Under normal scheduling the idle wait and first retry can overlap,
+      // but both finish waiting well before expiry. Later retries serialize.
       retries: 20,
       retryGapMs: 300,
       deadlineMs: 8_000,
@@ -782,6 +815,7 @@ describe("cross-process seat gate", () => {
     // killed, so the sibling's first admission attempt always meets the
     // orphaned claim — the TTL bound's ordering (sibling after crasher)
     // is guaranteed by the harness, not assumed from the spawn schedule.
+    const holderReleasedAt = Date.now();
     await releaseChildren([crasher], ctrlDir);
     // Condition wait — the crash holder's admission event: the start line
     // appended when its model call begins. The wait ends the moment the
@@ -873,6 +907,15 @@ describe("cross-process seat gate", () => {
     );
     expect(summary.passDone).toBe(true);
     expect(summary.modelCalls).toBe(1);
+    expect(summary.modelReturned).toBe(true);
+
+    // Preparation can hide an early admission. If the poller saw a claim,
+    // check its database timestamp against the earliest possible expiry.
+    if (typeof summary.firstClaimAt === "number") {
+      expect(summary.firstClaimAt).toBeGreaterThanOrEqual(
+        holderReleasedAt + TTL_MS,
+      );
+    }
 
     const startB = readEvents(eventsFile).find(
       (e) => e.sid === sibling.sid && e.ev === "start",
