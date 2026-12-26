@@ -20,6 +20,10 @@ import { findingKey } from "./triggers.ts";
  * captured starts at 0 and mines the whole context, which is correct.
  */
 interface Cursor {
+  /** Later successful passes take precedence over late completions. */
+  order?: number;
+  /** Lifetime count when the successful pass built its prompt. */
+  calls?: number;
   /** Message count at the last completed capture. */
   msgs: number;
   /** Turn index at that capture; the signal window is turns after this. */
@@ -87,12 +91,15 @@ export function advanceCaptureCursor(
   msgs: number,
   turn: number,
   fp?: string,
+  order?: number,
+  calls?: number,
 ): void {
+  if (order !== undefined && (cursors.get(sid)?.order ?? 0) > order) return;
   if (cursors.size >= MAX_CURSORS && !cursors.has(sid)) {
     const oldest = cursors.keys().next().value;
     if (oldest !== undefined) cursors.delete(oldest);
   }
-  cursors.set(sid, { msgs, turn, fp });
+  cursors.set(sid, { msgs, turn, fp, order, calls });
 }
 
 export function resetCaptureCursors(): void {
@@ -196,6 +203,21 @@ export interface SignalVerdict {
 
 const EDIT_TOOLS = new Set(["edit", "write", "patch", "multiedit"]);
 
+// A waiting pass can also see calls appended after the owner's prompt
+// in the same turn. Use lifetime counts because the ledger trims its head.
+function inCaptureWindow(
+  s: SessionState,
+  sinceTurn: number,
+  sinceCalls?: number,
+) {
+  if (sinceCalls === undefined)
+    return (call: SessionState["calls"][number]) =>
+      (call.turn ?? 0) > sinceTurn;
+  const firstNew = s.calls.length - (s.callsTotal - sinceCalls);
+  return (_call: SessionState["calls"][number], index: number) =>
+    index >= firstNew;
+}
+
 /**
  * Did this session produce anything durable since the last capture?
  *
@@ -221,13 +243,33 @@ const EDIT_TOOLS = new Set(["edit", "write", "patch", "multiedit"]);
 export function captureSignalSince(
   s: SessionState,
   sinceTurn: number,
+  sinceCalls?: number,
 ): SignalVerdict {
   // Turn tracking never ran (no session.prompt observed), so the window is
   // meaningless rather than empty. Capture: a policy that silently stops
   // storing is the failure mode this file exists to avoid, and this is the
   // one case where "no evidence" does not mean "nothing happened".
   if (s.turns === 0) return { ok: true, why: "no-turn-tracking" };
-  const inWindow = s.calls.filter((c) => (c.turn ?? 0) > sinceTurn);
+  return signalFromCalls(s, sinceTurn, sinceCalls);
+}
+
+// A late read alone contributes nothing to the prompt. Even without
+// turn tracking the owner's call count gives us an exact lower bound.
+export function hasLateCaptureEvidence(s: SessionState, sinceCalls: number) {
+  return (
+    s.callsTotal > sinceCalls &&
+    (signalFromCalls(s, s.turns, sinceCalls).ok ||
+      attestedFindings(s, s.turns, sinceCalls).length > 0)
+  );
+}
+
+function signalFromCalls(
+  s: SessionState,
+  sinceTurn: number,
+  sinceCalls?: number,
+): SignalVerdict {
+  const includes = inCaptureWindow(s, sinceTurn, sinceCalls);
+  const inWindow = s.calls.filter(includes);
   if (inWindow.some((c) => EDIT_TOOLS.has(c.tool)))
     return { ok: true, why: "edited" };
   const gates = inWindow.filter((c) => c.gateCheck);
@@ -242,8 +284,8 @@ export function captureSignalSince(
   const passedBefore = new Set(
     s.calls
       .filter(
-        (c) =>
-          (c.turn ?? 0) <= sinceTurn &&
+        (c, i) =>
+          !includes(c, i) &&
           c.status === "PASS" &&
           (c.tool === "bash" || c.tool === "shell"),
       )
@@ -258,7 +300,7 @@ export function captureSignalSince(
     )
   )
     return { ok: true, why: "newCommandPassed" };
-  if (attestedGateFailures(s, sinceTurn).length)
+  if (attestedGateFailures(s, sinceTurn, sinceCalls).length)
     return { ok: true, why: "gateUnrecovered" };
   // The window is real and held tool calls, none of them durable: reads,
   // greps, a repeated command. Skip, and leave the cursor alone so the next
@@ -294,11 +336,13 @@ export function captureSignalSince(
 export function attestedGateFailures(
   s: SessionState,
   sinceTurn: number,
+  sinceCalls?: number,
 ): { cmd: string; arg?: string }[] {
   // Same reasoning as captureSignalSince: with no turn tracking the window is
   // meaningless rather than empty, and a policy that quietly stops reporting
   // failures is the failure mode this file exists to avoid.
-  const tracked = s.turns > 0;
+  const tracked = s.turns > 0 || sinceCalls !== undefined;
+  const includes = inCaptureWindow(s, sinceTurn, sinceCalls);
   const out: { cmd: string; arg?: string }[] = [];
   // Ledger order, not timestamps: `calls` is append-only, which is what
   // captureSignalSince relies on for the same FAIL-then-PASS question, and it
@@ -306,7 +350,7 @@ export function attestedGateFailures(
   s.calls.forEach((c, i) => {
     if (!c.gateCheck || c.status !== "FAIL" || !c.cmd) return;
     if (answeredEvidence.has(c)) return;
-    if (tracked && (c.turn ?? 0) <= sinceTurn) return;
+    if (tracked && !includes(c, i)) return;
     if (out.some((f) => f.cmd === c.cmd)) return;
     if (out.length >= 8) return;
     const recovered = s.calls
@@ -335,18 +379,20 @@ export function attestedGateFailures(
 export function attestedFindings(
   s: SessionState,
   sinceTurn: number,
+  sinceCalls?: number,
 ): { finding: string; arg?: string }[] {
   // Same reasoning as attestedGateFailures: with no turn tracking the window
   // is meaningless rather than empty, and a policy that quietly stops
   // reporting observations is the failure mode this file exists to avoid.
-  const tracked = s.turns > 0;
+  const tracked = s.turns > 0 || sinceCalls !== undefined;
+  const includes = inCaptureWindow(s, sinceTurn, sinceCalls);
   const out: { finding: string; arg?: string }[] = [];
   const seen = new Set<string>();
   // Ledger order, not timestamps: `calls` is append-only, the same contract
   // attestedGateFailures relies on for ordering.
-  s.calls.forEach((c) => {
+  s.calls.forEach((c, i) => {
     if (!c.findings?.length) return;
-    if (tracked && (c.turn ?? 0) <= sinceTurn) return;
+    if (tracked && !includes(c, i)) return;
     for (const f of c.findings) {
       if (out.length >= 8) return;
       if (answeredEvidence.has(f)) continue;
@@ -370,9 +416,13 @@ export function attestedFindings(
  * only for a readable answer. A pass that timed out, was refused or never
  * decoded taught the store nothing, so its evidence must be offered again.
  */
-export function offerEvidence(s: SessionState, sinceTurn: number) {
-  const failures = attestedGateFailures(s, sinceTurn);
-  const findings = attestedFindings(s, sinceTurn);
+export function offerEvidence(
+  s: SessionState,
+  sinceTurn: number,
+  sinceCalls?: number,
+) {
+  const failures = attestedGateFailures(s, sinceTurn, sinceCalls);
+  const findings = attestedFindings(s, sinceTurn, sinceCalls);
   const commands = new Set(failures.map((f) => f.cmd));
   const recorded = s.calls.flatMap((c) => c.findings ?? []);
   const listed = new Set(findings.map((f) => f.finding));
