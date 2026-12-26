@@ -21,6 +21,8 @@ export interface MemoryHost {
 export interface MemorySetupOptions {
   directory?: string;
   options?: Record<string, unknown>;
+  /** The host ignored one or more provider-specific sampling entries. */
+  invalidCaptureOptions?: boolean;
 }
 
 export interface MemoryRuntime {

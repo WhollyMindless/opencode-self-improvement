@@ -177,9 +177,9 @@ describe("shared runtime initialization", () => {
     });
     await expect(
       setupMemory(d.host, {
-        options: { captureMax: Symbol("invalid number") },
+        options: { captureRequestTimeoutMs: 0 },
       }),
-    ).rejects.toThrow(TypeError);
+    ).rejects.toThrow("captureRequestTimeoutMs must be a positive integer");
     expect(disposed).toBe(1);
   });
 

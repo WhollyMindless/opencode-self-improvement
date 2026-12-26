@@ -107,25 +107,31 @@ export const register: ToolRegister = (editor, deps) => {
         store.captureCost = harnessActivity.total.capture;
         const harness = currentHarness();
         return {
-          content: renderMemoryReport({
-            status,
-            harnessActivity,
-            store,
-            blocked: await blockedRecent(6, reportReader, sid),
-            quarantined: act
-              .filter((m) => isVisibleTo(m, reportReader) && isQuarantined(m))
-              .map((m) => ({ ts: m.ts, patterns: quarantineReasons(m) })),
-            // capture state read from the same evidence window, so the
-            // chat surface distinguishes off / misconfigured / inert / alive.
-            captureHarness: harness,
-            capture:
-              harnessActivity.harnesses.find(
-                (group) => group.harness === harness,
-              )?.captureHealth ?? captureHealth([], days, now),
-            // Lost evidence writes cannot report themselves through the log, so
-            // this one number comes from this process instead.
-            evidence: droppedEvidenceWrites(),
-          }),
+          content:
+            (deps.optionWarnings?.length
+              ? "IGNORED OPTIONS AT STARTUP\n" +
+                deps.optionWarnings.join("\n") +
+                "\n\n"
+              : "") +
+            renderMemoryReport({
+              status,
+              harnessActivity,
+              store,
+              blocked: await blockedRecent(6, reportReader, sid),
+              quarantined: act
+                .filter((m) => isVisibleTo(m, reportReader) && isQuarantined(m))
+                .map((m) => ({ ts: m.ts, patterns: quarantineReasons(m) })),
+              // capture state read from the same evidence window, so the
+              // chat surface distinguishes off / misconfigured / inert / alive.
+              captureHarness: harness,
+              capture:
+                harnessActivity.harnesses.find(
+                  (group) => group.harness === harness,
+                )?.captureHealth ?? captureHealth([], days, now),
+              // Lost evidence writes cannot report themselves through the log, so
+              // this one number comes from this process instead.
+              evidence: droppedEvidenceWrites(),
+            }),
         };
       },
     }),
