@@ -90,7 +90,7 @@ describe("self-metrics through the tool", () => {
       );
       expect(report).toContain("capture lag p50 4.2 s / p95 4.2 s");
       expect(report).toContain("capture ~100 tok est. over 1 call (");
-      expect(report).toContain("observed captures 1; ~100 tokens");
+      expect(report).toContain("capture estimates 1; ~100 tokens");
     } finally {
       await p.cleanup();
     }
