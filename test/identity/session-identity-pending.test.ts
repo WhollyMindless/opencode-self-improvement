@@ -442,6 +442,145 @@ describe("pending session identity", () => {
     expect(sessionDir(sid)).toBe(a);
   });
 
+  test("callers waiting at registration ask each lookup once more at most", async () => {
+    const sid = "ses-once-more";
+    const early = parked(undefined);
+    const stalled = parked(b);
+    let transcripts = 0;
+    let rows = 0;
+    const port: Port = {
+      async fromTranscript() {
+        transcripts++;
+        if (transcripts === 1) return early.value;
+        return transcripts === 2 ? undefined : stalled.value;
+      },
+      async fromSession() {
+        rows++;
+        return b;
+      },
+    };
+    const identity = createSessionContext(port, {
+      instanceDir: a,
+      liveRoot: a,
+    });
+    const callers = [1, 2, 3].map(() =>
+      track(identity.bindSessionIdentity(sid)),
+    );
+    await early.started;
+    identity.useRegisteredDirectories(port);
+    callers.push(track(identity.bindSessionIdentity(sid)));
+    early.release();
+    await Promise.all(callers);
+    expect([transcripts, rows]).toEqual([2, 1]);
+    expect(sessionDirFirm(sid)).toBe(b);
+  });
+
+  test("a caller waiting on a row asks the transcript again before the row", async () => {
+    const sid = "ses-transcript-first";
+    const row = parked(undefined);
+    const stalled = parked(undefined);
+    let known: string | undefined;
+    let rows = 0;
+    const port: Port = {
+      fromTranscript: async () => known,
+      fromSession: async () => (rows++ ? stalled : row).value,
+    };
+    const identity = createSessionContext(port, {
+      instanceDir: a,
+      liveRoot: a,
+    });
+    const event = track(identity.bindSessionFromApi(sid));
+    const caller = track(identity.bindSessionIdentity(sid));
+    await row.started;
+    await nextTurn();
+    known = b;
+    identity.useRegisteredDirectories(port);
+    row.release();
+    await Promise.all([event, caller]);
+    expect(rows).toBe(1);
+    expect(sessionDirFirm(sid)).toBe(b);
+  });
+
+  test("an event after registration asks again when the lookup it joined missed", async () => {
+    const sid = "ses-event-joined";
+    const early = parked(undefined);
+    let rows = 0;
+    const port: Port = {
+      fromSession: async () => (rows++ ? b : early.value),
+    };
+    const identity = createSessionContext(port, {
+      instanceDir: a,
+      liveRoot: a,
+    });
+    const first = track(identity.bindSessionFromApi(sid));
+    await early.started;
+    identity.useRegisteredDirectories(port);
+    const second = track(identity.bindSessionFromApi(sid));
+    early.release();
+    await Promise.all([first, second]);
+    expect(sessionDirFirm(sid)).toBe(b);
+  });
+
+  test("a lookup requested just before registration is not repeated", async () => {
+    let calls = 0;
+    const port: Port = {
+      async fromSession() {
+        calls++;
+        return b;
+      },
+    };
+    const identity = createSessionContext(port, {
+      instanceDir: a,
+      liveRoot: a,
+    });
+    const event = track(identity.bindSessionFromApi("ses-just-before"));
+    identity.useRegisteredDirectories(port);
+    await Promise.all([event, identity.bindSessionFromApi("ses-just-before")]);
+    expect(calls).toBe(1);
+    expect(sessionDirFirm("ses-just-before")).toBe(b);
+  });
+
+  test("a replaced method's answer stands in until the replacement is asked", async () => {
+    const sid = "ses-stand-in";
+    const old = parked(b);
+    const port: Port = { fromSession: async () => old.value };
+    const identity = createSessionContext(port, {
+      instanceDir: a,
+      liveRoot: a,
+    });
+    const event = track(identity.bindSessionFromApi(sid));
+    await old.started;
+    let asked = 0;
+    port.fromSession = async () => {
+      asked++;
+      return a;
+    };
+    identity.useRegisteredDirectories(port);
+    old.release();
+    await event;
+    // Capture may write before any prompt asks the replacement.
+    expect(sessionDir(sid)).toBe(b);
+    expect(sessionDirFirm(sid)).toBeUndefined();
+    await identity.bindSessionIdentity(sid);
+    expect(asked).toBe(1);
+    expect(sessionDirFirm(sid)).toBe(a);
+  });
+
+  test("a replaced port's late answer is not even a guess", async () => {
+    const sid = "ses-old-port";
+    const old = parked(b);
+    const identity = createSessionContext(
+      { fromSession: async () => old.value },
+      { instanceDir: a, liveRoot: a },
+    );
+    const event = track(identity.bindSessionFromApi(sid));
+    await old.started;
+    identity.useRegisteredDirectories({ fromSession: async () => undefined });
+    old.release();
+    await event;
+    expect(sessionDir(sid)).toBeUndefined();
+  });
+
   test("a port that builds a new function on every read still answers", async () => {
     const early = parked(b);
     let calls = 0;

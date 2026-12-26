@@ -118,7 +118,7 @@ export function createSessionContext(
     pending: Map<string, Lookup>,
     method: keyof SessionDirectories,
     sid: string,
-  ): Promise<void> {
+  ): Lookup {
     const source = directories;
     let read: SessionDirectories[typeof method] | null = null;
     const lookup: Lookup = {
@@ -131,13 +131,12 @@ export function createSessionContext(
         try {
           read = source[method];
           const dir = await read?.call(source, sid);
-          // A method the host replaced during registration no longer speaks
-          // for the session; its replacement is asked instead.
-          if (
-            dir !== undefined &&
-            (lookup.started === epoch || lookup.current())
-          )
+          if (dir === undefined) return;
+          if (lookup.started === epoch || lookup.current())
             rememberSessionDir(sid, dir);
+          // A method the host replaced during registration no longer speaks for
+          // the session. Its answer is a guess until the replacement is asked.
+          else if (source === directories) bindSessionProvisional(sid, dir);
         } catch {
           // no lookup on this host, or an unknown session: stay unbound
         } finally {
@@ -146,18 +145,17 @@ export function createSessionContext(
       }),
     };
     pending.set(sid, lookup);
-    return lookup.done;
+    return lookup;
   }
   const messageBindings = new Map<string, Lookup>();
-  async function bindSessionFromMessages(
-    sid: string | undefined,
-  ): Promise<void> {
-    if (!sid || sid === "?" || sessionDirFirm(sid)) return;
-    const pending = messageBindings.get(sid);
-    if (!pending) return lookUp(messageBindings, "fromTranscript", sid);
-    await pending.done;
-    // A miss from before registration returned says nothing about the host now.
-    if (pending.started !== epoch) return bindSessionFromMessages(sid);
+  // Both readers resolve to the epoch their answer belongs to. A read that was
+  // pending at registration belongs to the epoch before it.
+  async function askTranscript(sid: string): Promise<number> {
+    const lookup =
+      messageBindings.get(sid) ??
+      lookUp(messageBindings, "fromTranscript", sid);
+    await lookup.done;
+    return lookup.started;
   }
 
   // Serve-host reality (recorded on 2.1.4 `serve --service`): the plugin
@@ -183,20 +181,26 @@ export function createSessionContext(
         if (!lookup.current()) pending.delete(sid);
   }
 
-  async function bindSessionFromApi(sid: string | undefined): Promise<void> {
-    if (!sid || sid === "?" || sessionDirFirm(sid)) return;
+  async function askRow(sid: string): Promise<number> {
     // An event may already be fetching this row. Join it before consulting
     // the completed-attempt cache, which also records attempts still in flight.
-    const pending = apiBindings.get(sid);
-    if (pending) {
-      await pending.done;
-      if (pending.started !== epoch) return bindSessionFromApi(sid);
-      return;
+    let lookup = apiBindings.get(sid);
+    if (!lookup) {
+      if (apiBindTried.has(sid)) return epoch;
+      apiBindTried.add(sid);
+      apiBindOrder.touch(sid);
+      lookup = lookUp(apiBindings, "fromSession", sid);
     }
-    if (apiBindTried.has(sid)) return;
-    apiBindTried.add(sid);
-    apiBindOrder.touch(sid);
-    return lookUp(apiBindings, "fromSession", sid);
+    await lookup.done;
+    return lookup.started;
+  }
+
+  async function bindSessionFromApi(sid: string | undefined): Promise<void> {
+    if (!sid || sid === "?" || sessionDirFirm(sid)) return;
+    const started = epoch;
+    const asked = await askRow(sid);
+    // Joined a read from before registration, which found nothing.
+    if (asked < started && !sessionDirFirm(sid)) await askRow(sid);
   }
 
   // Identity must resolve BEFORE a row is stamped or a read is partitioned:
@@ -207,11 +211,15 @@ export function createSessionContext(
   // scope of whoever loaded last (multi-setup residue).
   async function bindSessionIdentity(sid: string | undefined): Promise<void> {
     if (!sid || sid === "?" || sessionDirFirm(sid)) return;
-    const started = epoch;
-    await bindSessionFromMessages(sid);
-    if (started !== epoch) return bindSessionIdentity(sid);
-    if (!sessionDirFirm(sid)) await bindSessionFromApi(sid);
-    if (started !== epoch) return bindSessionIdentity(sid);
+    // Registration can return while either is pending. Ask the transcript, then
+    // the row, until both have answered for the host as it is now.
+    let transcript = -1;
+    let row = -1;
+    while (!sessionDirFirm(sid)) {
+      if (transcript !== epoch) transcript = await askTranscript(sid);
+      else if (row !== epoch) row = await askRow(sid);
+      else break;
+    }
     bindSessionProvisional(sid, instanceDir);
   }
 
