@@ -53,7 +53,8 @@ export function rowsPerDay(
  * Capture latency from `capture_lag` evidence lines: how stale the newest
  * message was when the capture model was asked. Lag-less lines (a session with
  * no timestamped message) are counted in `n` only through their outcome, never
- * as a zero lag.
+ * as a zero lag. The standalone helper accepts undated lines. Status requires
+ * a valid timestamp within the reporting window.
  */
 export function captureLag(
   lines: string[],
@@ -137,6 +138,7 @@ export function captureCost(
     source: "estimate",
   };
   const seen = new Set<string>();
+  const attempts = new Set<string>();
   for (const line of lines) {
     const f = parseLine(line);
     if (!f || f.ev !== "capture_cost") continue;
@@ -148,6 +150,11 @@ export function captureCost(
     const chars =
       typeof raw === "string" && raw.trim() !== "" ? Number(raw) : Number.NaN;
     if (!Number.isFinite(chars) || chars < 0) continue;
+    if (typeof f.attempt === "string" && f.attempt) {
+      const key = `${recordedHarness(f.harness)}\0${f.attempt}`;
+      if (attempts.has(key)) continue;
+      attempts.add(key);
+    }
     out.calls++;
     out.promptChars += chars;
     out.textChars += Number(f.text_chars) || 0;
@@ -214,7 +221,7 @@ export interface CaptureHealth {
    */
   lastExecuted: string | null;
   /**
-   * Newest `auto_capture_start` receipt: a pass reached the model call. It is
+   * Newest `auto_capture_start` receipt: a pass reached adapter preparation. It is
    * written only after every skip decision, so a deliberate skip never sets it.
    * A start with no `capture_cost` means completion was unobserved — a different
    * fact from a deliberate skip (`auto_capture_skipped`, no start line) and from

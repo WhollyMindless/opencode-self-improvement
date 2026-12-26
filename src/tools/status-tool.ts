@@ -97,7 +97,7 @@ export const register: ToolRegister = (editor, deps) => {
           unmeasured: scan.unmeasured.length,
         };
         const harnessActivity = summarizeHarnessActivity(
-          evidenceLines,
+          { lines: evidenceLines, reader: detailReader, sid },
           await readLines(hitsFile()),
           days,
           now,

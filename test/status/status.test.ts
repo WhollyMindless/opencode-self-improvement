@@ -942,7 +942,7 @@ describe("captureHealth arrival receipts", () => {
           nowMs,
         ),
       )[0],
-    ).toContain("reached the model call");
+    ).toContain("reached adapter preparation");
   });
 
   test("a store with no seen lines renders the pre-receipt verdicts exactly", () => {
@@ -959,7 +959,7 @@ describe("captureHealth arrival receipts", () => {
     expect(
       captureLines(captureHealth([heartbeat, start(at(2))], 30, nowMs)),
     ).toEqual([
-      "  auto-capture: ARMED — a pass reached the model call but recorded no verdict; the turn-end event arrived and the pass did not complete.",
+      "  auto-capture: ARMED — a pass reached adapter preparation but recorded no capture outcome.",
     ]);
   });
 });
@@ -1042,7 +1042,7 @@ describe("captureHealth cut-pass reporting", () => {
     expect(h.cutPasses).toBe(1);
     const lines = captureLines(h);
     expect(lines).toEqual([
-      "  auto-capture: ARMED — a pass reached the model call but recorded no verdict; the turn-end event arrived and the pass did not complete.",
+      "  auto-capture: ARMED — a pass reached adapter preparation but recorded no capture outcome.",
     ]);
     expect(lines.join("\n")).not.toMatch(/cut pass/i);
   });
