@@ -39,12 +39,13 @@ file. Initialization refuses to overwrite one. A normal check only reads it.
 If changing fixtures and plugin code together, commit the fixtures first
 and initialize on that commit. An interrupted acceptance may leave a `.tmp`
 beside the baseline. Confirm no other writer is running before removing it.
-Synthetic stores and repositories are temporary. No model or network is needed.
+Synthetic stores and repositories are temporary. Workers ignore local
+`OPENCODE_MEMORY_*` overrides and dotenv files. No model or network is needed.
 
 | Case | Timed work | Minimum increase |
 | --- | --- | --- |
 | `write-limit` | Reject a million characters with evidence | 0.25 ms |
-| `scanner-limit` | 100,000 pairs of path and call scans over the cap | 0.25 ms |
+| `scanner-limit` | 300,000 pairs of path and call scans over the cap | 0.25 ms |
 | `write` | Promote five calls against 300 sources, 5,000 dependency files and 20 notes | 2 ms |
 | `rotation` | Record a repeated tool outcome across ledger rotation | 1 ms |
 | `supersede` | Retire one row in a 30-day, 300-row store (#215) | 1 ms |

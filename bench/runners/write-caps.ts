@@ -35,7 +35,7 @@ try {
     hasGateCheck: true,
     trusted: true,
   };
-  const probe = "src/main.ts app.run()";
+  const probe = "src/main.ts app.run()".padEnd(10_000);
   if (
     extractPathRefs(probe)[0] !== "src/main.ts" ||
     extractCallForms(probe)[0]?.symbol !== "app.run"
@@ -58,10 +58,12 @@ try {
     if (out.action !== "blocked" || out.reason !== "content_too_long")
       throw new Error("Expected gate to reject oversized content");
     if (i >= 3) gate.push(elapsed);
-
+  }
+  // Mixing this allocation-heavy loop with awaited writes destabilizes both.
+  for (let i = 0; i < 23; i++) {
     const scanStart = performance.now();
     let matches = 0;
-    for (let j = 0; j < (suite ? 100_000 : 1) && !matches; j++)
+    for (let j = 0; j < (suite ? 300_000 : 1) && !matches; j++)
       matches += extractPathRefs(input).length + extractCallForms(input).length;
     const scanElapsed = performance.now() - scanStart;
     if (matches) throw new Error("Expected scanners to skip oversized content");

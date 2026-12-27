@@ -64,11 +64,21 @@ function identity() {
   ].join("/");
 }
 function run(file: string) {
-  const child = Bun.spawnSync([process.execPath, file, "--samples"], {
-    stderr: "inherit",
-    timeout: 120_000,
-    stdout: "pipe",
-  });
+  // Measure the default behavior even when a contributor has local overrides.
+  const env = { ...process.env };
+  for (const key of Object.keys(env))
+    if (/^OPENCODE_MEMORY_/i.test(key)) delete env[key];
+  const child = Bun.spawnSync(
+    [process.execPath, "--no-env-file", file, "--samples"],
+    {
+      env,
+      stderr: "inherit",
+      timeout: 120_000,
+      stdout: "pipe",
+    },
+  );
+  if (child.exitedDueToTimeout)
+    throw new Error(`${file} exceeded the 120 second limit`);
   if (!child.success)
     throw new Error(`${file} failed\n${child.stdout.toString()}`);
   return child.stdout.toString();
@@ -184,8 +194,10 @@ function main() {
       if (readFileSync(path, "utf8") !== raw)
         throw new Error("Baseline changed during measurement");
       renameSync(temp, path);
-    } finally {
+    } catch (error) {
+      // A successful rename releases the path for the next writer.
       rmSync(temp, { force: true });
+      throw error;
     }
   }
   console.log("Recorded", Object.keys(changes).join(", "), commit, mode.reason);
