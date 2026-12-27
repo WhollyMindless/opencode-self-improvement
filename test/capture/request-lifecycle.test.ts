@@ -29,14 +29,13 @@ for (const ending of ["request_timeout", "host_cancelled"] as const) {
       directory: store.root,
       options: {
         autoCapture: true,
-        captureRequestTimeoutMs: ending === "request_timeout" ? 1000 : 10_000,
+        captureRequestTimeoutMs: 1000,
       },
     });
     h.transcripts.set(ending, transcript);
     await h.start();
     const held = h.generation.pause("never answering provider");
-    const deadline =
-      ending === "request_timeout" ? holdCaptureDeadline(1000) : undefined;
+    const deadline = holdCaptureDeadline(1000);
     try {
       const turn = h.turnEnd(ending);
       await held.entered;
@@ -44,7 +43,7 @@ for (const ending of ["request_timeout", "host_cancelled"] as const) {
       expect(signal.aborted).toBe(false);
       const aborted = Promise.withResolvers<void>();
       signal.addEventListener("abort", () => aborted.resolve(), { once: true });
-      if (deadline) deadline.expire();
+      if (ending === "request_timeout") deadline.expire();
       else h.captureCancellation.abort();
       await checkpoint("provider abort", aborted.promise);
       await turn;
@@ -76,7 +75,7 @@ for (const ending of ["request_timeout", "host_cancelled"] as const) {
       expect(await loadAll()).toEqual([]);
       expect(readEvidenceLog()).toEqual(evidence);
     } finally {
-      deadline?.restore();
+      deadline.restore();
       await h.close();
     }
   });
@@ -96,6 +95,11 @@ test("expiry during a transcript read refuses capture before generation", async 
     deadline.expire();
     await turn;
     const evidence = readEvidenceLog();
+    expect(
+      evidence.filter(
+        (l) => l.ev === "auto_capture_start" || l.ev === "auto_capture_finish",
+      ),
+    ).toEqual([]);
     expect(
       evidence
         .filter((l) => l.ev === "auto_capture_refused")

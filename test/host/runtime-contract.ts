@@ -6,6 +6,7 @@ import { hitsFile } from "../../src/telemetry/ledger.ts";
 import { parseLine } from "../../src/core/logfmt/format.ts";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
+import { setImmediate } from "node:timers/promises";
 import type { LifecycleHandlers } from "../../src/host/lifecycle.ts";
 import type { MemorySetupOptions } from "../../src/host/runtime.ts";
 import type { TestHost } from "../simulator/host.ts";
@@ -345,6 +346,10 @@ export function runtimeHostContract(
       turn = d.turnEnd("capture");
       await model.entered;
       const cleanup = d.dispose();
+      // Disposal must still be waiting for the held request after a full turn.
+      expect(
+        await Promise.race([cleanup.then(() => true), setImmediate(false)]),
+      ).toBe(false);
       deadline.expire();
       await cleanup;
     } finally {
@@ -365,6 +370,8 @@ export function runtimeHostContract(
       ]),
     );
     await turn;
+    // Let the released provider's promise chain settle before inspecting the store.
+    await setImmediate();
     expect(await loadAll()).toEqual([]);
     expect(await d.request("late", QUERY)).toBe("");
     await d.emit("compact", { sessionID: "capture", transcript: undefined });
