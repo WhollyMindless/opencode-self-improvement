@@ -17,6 +17,7 @@ import type { Memory } from "../store/model/memory.ts";
 import { isActive } from "../store/model/predicates.ts";
 import { isVisibleTo, readerFromSid } from "../store/model/visibility.ts";
 import { redactSecrets } from "../store/secrets.ts";
+import { refuseCredentialOnly } from "./credential-only.ts";
 import type { ToolRegister } from "./deps.ts";
 import { UpdateArgs, validated } from "./schema.ts";
 
@@ -39,6 +40,8 @@ export const register: ToolRegister = (editor, deps) => {
         await bindSessionIdentity(sid);
         const ownerless = ownerlessWriter(sid);
         if (ownerless) return await refuseOwnerlessWrite(ownerless, "update");
+        const refusal = refuseCredentialOnly(args.content, sid);
+        if (refusal) return refusal;
         const reader = readerFromSid(sid);
         const updateGate = gateContext(sid);
         // The whole update — resolve, gate, supersede — runs under one

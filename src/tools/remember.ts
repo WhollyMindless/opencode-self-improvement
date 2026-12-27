@@ -7,6 +7,7 @@ import type { WriteCandidate } from "../gate/gate.ts";
 import { RememberArgs, validated } from "./schema.ts";
 import { nonCaptureTags } from "../core/guidance.ts";
 import { USER_STATED_TAG } from "../core/tags.ts";
+import { refuseCredentialOnly } from "./credential-only.ts";
 
 export const register: ToolRegister = (editor, deps) => {
   const {
@@ -48,6 +49,8 @@ export const register: ToolRegister = (editor, deps) => {
           if (ownerless)
             return await refuseOwnerlessWrite(ownerless, "remember");
         }
+        const refusal = refuseCredentialOnly(args.content, sid);
+        if (refusal) return refusal;
         const outcome = await runWriteGate(candidate, {
           ...gateContext(sid),
           // Only this entry point holds the volatile map; a session-flagged

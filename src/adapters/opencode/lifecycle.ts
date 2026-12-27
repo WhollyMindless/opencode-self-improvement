@@ -247,6 +247,7 @@ export function createOpenCodeLifecycle(
                   console.warn(
                     "[opencode-self-improvement] capture sampling skipped for AWS-signed requests.",
                   );
+                  handlers.samplingWarning?.("signed_request");
                 }
                 return;
               }
@@ -281,6 +282,7 @@ export function createOpenCodeLifecycle(
           console.warn(
             `[opencode-self-improvement] generateOverrides/captureOptions: http.request hook registration failed, the generate sampling rewrite is off: ${error instanceof Error ? error.message : String(error)}`,
           );
+          handlers.samplingWarning?.("registration_failed");
         }
       }
       if (ctx.event?.subscribe) {
