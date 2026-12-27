@@ -1,5 +1,5 @@
 // Local diagnostic: bun run bench:write-caps. The gate includes evidence I/O.
-// Time only the calls, with one warm-up and no pass/fail latency threshold.
+// Time only the calls, with three warm-ups and no pass/fail latency threshold.
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -35,27 +35,40 @@ try {
     hasGateCheck: true,
     trusted: true,
   };
-  const input = "A".repeat(200_000);
+  const probe = "src/main.ts app.run()";
+  if (
+    extractPathRefs(probe)[0] !== "src/main.ts" ||
+    extractCallForms(probe)[0]?.symbol !== "app.run"
+  )
+    throw new Error("Expected scanners to recognize control");
+  const input = probe.padEnd(200_000, "A");
+  const suite = process.argv.includes("--samples");
   const gate: number[] = [];
   const scanners: number[] = [];
-  for (let i = 0; i < 21; i++) {
+  for (let i = 0; i < 23; i++) {
     const start = performance.now();
     const out = await runWriteGate(candidate, ctx);
     const elapsed = performance.now() - start;
     if (out.action !== "blocked" || out.reason !== "content_too_long")
       throw new Error("Expected gate to reject oversized content");
-    if (i > 0) gate.push(elapsed);
+    if (i >= 3) gate.push(elapsed);
 
     const scanStart = performance.now();
-    const paths = extractPathRefs(input);
-    const calls = extractCallForms(input);
+    let matches = 0;
+    for (let j = 0; j < (suite ? 10000 : 1); j++)
+      matches += extractPathRefs(input).length + extractCallForms(input).length;
     const scanElapsed = performance.now() - scanStart;
-    if (paths.length || calls.length)
-      throw new Error("Expected scanners to skip oversized content");
-    if (i > 0) scanners.push(scanElapsed);
+    if (matches) throw new Error("Expected scanners to skip oversized content");
+    if (i >= 3) scanners.push(scanElapsed);
   }
-  report("runWriteGate", candidate.content.length, gate);
-  report("extractPathRefs + extractCallForms", input.length, scanners);
+  if (suite)
+    console.log(
+      JSON.stringify({ "write-limit": gate, "scanner-limit": scanners }),
+    );
+  else {
+    report("runWriteGate", candidate.content.length, gate);
+    report("extractPathRefs + extractCallForms", input.length, scanners);
+  }
 } finally {
   closeAllLockDatabases();
   if (previous === undefined) delete process.env.OPENCODE_MEMORY_DIR;

@@ -23,6 +23,53 @@ Which event runs what: a pull request runs every job above — the `windows-late
 
 The test scripts run files across at most four worker processes with Bun's file isolation. To reproduce an order-dependent failure the way it would appear in one shared process, run `bun test ./test/` or `bun test ./e2e/ --timeout 240000` directly.
 
+## Local performance checks
+
+Run on an idle machine from the repository root. Start on a clean, known-good
+commit with these fixtures. Use the same clone and Bun build before each PR.
+
+```sh
+bun run test:performance --init --reason "Known-good reference before the change"
+bun run test:performance
+```
+
+The check prints the local JSON path under Git's common directory. Worktrees
+share history. Host, CPU, platform, Bun build or fixture changes select another
+file. Initialization refuses to overwrite one. A normal check only reads it.
+Synthetic stores and repositories are temporary. No model or network is needed.
+
+| Case | Timed work | Minimum increase |
+| --- | --- | --- |
+| `write-limit` | Reject a million characters with evidence | 0.25 ms |
+| `scanner-limit` | 10,000 pairs of path and call scans over the cap | 0.25 ms |
+| `write` | Promote five calls against 300 sources, 5,000 dependency files and 20 notes | 2 ms |
+| `rotation` | Record a repeated tool outcome across ledger rotation | 1 ms |
+| `supersede` | Retire one row in a 30-day, 300-row store (#215) | 1 ms |
+| `recall`, `relevance` | Score or select and render from 300 loaded rows | 0.25 ms |
+
+Each batch discards three warmups and takes 20 samples. The median drives the
+decision. p95 shows tail latency. A 10% increase warns. More than 20% with
+at least the listed increase must repeat in a fresh process to fail. A median
+absolute deviation above both 25% and the floor, or medians differing by more
+than both 20% of the smaller value and the floor, indicates noise.
+
+- **0** means pass or warning. Inspect warnings before posting.
+- **1** means a confirmed regression, a broken fixture, a failed growth check
+  or a command error. Tokenizer and redaction checks compare equal amounts
+  of text at different lengths, including digit-free words (#503) and
+  unmatched PEM markers (#290). Growth must stay below 4x.
+- **2** means inconclusive. Check the baseline, close busy workloads and rerun.
+  Compare the reference and candidate on the same machine before blaming a change.
+
+If the cost is intentional, document the measured tradeoff in the PR and
+record just that case on a clean commit. For example, after reviewing a write
+slowdown, run `bun run test:performance --accept write --reason "Validate each reference before promotion"`.
+Then run the full check again. Both recording commands require two consistent
+batches, store the mean of their medians and the higher p95, and retain each
+commit, date, reason and values locally. They cannot waive growth or fixture
+failures. CI exercises the decision rules with fixed numbers. Wall-clock
+thresholds stay out of `bun test` and the merge gate.
+
 ## Windows certificate tests
 
 Run the tests with Git for Windows' `usr\bin` on PATH so the certificate
