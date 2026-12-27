@@ -35,6 +35,101 @@ afterEach(() => {
 const dir = () => join(process.env.OPENCODE_MEMORY_DIR!, "..", "repo");
 
 describe("plugin wiring (OpenCode V2)", () => {
+  test.each(["registration_failed", "signed_request"] as const)(
+    "sampling warning records only its reason and plugin owner (%s)",
+    async (reason) => {
+      const options = { generateOverrides: { options: { temperature: 0 } } };
+      const owner = resolveRepo(dir());
+      let send: ((event: unknown) => Promise<void> | void) | undefined;
+      const host = createOpenCodeMemoryHost({
+        options,
+        tool: { async transform() {}, async hook() {} },
+        session: {
+          async hook(name, cb) {
+            if (name !== "http.request") return;
+            setRepoScope({ key: "b".repeat(40), path: join(root, "other") });
+            if (reason === "registration_failed")
+              throw new Error("private registration detail");
+            send = cb;
+          },
+        },
+      });
+      const warn = spyOn(console, "warn").mockImplementation(() => {});
+      try {
+        const runtime = await setupMemory(host, { directory: dir(), options });
+        try {
+          if (reason === "signed_request") {
+            if (!send) throw new Error("missing sampling hook");
+            expect(ev(readEvidenceLog(), "sampling_skipped")).toHaveLength(0);
+            for (let i = 0; i < 2; i++) {
+              const request = new Request("https://example.invalid", {
+                method: "POST",
+                headers: {
+                  authorization: "AWS4-HMAC-SHA256 Credential=private",
+                },
+                body: "private body",
+              });
+              const event = { kind: "generate", request };
+              await send(event);
+              expect(event.request).toBe(request);
+              expect(request.bodyUsed).toBe(false);
+            }
+          }
+        } finally {
+          await runtime.dispose();
+        }
+        expect(
+          warn.mock.calls.filter(([msg]) => String(msg).includes("sampling")),
+        ).toHaveLength(1);
+        expect(ev(readEvidenceLog(), "sampling_skipped")).toEqual([
+          {
+            ev: "sampling_skipped",
+            ts: expect.any(String),
+            harness: "opencode",
+            repo: owner.key,
+            repoPath: owner.path,
+            reason,
+          },
+        ]);
+        expect(ev(readEvidenceLog(), "subscription_failed")).toHaveLength(0);
+      } finally {
+        setRepoScope(null);
+        warn.mockRestore();
+      }
+    },
+  );
+
+  test("an unavailable log cannot disrupt signed requests or repeat the warning", async () => {
+    const plugin = await loadPlugin(dir(), {
+      generateOverrides: { options: { temperature: 0 } },
+    });
+    const store = memoryRoot();
+    const warn = spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      process.env.OPENCODE_MEMORY_DIR = "refused-sampling-store";
+      const request = new Request("https://example.invalid", {
+        method: "POST",
+        headers: { authorization: "AWS4-ECDSA-P256-SHA256 Credential=private" },
+        body: "private body",
+      });
+      const event = { kind: "generate", request };
+      for (let i = 0; i < 2; i++)
+        await plugin.sessionHooks["http.request"](event);
+      expect(event.request).toBe(request);
+      expect(request.bodyUsed).toBe(false);
+      expect(warn).toHaveBeenCalledTimes(1);
+      expect(droppedEvidenceWrites()).toMatchObject({
+        dropped: 1,
+        lastEvent: "sampling_skipped",
+      });
+    } finally {
+      process.env.OPENCODE_MEMORY_DIR = store;
+      warn.mockRestore();
+      await plugin.cleanup();
+    }
+    expect(ev(readEvidenceLog(), "sampling_skipped")).toHaveLength(0);
+  });
+
   test.each([true, false])(
     "failed subscriptions keep their warnings (writable evidence: %s)",
     async (writable) => {

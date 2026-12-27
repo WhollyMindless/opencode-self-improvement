@@ -114,6 +114,10 @@ If HTTP hook registration fails, OpenCode warns and disables the per-model setti
 AWS-signed requests keep their original body because the signature already
 covers it. The hook warns once and skips both rewrites. The signature is
 visible only after route selection, so these calls can still carry session context.
+Each warning also records a best-effort `sampling_skipped` event in memory
+evidence. Its reason is `registration_failed` or `signed_request`. The latter
+is recorded only on the first signed request that would otherwise be rewritten
+per plugin instance. Neither event includes request data or exception text.
 
 With `captureModel` unset, a nonempty match **or** a valid global lock
 opts capture into `session.generate`. This sends the session system prompt,

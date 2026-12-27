@@ -96,6 +96,13 @@ export interface LifecycleRegistration {
   dispose(): Promise<void>;
 }
 
+/** Optional adapter diagnostics, separate from session events and stream failures. */
+export interface LifecycleDiagnostics {
+  samplingWarning?(reason: "registration_failed" | "signed_request"): void;
+}
+
 export interface MemoryLifecycleHost {
-  register(handlers: LifecycleHandlers): Promise<LifecycleRegistration>;
+  register(
+    handlers: LifecycleHandlers & LifecycleDiagnostics,
+  ): Promise<LifecycleRegistration>;
 }
