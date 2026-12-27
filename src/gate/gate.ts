@@ -686,6 +686,12 @@ export async function runWriteGate(
     : null;
 
   // ---- GATE-2: no stale memories apply here -------------------------------
+  // The value-conflict guard's invariant, extended to this gate's two
+  // retirement plans (drift and canonical): a user-stated row is retired
+  // only by another user-stated (or guided) candidate — an ordinary or
+  // inferred write may not bury what the user stated.
+  const statedCandidate = candidate.tags?.includes(USER_STATED_TAG) === true;
+  const guidedCandidate = candidate.tags?.includes(USER_GUIDED_TAG) === true;
   const delta = deltaTokens(candidate, g1.drift);
   const stale: StaleRef[] = [];
   for (const m of scopeMems) {
@@ -730,6 +736,15 @@ export async function runWriteGate(
     // rivalry (the target is never a contender): the update IS the sanctioned
     // supersession for that row.
     if (s.memory.ts === ctx.supersedesTs) continue;
+    // A user-stated row is not retired by an ordinary write's drift plan
+    // (the ref_stale line above still records the reading — only the
+    // retirement is refused).
+    if (
+      !statedCandidate &&
+      !guidedCandidate &&
+      s.memory.tags?.includes(USER_STATED_TAG)
+    )
+      continue;
     driftPlan.push({
       s,
       target,
@@ -795,6 +810,14 @@ export async function runWriteGate(
       // canonical registry's (see the GATE-2 drift skip above).
       if (m.ts === ctx.supersedesTs) continue;
       if (tokens(m.content).some((t) => valueSet.has(t))) continue;
+      // Same protection as the drift plan: canonical alignment never
+      // neutralizes a user-stated row on an ordinary write.
+      if (
+        !statedCandidate &&
+        !guidedCandidate &&
+        m.tags?.includes(USER_STATED_TAG)
+      )
+        continue;
       const from = rawTokens(m.content).find(
         (t) =>
           !STOPWORDS.has(t.toLowerCase()) &&

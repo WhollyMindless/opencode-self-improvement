@@ -8,11 +8,14 @@
 // USER_STATED_TAG (below as the literal) — it exempts the row from the
 // empirical-grounding rule (saved on the first try), merges onto the stored row
 // when a restatement collapses into it, and protects the row: update/forget
-// refuse it and an inferred write may not retire it. Raw `tags` input is
+// refuse it, an inferred write may not retire it, and the GATE-2 drift and
+// canonical retirement plans skip it. Raw `tags` input is
 // reserved against it, so the provenance is unforgeable.
 import { describe, expect, test } from "bun:test";
-import { mkdirSync } from "node:fs";
-import { join } from "node:path";
+import { appendFileSync, mkdirSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { canonicalFile, memoryRoot } from "../../src/core/config/paths.ts";
+import { formatLine } from "../../src/core/logfmt/format.ts";
 import { formatMemory } from "../../src/inject/format.ts";
 import { valueConflicts } from "../../src/gate/value-conflict.ts";
 import { loadAll } from "../../src/store/files/load.ts";
@@ -45,6 +48,23 @@ describe("#847 user-stated memory", () => {
     mkdirSync(repo);
     return loadPlugin(repo, { autoCapture: false });
   }
+
+  // Seed a stored row carrying the user-stated provenance directly (the
+  // "seeded user-stated row"): a no-repo stamp keeps it visible to the
+  // session's reader, like any legacy row.
+  const seedStated = (
+    ts: string,
+    type: string,
+    scope: string,
+    content: string,
+  ): void => {
+    const file = join(memoryRoot(), `${ts.split("T")[0]}.logfmt`);
+    mkdirSync(dirname(file), { recursive: true });
+    appendFileSync(
+      file,
+      `${formatLine({ ts, type, scope, content, tags: USER_STATED })}\n`,
+    );
+  };
 
   test("AC1 red/green: the ticket repro saves on the first try", async () => {
     const plugin = await freshProject();
@@ -296,5 +316,68 @@ describe("#847 user-stated memory", () => {
     // A user-stated candidate may retire it (the user is the stronger claim).
     const statedFix = { ...fix, tags: [USER_STATED] };
     expect(valueConflicts(statedFix, [old]).length).toBe(1);
+  });
+
+  test("AC2: GATE-2 canonical neutralization never retires a user-stated row", async () => {
+    const plugin = await freshProject();
+    try {
+      // Reviewer repro: a canonical foo/alpha entry, a seeded user-stated
+      // "foo beta", and an ordinary write that aligns with the canonical.
+      const stated = "2026-10-01T09:00:00.000Z";
+      seedStated(stated, "context", "config", "foo beta");
+      appendFileSync(
+        canonicalFile(),
+        `${formatLine({
+          ts: "REG-1",
+          type: "canonical",
+          entity: "foo",
+          value: "alpha",
+          scope: "config",
+          source: "AGENTS.md:42",
+        })}\n`,
+      );
+      const saved = await plugin.tools.memory_remember.execute(
+        { type: "context", scope: "config", content: "foo alpha" },
+        { sessionID: "gate2-canon", callID: "remember-1" },
+      );
+      expect(saved.content).toContain("Remembered");
+      // The ordinary write landed; the user-stated row is still active.
+      const stillActive = (await loadAll())
+        .filter(isActive)
+        .some((m) => m.ts === stated);
+      expect(stillActive).toBe(true);
+    } finally {
+      await plugin.cleanup();
+    }
+  });
+
+  test("AC2: GATE-2 drift supersession never retires a user-stated row", async () => {
+    const plugin = await freshProject();
+    try {
+      // The tree drifted under the user-stated row's call form; an ordinary
+      // write carrying the new form must not retire the stated row.
+      writeFileSync(
+        join(store.root, "orchard", "table_manager.ts"),
+        "export function save(config, opts) {\n  return [config, opts];\n}\n",
+      );
+      const stated = "2026-10-01T09:00:00.000Z";
+      seedStated(stated, "pattern", "ctl", "use table_manager.save(opts)");
+      const saved = await plugin.tools.memory_remember.execute(
+        {
+          type: "pattern",
+          scope: "ctl",
+          content: "use table_manager.save(config, opts)",
+        },
+        { sessionID: "gate2-drift", callID: "remember-1" },
+      );
+      expect(saved.content).toContain("Remembered");
+      // The ordinary write landed; the user-stated row is still active.
+      const stillActive = (await loadAll())
+        .filter(isActive)
+        .some((m) => m.ts === stated);
+      expect(stillActive).toBe(true);
+    } finally {
+      await plugin.cleanup();
+    }
   });
 });
