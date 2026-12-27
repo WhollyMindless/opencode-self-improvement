@@ -140,7 +140,9 @@ describe("supply bank — containment per exploration type", () => {
     expect(prompt).toContain("conversion from dict to Decimal");
     // The failure channel is still blind to this session — every probe exited
     // 0 — which is exactly the supply gap the findings block closes.
-    expect(prompt).toContain("No command failed in this session");
+    expect(prompt).toContain(
+      "No command failure is available to cite in this pass",
+    );
   });
 
   test("long probe commands fit the real capture prompt's findings budget", async () => {
@@ -299,7 +301,7 @@ describe("supply bank — containment per exploration type", () => {
       [],
     );
     expect(prompt).toContain(
-      "No exception observations were recorded from this session's tool output",
+      "No exception observations are available to cite in this pass",
     );
     expect(prompt).not.toContain("ATTESTED FINDINGS");
   });
@@ -333,7 +335,7 @@ describe("supply bank — containment per exploration type", () => {
       [],
     );
     expect(prompt).toContain(
-      "No exception observations were recorded from this session's tool output",
+      "No exception observations are available to cite in this pass",
     );
     expect(prompt).not.toContain("ATTESTED FINDINGS");
   });
