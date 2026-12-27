@@ -5,7 +5,7 @@
 // keys. Scenario steps live in <SMOKE_DIR>/steps.json (hot-reloaded per
 // request): keys are marker tokens embedded in the user prompt, values are
 // arrays of scripted assistant replies ({content?, tool_calls?, delayMs?,
-// reasoningTokens?}) served in
+// reasoningTokens?, traceCapture?}) served in
 // order per marker. Requests that carry no tools array or look like title
 // generation get a canned reply WITHOUT consuming a scenario step.
 //
@@ -43,7 +43,11 @@ function sse(responses: unknown[]) {
   });
 }
 
-function stepFor(body: any): { step: any; served: string } {
+function stepFor(body: any): {
+  step: any;
+  served: string;
+  traceCapture?: boolean;
+} {
   const steps = existsSync(stepsFile)
     ? JSON.parse(readFileSync(stepsFile, "utf8"))
     : {};
@@ -80,6 +84,7 @@ function stepFor(body: any): { step: any; served: string } {
     return {
       step: arr[arr.length - 1],
       served: `${key}[${n}]`,
+      traceCapture: arr[arr.length - 1].traceCapture,
     };
   }
   const marker = agent
@@ -174,8 +179,19 @@ const server = Bun.serve({
           },
           { status: 400 },
         );
-      const { step, served } = stepFor(body);
+      const { step, served, traceCapture } = stepFor(body);
       console.log(`served ${served}`);
+      // The shared-store scenario resets the episode between turns. Keep
+      // the provider's request order across that reset.
+      if (traceCapture) {
+        appendFileSync(`${dir}/capture-trace`, "start\n");
+        const deadline = Date.now() + 45_000;
+        while (existsSync(`${dir}/hold-capture`)) {
+          if (Date.now() >= deadline)
+            return new Response("capture still held", { status: 504 });
+          await Bun.sleep(20);
+        }
+      }
       if (step.delayMs) await Bun.sleep(step.delayMs);
       const base = {
         id: "chatcmpl-fake",
@@ -237,6 +253,7 @@ const server = Bun.serve({
           chunk: final,
         })}\n`,
       );
+      if (traceCapture) appendFileSync(`${dir}/capture-trace`, "reply\n");
       return sse([...reasoning, first, final]);
     }
     return new Response("not found", { status: 404 });

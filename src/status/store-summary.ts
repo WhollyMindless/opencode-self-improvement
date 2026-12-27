@@ -22,7 +22,7 @@ export const EVICT_MIN_RIDES = 5;
 export function summarizeStore(
   rows: Memory[],
   ledger: UseLedger,
-  malformed: number,
+  issues: Pick<StoreCounts, "malformed" | "missingContent">,
   /**
    * Rides and gate outcomes for the join. Omitted, the outcome block is
    * absent rather than zero — the caller did not look, which is a different
@@ -41,7 +41,8 @@ export function summarizeStore(
     superseded: rows.length - active.length,
     open: active.filter((m) => m.status === "open").length,
     scopes: new Set(active.map((m) => m.scope)).size,
-    malformed,
+    malformed: issues.malformed,
+    ...(issues.missingContent ? { missingContent: issues.missingContent } : {}),
     neverRetrieved: neverRetrieved(active, ledger).length,
     ledgerSince: ledger.since,
   };

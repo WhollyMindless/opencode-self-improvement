@@ -1,5 +1,5 @@
-// snapshots — split from src/memory.ts. Declaration bodies are unchanged.
-import { open, readFile } from "node:fs/promises";
+import { randomUUID } from "node:crypto";
+import { link, open, readFile, unlink } from "node:fs/promises";
 import { writePrivateBytes } from "../../core/runtime/fs.ts";
 import { basename, join } from "node:path";
 import { snapshotDir } from "../../core/config/paths.ts";
@@ -52,29 +52,36 @@ export async function stampRow(
   );
 }
 
-// Claim a snapshot name with O_EXCL so "never overwrite a snapshot" holds
-// across processes, not just inside one: two sessions mutating the same file in
-// one millisecond both bump instead of one clobbering the other's still-undoable
-// copy. Names are `<epoch-ms>-<original>` because /undo strips the leading stamp
-// to find its target, so nothing may go in front of it.
-async function claimSnapshot(file: string): Promise<string> {
-  await ensureDir(snapshotDir());
-  let stamp = Date.now();
-  for (;;) {
-    const snap = join(snapshotDir(), `${stamp}-${basename(file)}`);
-    try {
-      const handle = await open(snap, "wx", 0o600);
-      await handle.close();
-      return snap;
-    } catch (err) {
-      if ((err as NodeJS.ErrnoException).code !== "EEXIST") throw err;
-      stamp++;
+// Undo accepts only <epoch-ms>-<day>.logfmt. Keep the copy outside that
+// grammar until it is complete. A hard link publishes it without replacing
+// a snapshot that another process created in the same millisecond.
+async function publishSnapshot(
+  file: string,
+  contents: Buffer,
+): Promise<string> {
+  const dir = snapshotDir();
+  await ensureDir(dir);
+  const tmp = join(dir, `.snapshot-${randomUUID()}.tmp`);
+  const handle = await open(tmp, "wx", 0o600);
+  try {
+    await handle.close();
+    await writePrivateBytes(tmp, contents);
+    for (let stamp = Date.now(); ; stamp++) {
+      const snap = join(dir, `${stamp}-${basename(file)}`);
+      try {
+        await link(tmp, snap);
+        return snap;
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code !== "EEXIST") throw err;
+      }
     }
+  } finally {
+    await unlink(tmp).catch(() => undefined);
   }
 }
 
 // Snapshot-before-mutate: copy each affected file into snapshots/ so /undo can
-// restore it. Returns the snapshot paths keyed by original file.
+// restore it. Returns the paths in input order, skipping missing files.
 export async function snapshotFiles(files: string[]): Promise<string[]> {
   const snaps: string[] = [];
   for (const file of files) {
@@ -85,9 +92,7 @@ export async function snapshotFiles(files: string[]): Promise<string[]> {
       if ((err as NodeJS.ErrnoException).code === "ENOENT") continue;
       throw err;
     }
-    const snap = await claimSnapshot(file);
-    await writePrivateBytes(snap, contents);
-    snaps.push(snap);
+    snaps.push(await publishSnapshot(file, contents));
   }
   return snaps;
 }

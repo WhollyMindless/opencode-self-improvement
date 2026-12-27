@@ -65,11 +65,8 @@ export function evidenceFileFor(date?: string): string | null {
   return file;
 }
 
-// Credential scrub at the evidence WRITE boundary. Evidence fields routinely
-// carry caller-authored prose (gate reasons, block reasons, review notes) and
-// tool-derived summaries; a recognized credential must not persist in the
-// durable log no matter which line carried it. redactSecrets is a
-// no-op on ordinary text (ids, hashes, paths, counts).
+// Scrub credentials in remaining free-text fields such as review notes.
+// Ordinary tool output and provider messages must be omitted by the caller.
 function scrubFields(fields: Record<string, unknown>): Record<string, unknown> {
   const out: Record<string, unknown> = {};
   for (const [key, value] of Object.entries(fields)) {
@@ -201,7 +198,7 @@ export async function record(
 
 /**
  * Strict synchronous counterpart to `record`. Use ONLY where a write must land before
- * the process can be cut — currently the capture-start receipt. It does not
+ * the process can be cut — including capture starts and SDK receipts. It does not
  * yield, so the host's exit logic (also on the event loop) cannot preempt it,
  * and it leaves the model call's teardown window intact. Same line shape and
  * redaction as `record`, and the same file protections as `appendLog`: the
@@ -353,16 +350,12 @@ function describeError(err: unknown): string {
   }
 }
 
-// The one rendering every channel of ONE failure shares. The console line and
-// the evidence receipt are the same fact on two channels, so they must not
-// carry different privacy guarantees: neither formats the error itself.
 const MIRRORED_ERROR_MAX = 200;
 
 /**
- * A failure as reportable text: message only, credential-scrubbed, capped. Use
- * it for every output that mirrors an error — console, evidence line, counter —
- * and never hand the original object to a surface, because that carries the
- * stack and every unscrubbed field on it.
+ * Limit permitted diagnostic text to the scrubbed message without the stack.
+ * Ordinary private text survives credential redaction. Classify provider
+ * failures locally and report only the reason code.
  */
 export function safeErrorMessage(err: unknown): string {
   return redactSecrets(describeError(err)).slice(0, MIRRORED_ERROR_MAX);

@@ -32,6 +32,7 @@ import {
 } from "../../src/store/model/provenance.ts";
 import { loadPlugin, withTempStore } from "../harness.ts";
 import { readEvidenceLog } from "../helpers/logfmt.ts";
+import { waitFor } from "../helpers/wait-for.ts";
 
 const row = (tags: string[] | undefined): Memory =>
   ({
@@ -195,19 +196,27 @@ describe("capture checks an inferred claim before storing it", () => {
       type: "session.execution.succeeded",
       data: { sessionID: sid },
     });
-    const deadline = Date.now() + 4000;
-    for (;;) {
-      const events = readEvidenceLog().filter((l) => String(l.session) === sid);
-      const failure = events.find(
-        (l) => l.ev === "auto_capture_refused" && l.reason === "capture_threw",
-      );
-      if (failure)
-        throw new Error(`capture failed: ${JSON.stringify(failure)}`);
-      if (events.some((l) => l.ev === "capture_lag")) break;
-      if (Date.now() >= deadline)
-        throw new Error(`capture did not complete: ${JSON.stringify(events)}`);
-      await new Promise((r) => setTimeout(r, 5));
-    }
+    let lastEvent = "none";
+    await waitFor(
+      () => {
+        const events = readEvidenceLog().filter((l) => l.session === sid);
+        if (
+          events.some(
+            (l) =>
+              l.ev === "auto_capture_refused" && l.reason === "capture_threw",
+          )
+        ) {
+          throw new Error(`capture_threw for ${sid}`);
+        }
+        lastEvent = String(events.at(-1)?.ev ?? "none");
+        return events.some((l) => l.ev === "capture_lag");
+      },
+      {
+        get message() {
+          return `capture_lag for ${sid} (last event: ${lastEvent})`;
+        },
+      },
+    );
   }
 
   test("a contradicted inferred claim is refused and the failed check is logged", async () => {

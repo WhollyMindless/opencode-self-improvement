@@ -12,7 +12,11 @@ import {
 import type { guarded as Guarded } from "../core/hooks.ts";
 import { peekTurn, setCurrent } from "../core/state.ts";
 import type { CompactCapture, TurnCapture } from "../host/capture.ts";
-import type { MemoryLifecycleHost } from "../host/lifecycle.ts";
+import type {
+  CompactionEvent,
+  LifecycleDiagnostics,
+  MemoryLifecycleHost,
+} from "../host/lifecycle.ts";
 import {
   bindSessionProvisional,
   rememberSessionDir,
@@ -51,7 +55,9 @@ export interface RideAt {
   turnKey?: string;
 }
 
-interface HookDependencies {
+interface HookDependencies extends LifecycleDiagnostics {
+  subscriptionFailed?: (subsystem: "lifecycle") => void;
+  observeCompaction?: (phase: CompactionEvent["phase"]) => void;
   guarded: typeof Guarded;
   sessions: ReturnType<typeof createInjectionEpochs>;
   instanceDir: string | undefined;
@@ -104,6 +110,9 @@ async function reportPullLosses(losses: PullLoss[]): Promise<void> {
 export async function registerHooks(
   host: MemoryLifecycleHost,
   {
+    observeCompaction,
+    subscriptionFailed,
+    samplingWarning,
     guarded,
     sessions,
     instanceDir,
@@ -124,6 +133,7 @@ export async function registerHooks(
 
   // Bookkeeping: track the active session/tool/call before a tool runs.
   return host.register({
+    samplingWarning,
     beforeTool: (event) =>
       guarded("tool.execute.before", async () => {
         setCurrent({
@@ -283,22 +293,30 @@ export async function registerHooks(
         // already bound firmly in production, so no host lookup belongs in
         // this hot path.
         if (typeof sid === "string") bindSessionProvisional(sid, instanceDir);
-        let resumed = false;
-        if (
-          event.metadataTransport &&
+        const selected =
+          !event.replayOnly &&
           typeof sid === "string" &&
           event.promptText !== undefined
-        )
-          resumed = await sessions.resume(sid, event.promptText);
+            ? sessions.selectPrompt(
+                sid,
+                event.promptText,
+                event.promptID,
+                !!event.metadataTransport,
+              )
+            : undefined;
         if (event.appendSystem || event.metadataTransport)
-          await sessions.deliver(
+          event.isRelevanceLive = await sessions.deliver(
             sid,
             event.appendSystem ?? (() => {}),
             !event.metadataTransport,
+            event.replayOnly || selected?.digestOnly,
           );
-        event.relevance = sessions.relevance(sid);
+        const current = !event.replayOnly && (!selected || selected.current());
+        event.freshPrompt = current && selected?.fresh;
+        event.relevance = current ? sessions.relevance(sid) : "";
+        event.resumedFromPrompt = current && !!selected?.resumed;
         event.revalidateRelevance =
-          resumed || sessions.shouldRevalidateRelevance(sid);
+          !!selected?.resumed || sessions.shouldRevalidateRelevance(sid);
       });
     },
 
@@ -317,7 +335,7 @@ export async function registerHooks(
           markTurn(sid);
           await checkNewSession(sid);
           await bindSessionIdentity(sid);
-          await sessions.prompt(sid, event.text);
+          await sessions.prompt(sid, event.text, event.promptID);
           event.setRelevance?.(sessions.relevance(sid));
         }
       }),
@@ -331,6 +349,7 @@ export async function registerHooks(
     // while it still exists, BEFORE the summarizer replaces it.
     compact: (event) =>
       guarded("session.compaction (onCompacting)", async () => {
+        observeCompaction?.(event.phase);
         const sid =
           typeof event?.sessionID === "string" ? event.sessionID : undefined;
         setCurrent({ sessionID: event?.sessionID });
@@ -412,6 +431,7 @@ export async function registerHooks(
       console.warn(
         `[opencode-self-improvement] lifecycle subscription or cleanup failed (ignored): ${safeErrorMessage(err)}`,
       );
+      subscriptionFailed?.("lifecycle");
     },
   });
 }

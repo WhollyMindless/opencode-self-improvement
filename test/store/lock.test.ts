@@ -16,19 +16,18 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { appendLog } from "../../src/core/logfmt/publish.ts";
 import {
   closeAllLockDatabases,
   heldLockDatabases,
   isLockContention,
   lockDatabaseFor,
-  setLockAcquiredHook,
   withStoreBatch,
   withStoreLock,
 } from "../../src/store/lock.ts";
 import { childHolder } from "../helpers/hold-cross-process.ts";
-import { lockArtifacts, lockIdentity } from "../helpers/lock-identity.ts";
-import { sleep } from "../helpers/logfmt.ts";
+import { lockArtifacts } from "../helpers/lock-identity.ts";
 import { removeStore } from "../helpers/remove-store.ts";
 
 const roots: string[] = [];
@@ -47,35 +46,101 @@ afterEach(() => {
   }
 });
 
-function deferred() {
-  let resolve!: () => void;
-  const promise = new Promise<void>((res) => (resolve = res));
-  return { promise, resolve };
+// Run the check in a sibling task. Nesting it in the section would inherit
+// its lock through AsyncLocalStorage and bypass the queue under test.
+type Check = (release: () => void) => Promise<void>;
+async function whileHeld(
+  acquire: (section: () => Promise<void>) => Promise<void>,
+  check: Check,
+): Promise<void> {
+  const entered = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const holding = acquire(() => {
+    entered.resolve();
+    return release.promise;
+  });
+  try {
+    // Opening the database precedes BEGIN IMMEDIATE. Only callback entry
+    // proves acquisition. Surface acquisition failures without waiting for it.
+    await Promise.race([
+      entered.promise,
+      holding.then(() => {
+        throw new Error("holder finished without entering its section");
+      }),
+    ]);
+    await check(release.resolve);
+  } finally {
+    release.resolve();
+    await holding;
+  }
 }
 
-async function until(cond: () => boolean, ms = 2000): Promise<void> {
-  const deadline = Date.now() + ms;
-  while (!cond()) {
-    if (Date.now() > deadline) throw new Error("condition never became true");
-    await sleep(5);
+function whileFileHeld(file: string, check: Check): Promise<void> {
+  return whileHeld((section) => withStoreLock(file, section), check);
+}
+
+// A zero budget still tries BEGIN IMMEDIATE once. Any contention fails the
+// acquisition, however long the runner takes to schedule it.
+async function expectAvailable(file: string): Promise<void> {
+  expect(await withStoreLock(file, async () => "ran", { timeoutMs: 0 })).toBe(
+    "ran",
+  );
+}
+
+async function expectBusy(file: string): Promise<void> {
+  await expect(
+    withStoreLock(file, async () => "ran", { timeoutMs: 0 }),
+  ).rejects.toThrow(/busy/);
+}
+
+// Bypass the local queue and cached connection to check the transaction itself.
+function expectDatabaseBusy(file: string): void {
+  const probe = new DatabaseSync(lockDatabaseFor(file));
+  try {
+    probe.exec("PRAGMA busy_timeout = 0");
+    try {
+      probe.exec("BEGIN IMMEDIATE");
+    } catch (err) {
+      if (isLockContention(err)) return;
+      throw err;
+    }
+    throw new Error("second writer entered without holding the SQLite lock");
+  } finally {
+    probe.close();
   }
 }
 
 describe("withStoreLock", () => {
   test("sections never overlap, even when they are concurrent tasks", async () => {
     const file = join(tmp(), "a.logfmt");
-    let inside = 0;
-    let maxInside = 0;
-    const section = () =>
-      withStoreLock(file, async () => {
-        inside++;
-        maxInside = Math.max(maxInside, inside);
-        await sleep(3);
-        inside--;
-      });
-    await Promise.all([section(), section(), section(), section(), section()]);
-    expect(maxInside).toBe(1);
-    expect(inside).toBe(0);
+    const order: string[] = [];
+    await whileFileHeld(file, async (release) => {
+      const writers = Promise.allSettled(
+        [1, 2, 3, 4].map((id) =>
+          withStoreLock(file, async () => {
+            order.push(`enter ${id}`);
+            await appendLog(file, `ts=t${id} writer=${id}`);
+            order.push(`leave ${id}`);
+          }),
+        ),
+      );
+      let outcomes: PromiseSettledResult<void>[];
+      try {
+        // A probe at the back of the queue gives every writer a chance to
+        // enter while the first section still holds the lock.
+        await expectBusy(file);
+        expect(order).toEqual([]);
+      } finally {
+        release();
+        outcomes = await writers;
+      }
+      for (const writer of outcomes) {
+        if (writer.status === "rejected") throw writer.reason;
+      }
+    });
+    expect(order).toEqual(
+      [1, 2, 3, 4].flatMap((id) => [`enter ${id}`, `leave ${id}`]),
+    );
   });
 
   test("a failing section releases the lock", async () => {
@@ -85,25 +150,12 @@ describe("withStoreLock", () => {
         throw new Error("boom");
       }),
     ).rejects.toThrow("boom");
-    const started = Date.now();
-    expect(await withStoreLock(file, async () => "next")).toBe("next");
-    expect(Date.now() - started).toBeLessThan(1000);
+    await expectAvailable(file);
   });
 
   test("files in different stores are not contended", async () => {
-    // The lock is per file, so two files never contend wherever they live. This
-    // is the cross-directory half; the same-store half is pinned above.
     const [a, b] = [join(tmp(), "a.logfmt"), join(tmp(), "b.logfmt")];
-    const gate = deferred();
-    let bFinished = false;
-    const holding = withStoreLock(a, () => gate.promise);
-    const other = withStoreLock(b, async () => {
-      bFinished = true;
-    });
-    await other;
-    expect(bFinished).toBe(true); // never waited on a's lock
-    gate.resolve();
-    await holding;
+    await whileFileHeld(a, () => expectAvailable(b));
   });
 
   test("a batch lock does not exclude the store's own writers", async () => {
@@ -113,41 +165,24 @@ describe("withStoreLock", () => {
     // wait out the gate — so the batch's database must be its own.
     const root = tmp();
     const file = join(root, "a.logfmt");
-    const gate = deferred();
-    const batch = withStoreBatch(root, "update-order", () => gate.promise);
-    const started = Date.now();
-    const wrote = await withStoreLock(file, async () => "wrote");
-    expect(wrote).toBe("wrote");
-    expect(Date.now() - started).toBeLessThan(1000);
-    gate.resolve();
-    await batch;
+    await whileHeld(
+      (section) => withStoreBatch(root, "update-order", section),
+      () => expectAvailable(file),
+    );
   });
 
   test("two files in one store do not take turns; one file does", async () => {
     // The lock is per FILE. A per-directory lock was tried first and lost
     // writes: `handoverRename` waits up to 2 s inside its section for a Windows
     // reader to let go of the destination, and a store-wide queue means a
-    // blocked rename on one file stops every other writer in the store. Measured
-    // on macOS, eight concurrent sections on eight files with a 150 ms hold:
-    // 153 ms per file, 1218 ms per directory. What must never overlap is two
-    // writers of the SAME file, and the second half of this test pins that.
+    // blocked rename on one file stops every other writer in the store.
     const root = tmp();
     const [a, b] = [join(root, "a.logfmt"), join(root, "b.logfmt")];
-    let inside = 0;
-    let maxInside = 0;
-    const section = (file: string) =>
-      withStoreLock(file, async () => {
-        inside++;
-        maxInside = Math.max(maxInside, inside);
-        await sleep(10);
-        inside--;
-      });
-    await Promise.all([section(a), section(b)]);
-    expect(maxInside).toBe(2);
-    inside = 0;
-    maxInside = 0;
-    await Promise.all([section(a), section(a), section(a)]);
-    expect(maxInside).toBe(1);
+    await whileFileHeld(a, async () => {
+      await expectAvailable(b);
+      await expectBusy(a);
+    });
+    await expectAvailable(a);
   });
 
   test("a holder killed with SIGKILL releases the lock at once", async () => {
@@ -158,100 +193,86 @@ describe("withStoreLock", () => {
     const holder = await childHolder(file);
     holder.crash();
     await holder.proc.exited;
-    const started = Date.now();
-    const outcome = await withStoreLock(file, async () => "ran", {
-      timeoutMs: 2000,
-    });
-    expect(outcome).toBe("ran");
-    // Generous ceiling for a loaded runner; the point is it does not wait out a
-    // stale-age window, which was 10s.
-    expect(Date.now() - started).toBeLessThan(2000);
+    await expectAvailable(file);
   });
 
   test("a fresh holder is not stale: waiting past the timeout fails closed", async () => {
     const file = join(tmp(), "a.logfmt");
-    const gate = deferred();
-    const held = withStoreLock(file, () => gate.promise);
-    await until(() => existsSync(lockDatabaseFor(file)));
-    const events: string[] = [];
-    await expect(
-      withStoreLock(file, async () => "nope", {
-        timeoutMs: 60,
-        onTimeout: "fail",
-        onEvent: (e) => events.push(e),
-      }),
-    ).rejects.toThrow(/busy/);
-    expect(events).toEqual(["timeout"]);
-    gate.resolve();
-    await held;
+    await whileFileHeld(file, async () => {
+      const events: string[] = [];
+      await expect(
+        withStoreLock(file, async () => "nope", {
+          timeoutMs: 60,
+          onTimeout: "fail",
+          onEvent: (e) => events.push(e),
+        }),
+      ).rejects.toThrow(/busy/);
+      expect(events).toEqual(["timeout"]);
+    });
   });
 
   test("an explicit proceed opt-in runs the write unlocked and reports it", async () => {
     const file = join(tmp(), "a.logfmt");
-    const gate = deferred();
-    const held = withStoreLock(file, () => gate.promise);
-    await until(() => existsSync(lockDatabaseFor(file)));
-    const events: string[] = [];
-    const outcome = await withStoreLock(file, async () => "written", {
-      timeoutMs: 40,
-      onTimeout: "proceed",
-      onEvent: (e) => events.push(e),
+    await whileFileHeld(file, async () => {
+      const events: string[] = [];
+      const outcome = await withStoreLock(file, async () => "written", {
+        timeoutMs: 40,
+        onTimeout: "proceed",
+        onEvent: (e) => events.push(e),
+      });
+      expect(outcome).toBe("written");
+      expect(events).toEqual(["timeout"]);
     });
-    expect(outcome).toBe("written");
-    expect(events).toEqual(["timeout"]);
-    gate.resolve();
-    await held;
   });
 
   test("the default policy fails closed on contention: no opts never proceeds unlocked", async () => {
     const file = join(tmp(), "a.logfmt");
-    const gate = deferred();
-    const held = withStoreLock(file, () => gate.promise);
-    await until(() => existsSync(lockDatabaseFor(file)));
-    const events: string[] = [];
-    let ran = false;
-    await expect(
-      withStoreLock(
-        file,
-        async () => {
-          ran = true;
-          return "nope";
-        },
-        { timeoutMs: 40, onEvent: (e) => events.push(e) },
-      ),
-    ).rejects.toThrow(/busy/);
-    expect(ran).toBe(false);
-    expect(events).toEqual(["timeout"]);
-    gate.resolve();
-    await held;
+    await whileFileHeld(file, async () => {
+      const events: string[] = [];
+      let ran = false;
+      await expect(
+        withStoreLock(
+          file,
+          async () => {
+            ran = true;
+            return "nope";
+          },
+          { timeoutMs: 40, onEvent: (e) => events.push(e) },
+        ),
+      ).rejects.toThrow(/busy/);
+      expect(ran).toBe(false);
+      expect(events).toEqual(["timeout"]);
+    });
   });
 
   test("the default policy fails closed when the queue hand-off times out", async () => {
     const file = join(tmp(), "a.logfmt");
-    const gate = deferred();
-    // A takes the lock and runs until the gate; B queues behind A's turn; C
-    // queues behind B and gives up its place when A outlives the budget. The
-    // hand-off give-up must fail closed under the default, not run C while A
-    // still holds the store.
-    const a = withStoreLock(file, () => gate.promise);
-    await until(() => existsSync(lockDatabaseFor(file)));
-    const b = withStoreLock(file, async () => "b");
-    const events: string[] = [];
-    let ran = false;
-    await expect(
-      withStoreLock(
-        file,
-        async () => {
-          ran = true;
-          return "c";
-        },
-        { timeoutMs: 40, onEvent: (e) => events.push(e) },
-      ),
-    ).rejects.toThrow(/busy/);
-    expect(ran).toBe(false);
-    expect(events).toEqual(["timeout"]);
-    gate.resolve();
-    await Promise.all([a, b]);
+    // B queues behind A, then C times out behind B. C must fail closed while
+    // A holds the lock, and B must still get its turn when A releases it.
+    await whileFileHeld(file, async (release) => {
+      const b = withStoreLock(file, async () => "b");
+      // Handle early rejection while C waits. The await in finally reports it.
+      void b.catch(() => {});
+      try {
+        const events: string[] = [];
+        let ran = false;
+        await expect(
+          withStoreLock(
+            file,
+            async () => {
+              ran = true;
+              return "c";
+            },
+            { timeoutMs: 40, onEvent: (e) => events.push(e) },
+          ),
+        ).rejects.toThrow(/busy/);
+        expect(ran).toBe(false);
+        expect(events).toEqual(["timeout"]);
+      } finally {
+        release();
+        await b;
+      }
+    });
   });
 
   test("the default policy fails closed against another process's lock", async () => {
@@ -328,8 +349,6 @@ describe("withStoreLock", () => {
     // says "this process is done with stores". It must drop idle connections
     // (otherwise the delete is still EBUSY) and must NOT drop one inside a
     // section (that would hand the lock to another writer mid-transaction).
-    // Two store directories: the lock database is per directory, so two files
-    // in one store share one handle and cannot show idle-versus-held apart.
     const file = join(tmp(), "a.logfmt");
     const other = join(tmp(), "a.logfmt");
     const db = lockDatabaseFor(file);
@@ -338,68 +357,57 @@ describe("withStoreLock", () => {
     await withStoreLock(file, async () => 1);
     expect(heldLockDatabases().includes(db)).toBe(true); // the speed win: kept
 
-    // Wait on acquisition, not on the handle: opening the database happens
-    // before BEGIN IMMEDIATE, so a handle alone does not mean a section holds.
-    const acquired: string[] = [];
-    setLockAcquiredHook((f) => acquired.push(f));
-    const gate = deferred();
-    const holding = withStoreLock(other, () => gate.promise);
-    await until(() => acquired.includes(other));
-    closeAllLockDatabases();
-    setLockAcquiredHook();
-    // Idle one goes, in-section one stays.
-    expect(heldLockDatabases().includes(db)).toBe(false);
-    expect(heldLockDatabases().includes(otherDb)).toBe(true);
-
-    gate.resolve();
-    await holding;
+    await whileFileHeld(other, async () => {
+      closeAllLockDatabases();
+      expect(heldLockDatabases().includes(db)).toBe(false);
+      expect(heldLockDatabases().includes(otherDb)).toBe(true);
+    });
     closeAllLockDatabases();
     expect(heldLockDatabases().includes(otherDb)).toBe(false);
   });
 
   test("a second process waits for the first to finish publishing", async () => {
-    const root = tmp();
-    const file = join(root, "shared.logfmt");
-    const child = join(import.meta.dir, "..", "helpers", "lock-holder.ts");
-    // Held for ~500ms: long enough that the child reaches the lock while the
-    // parent is still writing, so an ignored lock shows up as an interleaved
-    // line instead of one that waited its turn.
-    //
-    // The premise — the parent holds the kernel lock BEFORE the child starts —
-    // must be established, not hoped for. Under --parallel the whole suite
-    // shares one process, and the parent's acquisition (mkdir, journal-mode
-    // guard, chmod) needs event-loop turns a loaded runner can withhold for
-    // hundreds of ms — long enough for a child on a dedicated core to take the
-    // lock first. That is legal behaviour: measured, a 1500 ms starvation of
-    // the loop after the spawn put the child's line at index 0 and failed this
-    // test's ordering assertions on hosted Windows without any lock defect. The
-    // acquired hook pins the premise instead.
-    const acquired: string[] = [];
-    setLockAcquiredHook((f) => acquired.push(f));
+    const file = join(tmp(), "shared.logfmt");
+    // The child reports from inside its section, after its append.
+    const holder = await childHolder(file, "ts=first writer=child");
+    let releasing = false;
+    let writer: Promise<void> | undefined;
+    let released: ReturnType<typeof holder.release>;
     try {
-      const holding = withStoreLock(file, async () => {
-        for (let i = 0; i < 20; i++) {
-          await appendLog(file, `ts=t${i} writer=parent`);
-          await sleep(25);
-        }
+      // The first probe contends with the child. The next queues behind
+      // the waiting parent and checks that the local queue stays occupied.
+      await expectBusy(file);
+      writer = withStoreLock(file, async () => {
+        expect(releasing).toBe(true);
+        // Once the child is gone only the parent can own the transaction.
+        await holder.proc.exited;
+        expectDatabaseBusy(file);
+        await appendLog(file, "ts=second writer=parent");
       });
-      await until(() => acquired.includes(file));
-      const p = Bun.spawn([process.execPath, child, file], {
-        stdout: "pipe",
-        stderr: "pipe",
-      });
-      const code = await p.exited;
-      const err = await new Response(p.stderr).text();
-      await holding;
-      expect(err.trim()).toBe("");
-      expect(code).toBe(0);
-      const lines = readFileSync(file, "utf8").trim().split("\n");
-      expect(lines).toHaveLength(21);
-      expect(lines[20]).toContain("writer=child"); // never interleaved
-      expect(lines[19]).toContain("writer=parent");
+      // Keep an early failure from starting teardown before the child exits.
+      // The original promise is still awaited below.
+      void writer.catch(() => {});
+      await expectBusy(file);
+      expect(readFileSync(file, "utf8").trim()).toBe("ts=first writer=child");
     } finally {
-      setLockAcquiredHook();
+      releasing = true;
+      released = holder.release();
+      // Drain both before teardown, even when an earlier assertion failed.
+      await Promise.allSettled([released, writer]);
     }
+    const exit = await released;
+    await writer;
+    expect(exit.err).toBe("");
+    // On Windows the release signal can terminate the child directly.
+    if (process.platform === "win32" && exit.code !== 0) {
+      expect(holder.proc.signalCode).toBe("SIGTERM");
+    } else {
+      expect(exit.code).toBe(0);
+    }
+    expect(readFileSync(file, "utf8").trim().split("\n")).toEqual([
+      "ts=first writer=child",
+      "ts=second writer=parent",
+    ]);
   });
 });
 
@@ -427,22 +435,19 @@ describe("re-entrancy", () => {
     // Measured: the first cut of the SQLite backend did this, and the
     // supersede-under-contention test resolved instead of refusing.
     const file = join(tmp(), "a.logfmt");
-    const gate = deferred();
-    const holder = withStoreLock(file, () => gate.promise);
-    await until(() => existsSync(lockDatabaseFor(file)));
-    let siblingRan = false;
-    await expect(
-      withStoreLock(
-        file,
-        async () => {
-          siblingRan = true;
-        },
-        { timeoutMs: 40 },
-      ),
-    ).rejects.toThrow(/busy/);
-    expect(siblingRan).toBe(false);
-    gate.resolve();
-    await holder;
+    await whileFileHeld(file, async () => {
+      let siblingRan = false;
+      await expect(
+        withStoreLock(
+          file,
+          async () => {
+            siblingRan = true;
+          },
+          { timeoutMs: 40 },
+        ),
+      ).rejects.toThrow(/busy/);
+      expect(siblingRan).toBe(false);
+    });
   });
 });
 

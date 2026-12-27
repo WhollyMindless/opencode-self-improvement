@@ -32,6 +32,8 @@ export interface StoreCounts {
   scopes: number;
   /** Rows skipped as malformed by the most recent store read. */
   malformed: number;
+  /** Rows loaded with the legacy empty-string fallback for absent content. */
+  missingContent?: number;
   /**
    * Active rows the use ledger has never credited (or not inside the window).
    * Undefined until ledger is read — an absent number, never a zero.
@@ -80,7 +82,12 @@ export interface StoreCounts {
    * named clusters are memory_consolidate's report. Undefined until the
    * scan runs.
    */
-  consolidation?: { clusters: number; provable: number; unmeasured: number };
+  consolidation?: {
+    clusters: number;
+    provable: number;
+    unmeasured: number;
+    oversized?: number;
+  };
 }
 
 /**

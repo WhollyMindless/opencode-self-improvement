@@ -17,7 +17,13 @@
 //
 // History and measurements: docs/adr/0001.
 import type { Memory } from "../store/model/memory.ts";
-import { LONG_QUERY_TOKENS, QUERY_STOPWORDS, words } from "./score.ts";
+import {
+  LONG_QUERY_TOKENS,
+  isRelevanceModifier,
+  proseQuery,
+  QUERY_STOPWORDS,
+  words,
+} from "./score.ts";
 
 export const GATE_ENV = "OPENCODE_MEMORY_QUERY_GATE";
 
@@ -67,6 +73,10 @@ const WORD = /[^a-z0-9_]+/;
  * punctuation and grammar, not concepts.
  */
 export function queryConcepts(query: string): string[] {
+  return literalConcepts(proseQuery(query));
+}
+
+function literalConcepts(query: string): string[] {
   const out: string[] = [];
   for (const w of query.toLowerCase().split(WORD))
     if (w.length > 2 && !QUERY_STOPWORDS.has(w) && !out.includes(w))
@@ -96,12 +106,23 @@ export function exactAliasMatches(
   rows: readonly Memory[],
 ): Set<Memory> {
   const matches = new Set<Memory>();
-  if (concepts.length < LONG_QUERY_TOKENS) return matches;
+  // Exact lookup uses the original query length, even when a modifier
+  // no longer counts toward the prose threshold.
+  if (!concepts.length) return matches;
+  const short =
+    concepts.length < LONG_QUERY_TOKENS &&
+    literalConcepts(query).length < LONG_QUERY_TOKENS;
   const terms = new Set(
     (query.toLowerCase().match(/[a-z0-9_.\-/]+/g) ?? [])
       .map((id) => id.replace(/^[./-]+|[./-]+$/g, ""))
-      .filter((id) => id.length > 2 && !QUERY_STOPWORDS.has(id)),
+      .filter(
+        (id) =>
+          id.length > 2 &&
+          !QUERY_STOPWORDS.has(id) &&
+          (!short || isRelevanceModifier(id)),
+      ),
   );
+  if (!terms.size) return matches;
   const owners = new Map<string, Memory>();
   for (const row of rows)
     for (const alias of row.kw ?? [])

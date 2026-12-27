@@ -14,6 +14,7 @@ import { join } from "node:path";
 import { formatLine } from "../../src/core/logfmt/format.ts";
 import { appendLog } from "../../src/core/logfmt/publish.ts";
 import { setRepoScope } from "../../src/identity/repokey.ts";
+import { addBlock } from "../../src/store/blocklist.ts";
 import { appendMemory } from "../../src/store/files/append.ts";
 import { loadAll, malformedCount } from "../../src/store/files/load.ts";
 import { startViewer, type ViewerServer } from "../../src/viewer/server.ts";
@@ -559,6 +560,49 @@ describe("store reader — ts is validated at load", () => {
     );
     expect(await loadAll()).toHaveLength(0);
     expect(malformedCount()).toBe(1);
+  });
+
+  test("status distinguishes skipped rows from absent and explicitly empty content", async () => {
+    const { tool, cleanup } = await loadPlugin(root);
+    const file = dayFile();
+    const ts = "2026-01-01T00:00:00Z";
+    const blocked = "2026-01-03T00:00:00Z";
+    const empty = 'ts=2026-01-02T00:00:00Z type=learning scope=ops content=""';
+    await addBlock(blocked, "fixture");
+    const rows = [
+      "type=learning scope=ops content=PRIVATE",
+      `ts=${ts} scope=ops content=PRIVATE`,
+      `ts=${ts} type=learning content=PRIVATE`,
+      "ts=PRIVATE type=learning scope=ops content=PRIVATE",
+      "   ",
+      `ts=${blocked} type=learning scope=ops`,
+      `ts=${ts} type=learning scope=ops`,
+      empty,
+    ];
+    await appendLog(file, rows.join("\n"));
+    await appendLog(join(root, "memory", "hits.logfmt"), "ev=hit");
+    const warnings: string[] = [];
+    const warn = console.warn;
+    console.warn = (...args) => warnings.push(args.join(" "));
+    try {
+      expect((await loadAll({ readOnly: true })).map((m) => m.content)).toEqual(
+        ["", ""],
+      );
+      expect(warnings).toHaveLength(0);
+      const report = await tool.memory_status!.execute({});
+      expect(report).toContain("4 malformed (skipped");
+      expect(report).toContain("1 loaded without a content field");
+      expect(report).not.toContain("PRIVATE");
+      expect(warnings.join("\n")).toContain("malformed row skipped");
+      expect(warnings.join("\n")).not.toContain("PRIVATE");
+      await Bun.write(file, empty + "\n");
+      const clean = await tool.memory_status!.execute({});
+      expect(clean).not.toContain("malformed");
+      expect(clean).not.toContain("without a content field");
+    } finally {
+      console.warn = warn;
+      await cleanup();
+    }
   });
 
   test("memory_status surfaces the malformed tally; a clean store shows none", async () => {

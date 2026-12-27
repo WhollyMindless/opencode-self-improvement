@@ -119,6 +119,9 @@ export interface RestoreResult {
   // verbatim (appended at the end) in every mode. Admin restores
   // report 0 — there is no foreign reader.
   foreignPreserved: number;
+  // A missing day file was recreated within this reader's scope. Never
+  // infer this notice from the presence of private rows in the snapshot.
+  recreatedFor?: "repo" | "global-only";
 }
 
 // Rows are keyed by their ts= field; unparseable lines key on the whole line.
@@ -223,6 +226,31 @@ export async function restoreSnapshot(
   );
 }
 
+async function validateRestoreTarget(realTarget: string, original: string) {
+  let targetInfo: Awaited<ReturnType<typeof lstat>> | undefined;
+  try {
+    targetInfo = await lstat(realTarget);
+  } catch (err) {
+    if (!(err instanceof Error && "code" in err && err.code === "ENOENT"))
+      throw err;
+  }
+  if (targetInfo) {
+    if (targetInfo.isSymbolicLink()) {
+      throw new Error(
+        `snapshot target must not be a symbolic link: ${original}`,
+      );
+    }
+    const targetReal = await realpath(realTarget);
+    if (relative(realTarget, targetReal) !== "") {
+      throw new Error(
+        `snapshot target must not be a symbolic link: ${original}`,
+      );
+    }
+    if (!targetInfo.isFile())
+      throw new Error(`snapshot target is not a file: ${original}`);
+  }
+}
+
 async function restoreResolvedSnapshot(
   snap: Awaited<ReturnType<typeof resolveSnapshot>>,
   memoryRootDir: string,
@@ -236,30 +264,7 @@ async function restoreResolvedSnapshot(
       `snapshot target escapes the memory root: ${snap.original}`,
     );
   }
-  let targetInfo: Awaited<ReturnType<typeof lstat>> | undefined;
-  try {
-    targetInfo = await lstat(realTarget);
-  } catch (err) {
-    if (!(err instanceof Error && "code" in err && err.code === "ENOENT"))
-      throw err;
-  }
-  if (targetInfo) {
-    if (targetInfo.isSymbolicLink()) {
-      throw new Error(
-        `snapshot target must not be a symbolic link: ${snap.original}`,
-      );
-    }
-    const targetReal = await realpath(realTarget);
-    if (relative(realTarget, targetReal) !== "") {
-      throw new Error(
-        `snapshot target must not be a symbolic link: ${snap.original}`,
-      );
-    }
-    if (!targetInfo.isFile())
-      throw new Error(`snapshot target is not a file: ${snap.original}`);
-  }
-  // Checks above ran on real paths; lock and write through the same lexical
-  // path every other writer uses, so the in-process lock queue is shared.
+  // Lock the same lexical path as appends so both join the same queue.
   const target = resolve(memoryRootDir, snap.original);
   const rawSnapLines = rows(await readFile(snap.path, "utf8"));
 
@@ -271,16 +276,19 @@ async function restoreResolvedSnapshot(
   return withStoreLock(
     target,
     async () => {
+      // Appends replace the day file. Keep lstat and realpath together
+      // with the read, after any writer ahead of us has published.
+      await validateRestoreTarget(realTarget, snap.original);
       // Identity before the first read of `target` here: everything published
       // below derives from what this read sees (logfmt.ts handoverRename).
       const since = await fileIdentity(target);
-      let current = "";
+      let current: string | undefined;
       try {
         current = await readFile(target, "utf8");
       } catch (err) {
         if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err;
       }
-      const curLines = rows(current);
+      const curLines = rows(current ?? "");
       // Deliberate deletions are read inside the lock too, so a forget that
       // finished just before this restore is honoured.
       const audited =
@@ -412,6 +420,9 @@ async function restoreResolvedSnapshot(
       return {
         target,
         restored: true,
+        ...(current === undefined && reader.kind !== "admin"
+          ? { recreatedFor: reader.kind }
+          : {}),
         mode,
         safety,
         concurrentAdded,

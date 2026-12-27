@@ -16,7 +16,8 @@
 //       identifiers telemetry already carries.
 //   sig a bottom-k sketch of the content's token hashes (see sketchOf).
 //       Supports near-match WITHOUT storing the prose.
-//   num hashes of the numeric tokens the statement asserted, and
+//   num hashes of the numeric tokens the statement asserted,
+//   num_v the grammar used to produce those tokens, and
 //   pol the polarity signs it asserted ("pos"/"neg").
 //       The value signatures that keep a CORRECTION from being refused as the
 //       rejected fact — see the note on {@link differsIn}. `pol` is a label from
@@ -54,6 +55,7 @@ import {
 } from "../../core/logfmt/publish.ts";
 import { readLines } from "../../core/logfmt/read.ts";
 import {
+  FIGURE_GRAMMAR_VERSION,
   numericTokens,
   polaritySigns,
   STOPWORDS,
@@ -127,9 +129,24 @@ export interface Tombstone {
    *  the row was written before value tracking existed, which is NOT the same
    *  thing as `[]` (tracked, and it asserted none) — see {@link differsIn}. */
   num?: string[];
+  /** Unstamped rows span multiple grammars. Never infer one from the date. */
+  num_v?: string;
   /** Polarity signs the rejected statement asserted ("pos"/"neg"). Same
    *  present/absent rule as `num`. */
   pol?: string[];
+}
+
+/** Only v1 and the unstamped grammars are known to agree on the presence
+ *  of figures. A new grammar must establish that again before opting in. */
+export function figureMatchMode(
+  t: Pick<Tombstone, "num" | "num_v">,
+  version: string = FIGURE_GRAMMAR_VERSION,
+): "standard" | "presence_only" | "exact_only" {
+  if (t.num_v !== undefined)
+    return t.num_v === version ? "standard" : "exact_only";
+  if (t.num === undefined) return "standard";
+  if (version !== "1") return "exact_only";
+  return t.num.length ? "presence_only" : "standard";
 }
 
 function tokenHash(token: string): string {
@@ -271,6 +288,7 @@ export async function tombstones(): Promise<Tombstone[]> {
       scope: typeof f.scope === "string" ? f.scope : undefined,
       type: typeof f.type === "string" ? f.type : undefined,
       sig: typeof f.sig === "string" ? f.sig.split(".").filter(Boolean) : [],
+      num_v: typeof f.num_v === "string" ? f.num_v : undefined,
       // Present-but-empty ("num=") means tracked with nothing asserted; absent
       // means the row predates value tracking. differsIn treats them apart.
       num:
@@ -334,6 +352,7 @@ export async function tombstoneMany(
         scope: e.scope,
         type: e.type,
         sig: sketchOf(e.content).join("."),
+        num_v: FIGURE_GRAMMAR_VERSION,
         num: values.num.join("."),
         pol: values.pol.join("."),
         rejected_at: at,

@@ -130,7 +130,7 @@ export const PULL_SHIPPED: PullScope = {
  */
 export function pullScopeFrom(
   options: Record<string, unknown> | undefined,
-  warn?: (message: string) => void,
+  warn?: (message: string, option: "pullOutputChars" | "pullTools") => void,
 ): PullScope {
   const chars = options?.pullOutputChars;
   const tools = options?.pullTools;
@@ -139,7 +139,8 @@ export function pullScopeFrom(
     (typeof chars === "number" && Number.isFinite(chars) && chars >= 0);
   if (!charsOk && warn) {
     warn(
-      `pullOutputChars must be a non-negative number; got ${JSON.stringify(chars) ?? String(chars)}. Using ${PULL_SHIPPED.outputChars}.`,
+      `pullOutputChars must be a non-negative number. Using ${PULL_SHIPPED.outputChars}.`,
+      "pullOutputChars",
     );
   }
   const outChars = charsOk
@@ -152,7 +153,8 @@ export function pullScopeFrom(
   const raw = Array.isArray(tools) ? tools : undefined;
   if (tools !== undefined && raw === undefined && warn) {
     warn(
-      `pullTools must be a list of tool names; got ${JSON.stringify(tools) ?? String(tools)}. Using the default ${PULL_SHIPPED.tools.join(", ")}.`,
+      `pullTools must be a list of tool names. Using the default ${PULL_SHIPPED.tools.join(", ")}.`,
+      "pullTools",
     );
   }
   const toolList = raw
@@ -160,9 +162,15 @@ export function pullScopeFrom(
     : [];
   if (raw && raw.length > 0 && toolList.length === 0 && warn) {
     warn(
-      `pullTools held no usable tool name; got ${JSON.stringify(tools)}. Using the default ${PULL_SHIPPED.tools.join(", ")}.`,
+      `pullTools held no usable tool name. Using the default ${PULL_SHIPPED.tools.join(", ")}.`,
+      "pullTools",
     );
   }
+  if (raw && toolList.length && toolList.length < raw.length)
+    warn?.(
+      "pullTools contains invalid names. Using only valid names.",
+      "pullTools",
+    );
   return {
     tools:
       raw && raw.length === 0

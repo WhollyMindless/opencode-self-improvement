@@ -60,7 +60,7 @@ describe("extractCallForms — prose and file-reference guards", () => {
   });
 });
 
-test("a facade call resolves to the split source definition and its signature", async () => {
+test("a facade call resolves to the split project source even when a dependency defines the same function", async () => {
   const root = mkdtempSync(join(tmpdir(), "osi-split-source-"));
   try {
     const implementation = join(root, "src", "boxBuilder.pure.ts");
@@ -79,6 +79,12 @@ test("a facade call resolves to the split source definition and its signature", 
     await Bun.write(
       join(root, "dist", "meshBuilder.js"),
       "export function CreateBox(compiledArg) {}",
+    );
+    // Both definitions are TypeScript under src. The dependency matches the
+    // MeshBuilder file hint and would outrank boxBuilder.pure.ts if indexed.
+    await Bun.write(
+      join(root, "node_modules", "legacy", "src", "meshBuilder.ts"),
+      "export function CreateBox(name, size, scene) { return scene; }",
     );
 
     const [form] = extractCallForms(
