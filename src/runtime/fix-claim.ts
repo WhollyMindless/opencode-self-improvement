@@ -10,13 +10,13 @@
 // already holds this for failure
 // lessons and findings ("a lesson must rest on the repo's own verdict, not on
 // the model's impression", src/capture/policy.ts); the fix-claim class is the
-// one uncited gap. This module is the predicate; src/runtime/capture.ts owns
-// the ledger and the receipt.
+// one uncited gap. This module is the predicate; src/runtime/candidate-checks.ts
+// applies it, and src/runtime/capture.ts owns the ledger and the receipt.
 //
 // Why the capture path and not the gate: the only auto-capture-path caller of
 // runWriteGate is src/runtime/capture.ts (remember/update/init also call the
-// gate — all outside this rule's documented exclusion), and capture.ts hosts the
-// pre-gate provenance filters (lessons, findings, restatement, contradiction)
+// gate — all outside this rule's documented exclusion), and candidate-checks.ts
+// holds its pre-gate checks (lessons, findings, restatement, contradiction),
 // where a citation is checked against the session ledger and the refusal is
 // receipt-recorded. A fix-claim is citation-scoped like lessons/findings, not
 // tag-scoped like the gate's order rule, so this seam is its natural home.

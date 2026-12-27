@@ -1,6 +1,6 @@
 # ADR 0013 — Attested findings: record-time extraction and the monotone citation gate
 
-Status: accepted (2026-12). Code: `src/capture/triggers.ts` (extraction, `afterTool`), `src/capture/policy.ts` (`attestedFindings`), `src/capture/citations.ts` (what is shown and may be cited), `src/capture/prompt.ts` (the ATTESTED FINDINGS block), `src/runtime/capture.ts` (the refusal gate and the `auto_capture_findings` receipt).
+Status: accepted (2026-12). Code: `src/capture/triggers.ts` (extraction, `afterTool`), `src/capture/policy.ts` (`attestedFindings`), `src/capture/citations.ts` (what is shown and may be cited), `src/capture/prompt.ts` (the ATTESTED FINDINGS block), `src/runtime/candidate-checks.ts` (the refusal), `src/runtime/capture.ts` (the `auto_capture_findings` receipt).
 
 ## Decision
 
