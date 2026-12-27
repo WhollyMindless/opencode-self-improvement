@@ -527,9 +527,7 @@ test("capture records each busy refusal and still records lag", async () => {
       "archive",
       "build",
     ]);
-    expect(refused.every((row) => String(row?.reason).includes("busy"))).toBe(
-      true,
-    );
+    expect(refused.every((row) => row?.reason === "store_busy")).toBe(true);
     expect(lines.filter((row) => row?.ev === "capture_lag")).toHaveLength(1);
     expect(readFileSync(path(today), "utf8")).toBe(before);
   });
