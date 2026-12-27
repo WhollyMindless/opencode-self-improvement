@@ -1,4 +1,7 @@
-import { expect, test } from "bun:test";
+import { beforeEach, expect, test } from "bun:test";
+import { resetCaptureCooldowns } from "../../src/runtime/capture.ts";
+import { holdCaptureDeadline } from "../helpers/capture-deadline.ts";
+import { checkpoint } from "../simulator/control.ts";
 import { TestHost } from "../simulator/host.ts";
 import { withTempStore } from "../helpers/temp-store.ts";
 import { readEvidenceLog } from "../helpers/logfmt.ts";
@@ -11,6 +14,8 @@ import {
 } from "../../src/capture/request.ts";
 
 const store = withTempStore({ prefix: "osi-request-" });
+beforeEach(() => resetCaptureCooldowns());
+
 const transcript = [
   {
     role: "user" as const,
@@ -30,15 +35,18 @@ for (const ending of ["request_timeout", "host_cancelled"] as const) {
     h.transcripts.set(ending, transcript);
     await h.start();
     const held = h.generation.pause("never answering provider");
-    const turn = h.turnEnd(ending);
+    const deadline =
+      ending === "request_timeout" ? holdCaptureDeadline(1000) : undefined;
     try {
+      const turn = h.turnEnd(ending);
       await held.entered;
       const signal = h.generationSignals[0]!;
+      expect(signal.aborted).toBe(false);
       const aborted = Promise.withResolvers<void>();
       signal.addEventListener("abort", () => aborted.resolve(), { once: true });
-      if (ending === "host_cancelled") h.captureCancellation.abort();
-      await aborted.promise;
-      await h.dispose();
+      if (deadline) deadline.expire();
+      else h.captureCancellation.abort();
+      await checkpoint("provider abort", aborted.promise);
       await turn;
       expect(signal.aborted).toBe(true);
       expect(
@@ -52,6 +60,7 @@ for (const ending of ["request_timeout", "host_cancelled"] as const) {
       expect(readEvidenceLog().filter((l) => l.ev === "capture_lag")).toEqual(
         [],
       );
+      await h.dispose();
       const evidence = readEvidenceLog();
       held.resolve(
         JSON.stringify([
@@ -67,10 +76,41 @@ for (const ending of ["request_timeout", "host_cancelled"] as const) {
       expect(await loadAll()).toEqual([]);
       expect(readEvidenceLog()).toEqual(evidence);
     } finally {
+      deadline?.restore();
       await h.close();
     }
   });
 }
+
+test("expiry during a transcript read refuses capture before generation", async () => {
+  const h = new TestHost("request", {
+    directory: store.root,
+    options: { autoCapture: true, captureRequestTimeoutMs: 1000 },
+  });
+  await h.start();
+  const read = h.transcriptReads.pause("transcript read");
+  const deadline = holdCaptureDeadline(1000);
+  try {
+    const turn = h.turnEnd("slow-read");
+    await read.entered;
+    deadline.expire();
+    await turn;
+    const evidence = readEvidenceLog();
+    expect(
+      evidence
+        .filter((l) => l.ev === "auto_capture_refused")
+        .map((l) => l.reason),
+    ).toEqual(["request_timeout"]);
+    read.resolve(transcript);
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(h.generation.calls).toHaveLength(0);
+    expect(readEvidenceLog()).toEqual(evidence);
+    expect(await loadAll()).toEqual([]);
+  } finally {
+    deadline.restore();
+    await h.close();
+  }
+});
 
 test("a request deadline starts at request creation, independently of teardown", async () => {
   const request = createCaptureRequest(25);
