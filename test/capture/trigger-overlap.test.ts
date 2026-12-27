@@ -639,9 +639,12 @@ for (const captureDelta of [false, true]) {
     try {
       await failedCheck();
       await f.overlap("idle");
-      expect(
-        ev(readEvidenceLog(), "auto_capture_refused")[0]?.reason,
-      ).toContain("fixture write failure");
+      expect(ev(readEvidenceLog(), "auto_capture_refused")[0]?.reason).toBe(
+        "write_failed",
+      );
+      expect(JSON.stringify(readEvidenceLog())).not.toContain(
+        "fixture write failure",
+      );
       expect(f.prompts).toHaveLength(2);
       for (const prompt of f.prompts) expect(prompt).toContain("overlap-probe");
     } finally {
