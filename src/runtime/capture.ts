@@ -35,6 +35,7 @@ import {
   writeTarget,
 } from "../identity/repokey.ts";
 import { loadAll } from "../store/files/load.ts";
+import { StoreBusyError } from "../store/lock.ts";
 import { isInjectable } from "../store/model/predicates.ts";
 import {
   type Reader,
@@ -1657,7 +1658,8 @@ export function configureAutoCapture(
                 trigger,
                 type: c.type,
                 scope: redactSecrets(c.scope),
-                reason: String(err),
+                reason:
+                  err instanceof StoreBusyError ? "store_busy" : "write_failed",
                 retired: durable.join(",") || undefined,
                 model: modelTag,
               },

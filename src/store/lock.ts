@@ -153,6 +153,8 @@ export const LOCK_RESTORE: LockOptions = {
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
+export class StoreBusyError extends Error {}
+
 const busyMessage = (file: string, waitedMs: number): string =>
   `memory store is busy: ${basename(file)} has been locked for ${waitedMs}ms — retry`;
 
@@ -165,7 +167,7 @@ function onLockTimeout<T>(
   const ms = Math.round(waited);
   opts.onEvent?.("timeout", ms);
   if (opts.onTimeout === "proceed") return fn();
-  throw new Error(busyMessage(file, ms));
+  throw new StoreBusyError(busyMessage(file, ms));
 }
 
 // An entry exists while one owner holds the turn. Waiters can leave the FIFO
