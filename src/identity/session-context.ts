@@ -170,6 +170,9 @@ export function createSessionContext(
             rememberSessionDir(sid, dir);
             pendingStandIns.delete(sid);
             if (method === "fromSession") {
+              // The firm binding now prevents repeat reads. After eviction
+              // the next caller must be free to ask for the row again.
+              apiBindTried.delete(sid);
               const transcript = messageBindings.get(sid);
               if (transcript?.retry) {
                 transcript.retry.resolve(undefined);
