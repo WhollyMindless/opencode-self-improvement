@@ -187,7 +187,7 @@ interface ChildEnv {
   limit?: string;
   model?: string;
   timeoutMs?: number;
-  crashAfterMs?: number;
+  crashOnStart?: boolean;
   retries?: number;
   retryGapMs?: number;
   deadlineMs?: number;
@@ -233,9 +233,7 @@ function spawnChild(
       ...(env.timeoutMs !== undefined
         ? { OSI_CHILD_TIMEOUT_MS: String(env.timeoutMs) }
         : {}),
-      ...(env.crashAfterMs !== undefined
-        ? { OSI_CHILD_CRASH_AFTER_MS: String(env.crashAfterMs) }
-        : {}),
+      OSI_CHILD_CRASH_ON_START: env.crashOnStart ? "1" : "0",
       ...(env.retries !== undefined
         ? { OSI_CHILD_RETRIES: String(env.retries) }
         : {}),
@@ -790,7 +788,7 @@ describe("cross-process seat gate", () => {
       timeoutMs: HOLDER_REQUEST_TIMEOUT_MS,
       // Die mid-call: no cleanup, no release, no end event — the claim is
       // orphaned for the TTL to reap.
-      crashAfterMs: 50,
+      crashOnStart: true,
       retries: CRASH_HOLDER_RETRIES,
       retryGapMs: CRASH_HOLDER_RETRY_GAP_MS,
       deadlineMs: CRASH_HOLDER_DEADLINE_MS,
