@@ -28,10 +28,20 @@ export const register: ToolRegister = (editor, deps) => {
           };
         if (!res.deleted.length)
           return {
-            content: `No memories found for ${args.type} in ${args.scope}`,
+            content: res.preserved?.length
+              ? `Preserved ${res.preserved.length} user-stated ${args.type} ` +
+                `memory(s) in ${args.scope}: the agent cannot delete what the ` +
+                `user stated — only the user may remove them (the viewer). ` +
+                `Nothing was deleted.`
+              : `No memories found for ${args.type} in ${args.scope}`,
           };
+        const preservedNote = res.preserved?.length
+          ? ` Preserved ${res.preserved.length} user-stated row(s) ` +
+            `(${res.preserved.map((d) => d.memory.ts).join(", ")}): only the ` +
+            `user may delete those.`
+          : "";
         return {
-          content: `Deleted ${res.deleted.length} ${args.type} memory(s) from ${args.scope}. Audit: ${res.audit}`,
+          content: `Deleted ${res.deleted.length} ${args.type} memory(s) from ${args.scope}.${preservedNote} Audit: ${res.audit}`,
         };
       },
     }),

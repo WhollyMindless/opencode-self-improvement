@@ -7,12 +7,12 @@ import {
   quarantineReasons,
 } from "../store/quarantine/quarantine.ts";
 import { canonicalFile, memoryRoot } from "../core/config/paths.ts";
-import { bracketList, parseLine } from "../core/logfmt/format.ts";
+import { bracketList, formatLine, parseLine } from "../core/logfmt/format.ts";
 import { readLines } from "../core/logfmt/read.ts";
 import { appendMemory } from "../store/files/append.ts";
 import { valueConflicts } from "./value-conflict.ts";
 import { loadScope } from "../store/files/load.ts";
-import { snapshotFiles } from "../store/files/snapshots.ts";
+import { snapshotFiles, stampRow } from "../store/files/snapshots.ts";
 import {
   markManySupersededReport,
   type SupersedeFields,
@@ -27,7 +27,11 @@ import {
   recordWriteBlocked,
 } from "../telemetry/record.ts";
 import { getCurrent, noteAuthored } from "../core/state.ts";
-import { AUTO_CAPTURE_TAG, USER_GUIDED_TAG } from "../core/tags.ts";
+import {
+  AUTO_CAPTURE_TAG,
+  USER_GUIDED_TAG,
+  USER_STATED_TAG,
+} from "../core/tags.ts";
 import { MAX_WRITE_EVIDENCE_REFS } from "../capture/triggers.ts";
 import { flattenMemoryText } from "../store/sanitize.ts";
 import { containsSecret, redactSecrets } from "../store/secrets.ts";
@@ -682,6 +686,12 @@ export async function runWriteGate(
     : null;
 
   // ---- GATE-2: no stale memories apply here -------------------------------
+  // The value-conflict guard's invariant, extended to this gate's two
+  // retirement plans (drift and canonical): a user-stated row is retired
+  // only by another user-stated (or guided) candidate — an ordinary or
+  // inferred write may not bury what the user stated.
+  const statedCandidate = candidate.tags?.includes(USER_STATED_TAG) === true;
+  const guidedCandidate = candidate.tags?.includes(USER_GUIDED_TAG) === true;
   const delta = deltaTokens(candidate, g1.drift);
   const stale: StaleRef[] = [];
   for (const m of scopeMems) {
@@ -726,6 +736,15 @@ export async function runWriteGate(
     // rivalry (the target is never a contender): the update IS the sanctioned
     // supersession for that row.
     if (s.memory.ts === ctx.supersedesTs) continue;
+    // A user-stated row is not retired by an ordinary write's drift plan
+    // (the ref_stale line above still records the reading — only the
+    // retirement is refused).
+    if (
+      !statedCandidate &&
+      !guidedCandidate &&
+      s.memory.tags?.includes(USER_STATED_TAG)
+    )
+      continue;
     driftPlan.push({
       s,
       target,
@@ -791,6 +810,14 @@ export async function runWriteGate(
       // canonical registry's (see the GATE-2 drift skip above).
       if (m.ts === ctx.supersedesTs) continue;
       if (tokens(m.content).some((t) => valueSet.has(t))) continue;
+      // Same protection as the drift plan: canonical alignment never
+      // neutralizes a user-stated row on an ordinary write.
+      if (
+        !statedCandidate &&
+        !guidedCandidate &&
+        m.tags?.includes(USER_STATED_TAG)
+      )
+        continue;
       const from = rawTokens(m.content).find(
         (t) =>
           !STOPWORDS.has(t.toLowerCase()) &&
@@ -866,16 +893,33 @@ export async function runWriteGate(
   // retrieval keywords or status is a metadata EDIT on that row (GATE-3
   // already refuses to see it as a rival), and collapsing it would silently
   // drop the edit — the tool could then never edit kw or status at all.
-  const exact = exactPoll.find(
-    (m) =>
-      m.type === candidate.type &&
-      m.content === candidate.content &&
-      (m.ts !== ctx.supersedesTs ||
-        (sameStrList(m.kw, candidate.kw) &&
-          sameStrList(m.tags, candidate.tags) &&
-          m.issue === candidate.issue &&
-          (m.status ?? "settled") === (candidate.status ?? "settled"))),
-  );
+  const exactPred = (m: Memory) =>
+    m.type === candidate.type &&
+    m.content === candidate.content &&
+    (m.ts !== ctx.supersedesTs ||
+      (sameStrList(m.kw, candidate.kw) &&
+        sameStrList(m.tags, candidate.tags) &&
+        m.issue === candidate.issue &&
+        (m.status ?? "settled") === (candidate.status ?? "settled")));
+  // Where the incoming write's row would land: its own repo, or global.
+  const destination =
+    candidate.repo ??
+    (writeAt.ok ? (writeAt.scope?.key ?? "global") : undefined);
+  // A durable user-stated write carries the user's explicit save; a
+  // session-scoped one stores no row and never protects anything.
+  const statedDurable =
+    candidate.tags?.includes(USER_STATED_TAG) === true &&
+    candidate.session !== true;
+  let exact = exactPoll.find(exactPred);
+  if (statedDurable && destination !== undefined && exact) {
+    // Match duplicates in the write's own destination first: a twin in
+    // another destination (a global row for a repo-local write, a repo row
+    // for a global write) must not absorb the user's explicit save.
+    const own = exactPoll.find(
+      (m) => (m.repo ?? "global") === destination && exactPred(m),
+    );
+    if (own) exact = own;
+  }
   // Same-type live rows that could compete with the incoming statement; the
   // row an update replaces is never a contender.
   const live = active.filter(
@@ -939,6 +983,22 @@ export async function runWriteGate(
     // near-duplicate of a live row.
     overlapMatch = rival.m;
     overlapScore = Math.round(rival.score * 100) / 100;
+  }
+
+  // A durable user-stated write whose only exact twin lives in a different
+  // destination must not collapse into it: the unconditional collapse return
+  // would skip the write entirely ("Duplicate ignored"), so the user's
+  // explicit durable save is never stored in its own destination and the
+  // other row stays unprotected. Skip the collapse — the write is stored in
+  // its own destination below and the other row is left untouched. The rival
+  // branch above never ran for this match, so no overlap block is introduced.
+  if (
+    collapseMatch &&
+    statedDurable &&
+    destination !== undefined &&
+    (collapseMatch.repo ?? "global") !== destination
+  ) {
+    collapseMatch = undefined;
   }
 
   // A declined near-match, recorded so the guard is falsifiable in the field:
@@ -1016,11 +1076,19 @@ export async function runWriteGate(
   // hand-copied refs are redundant (gate injection).
   const planningObject = candidate.status === "open";
   const behaviorGrounded = ctx.hasGateCheck || ctx.hasEngagement === true;
+  // A user-stated statement is grounded by the user, not by the code: the
+  // explicit `userStated` attestation records that the user said this, and
+  // empirical grounding is the right test for claims ABOUT code, not for the
+  // user's own words. The memory type alone is not a user signal — an agent
+  // guess filed as `preference`/`decision` still faces the grounding rule.
+  // An empty scope is still ambiguous: that is a findability defect, not a
+  // grounding one.
+  const userIntent = candidate.tags?.includes(USER_STATED_TAG) === true;
   const ambiguous =
     !ctx.trusted &&
     !canon &&
     (candidate.scope === "" ||
-      (!planningObject && g1.refs === 0 && !behaviorGrounded));
+      (!userIntent && !planningObject && g1.refs === 0 && !behaviorGrounded));
 
   let blockReason: string | undefined;
   let blockFlags: string[] = [];
@@ -1124,6 +1192,47 @@ export async function runWriteGate(
   }
 
   if (collapseMatch) {
+    // An attested restatement of a stored row confirms the user's provenance
+    // on the row that stands: the collapse must not drop it, or the user's
+    // confirmation is silently lost and the row stays unprotected against the
+    // agent's own update/forget. Merge the tag in place; the incoming copy is
+    // still not stored a second time. The confirmation is only as durable and
+    // as wide as the write carrying it: a session-scoped restatement stores no
+    // row and dies at compaction, so it never protects one, and a write only
+    // stamps the row it would itself land on — a repo-local restatement that
+    // collapses onto a global row leaves the global copy unmarked. A
+    // cross-destination twin never reaches this branch for a durable
+    // user-stated write (the collapse is skipped above, so the write lands
+    // in its own destination instead).
+    if (
+      candidate.tags?.includes(USER_STATED_TAG) === true &&
+      candidate.session !== true &&
+      destination !== undefined &&
+      (collapseMatch.repo ?? "global") === destination &&
+      !collapseMatch.tags?.includes(USER_STATED_TAG)
+    ) {
+      const marked = await stampRow(
+        collapseMatch.file,
+        collapseMatch.ts,
+        (fields) => {
+          const tags =
+            typeof fields.tags === "string" ? fields.tags.split(",") : [];
+          if (tags.includes(USER_STATED_TAG)) return null;
+          tags.push(USER_STATED_TAG);
+          fields.tags = tags.join(",");
+          return formatLine(fields);
+        },
+      );
+      if (marked) {
+        await rec("provenance_merged", {
+          gate: 3,
+          match: collapseMatch.ts,
+          ch,
+          action: "user_stated_provenance",
+          chain,
+        });
+      }
+    }
     return { action: "collapsed", chain, collapsedWith: collapseMatch.ts };
   }
 
