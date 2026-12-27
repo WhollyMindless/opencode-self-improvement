@@ -152,10 +152,8 @@ export function buildCapturePrompt(
             "",
           ]
         : [
-            // Explicit, because silence here reads as "no lesson-worthy failure
-            // occurred", which is a different claim: this session ran no gate at
-            // all, or every gate it ran passed.
-            "No command failed in this session: emit no `blocker` lesson row.",
+            // Earlier failures may already have been answered.
+            "No command failure is available to cite in this pass: emit no `blocker` lesson row.",
             "",
           ]
       : []),
@@ -180,10 +178,8 @@ export function buildCapturePrompt(
             "",
           ]
         : [
-            // Explicit, because silence here reads as "no empirical material
-            // was observed", which is a different claim: the session ran no
-            // exception-producing tool, or none printed an exception.
-            "No exception observations were recorded from this session's tool output: emit no `learning` row citing a finding.",
+            // This list covers only the current capture window.
+            "No exception observations are available to cite in this pass: emit no `learning` row citing a finding.",
             "",
           ]
       : []),
