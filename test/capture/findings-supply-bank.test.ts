@@ -18,7 +18,7 @@ import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { resetCaptureCooldowns, resetSessionModels } from "../../src/index.ts";
 import { loadPlugin, withTempStore, type LoadedPlugin } from "../harness.ts";
-import { readEvidenceLog } from "../helpers/logfmt.ts";
+import { waitForCapture } from "./wait-for-capture.ts";
 
 // Verbatim run29 probe outputs (run29-t2patch3/django__django-13023.jsonl).
 const PROBE1 =
@@ -90,15 +90,7 @@ describe("supply bank — containment per exploration type", () => {
       type: "session.execution.succeeded",
       data: { sessionID: sid },
     });
-    const deadline = Date.now() + 6000;
-    while (
-      !readEvidenceLog().some(
-        (event) => event.ev === "capture_lag" && event.session === sid,
-      )
-    ) {
-      if (Date.now() >= deadline) throw new Error("capture did not complete");
-      await Bun.sleep(5);
-    }
+    await waitForCapture(sid);
     return String(plugin.capture.generate.calls[0]?.prompt ?? "");
   }
 
@@ -148,7 +140,9 @@ describe("supply bank — containment per exploration type", () => {
     expect(prompt).toContain("conversion from dict to Decimal");
     // The failure channel is still blind to this session — every probe exited
     // 0 — which is exactly the supply gap the findings block closes.
-    expect(prompt).toContain("No command failed in this session");
+    expect(prompt).toContain(
+      "No command failure is available to cite in this pass",
+    );
   });
 
   test("long probe commands fit the real capture prompt's findings budget", async () => {
@@ -307,7 +301,7 @@ describe("supply bank — containment per exploration type", () => {
       [],
     );
     expect(prompt).toContain(
-      "No exception observations were recorded from this session's tool output",
+      "No exception observations are available to cite in this pass",
     );
     expect(prompt).not.toContain("ATTESTED FINDINGS");
   });
@@ -341,7 +335,7 @@ describe("supply bank — containment per exploration type", () => {
       [],
     );
     expect(prompt).toContain(
-      "No exception observations were recorded from this session's tool output",
+      "No exception observations are available to cite in this pass",
     );
     expect(prompt).not.toContain("ATTESTED FINDINGS");
   });

@@ -1,7 +1,8 @@
 # Surfaces
 
 The terminal panel and chat report show session and shared-store statistics.
-The browser editor manages the store directly. These surfaces make no model call.
+The browser editor manages the store directly. `memory_status` computes the
+statistics without calling a model.
 
 ## Terminal (opencode CLI)
 
@@ -18,15 +19,17 @@ The plugin ships a TUI half (`@opencode/plugin/tui`) that loads automatically.
   an explicit abstention), **RECENT BLOCKED WRITES** (with gate reasons), **STORE**
   (active / superseded / open / scopes). The `malformed` count covers skipped
   rows with a missing `ts`, `type` or `scope` or an invalid timestamp. STORE
-  separately counts rows loaded without a `content` field. Press `r` to refresh
-  or `f` for fullscreen.
+  separately counts rows loaded without a `content` field. While the panel has
+  focus, scroll with ↑/↓ or Page Up/Page Down. Press `r` to refresh, `f` to
+  toggle fullscreen, or Esc to close.
 - **Block toast** when a write is refused (`notifyBlocked: false` to silence).
 
 ## Desktop / web / IDE
 
-The terminal slots do not exist there, so use the self-installed
-**`/memory-report`** chat command: session and store sections rendered in the
-conversation, plus the harness activity breakdown below. In other supported
+The terminal panel is unavailable here. The self-installed **`/memory-report`**
+command prompts the agent to call `memory_status`, so running it can involve a
+model. It shows session and store sections in the conversation, plus the
+harness activity breakdown below. In other supported
 harnesses, ask the agent to call `memory_status`.
 
 ## Combined and per-harness activity
