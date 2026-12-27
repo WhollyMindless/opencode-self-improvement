@@ -77,6 +77,7 @@ import {
   fixClaimEnabled,
   unverifiedFixClaim,
 } from "./fix-claim.ts";
+import { citableEvidence } from "../capture/citations.ts";
 import { lagSince } from "../capture/lag.ts";
 import {
   advanceCaptureCursor,
@@ -89,11 +90,7 @@ import {
   prefixFingerprint,
   transcriptReplaced,
 } from "../capture/policy.ts";
-import {
-  buildCapturePrompt,
-  MAX_FINDING_CITATION_CHARS,
-  MAX_FINDING_COMMAND_CHARS,
-} from "../capture/prompt.ts";
+import { buildCapturePrompt } from "../capture/prompt.ts";
 import {
   classifyProviderRefusal,
   PERMANENT_REFUSAL_REASONS,
@@ -1097,45 +1094,7 @@ export function configureAutoCapture(
           sinceCalls,
           reopen,
         );
-        const attested = evidence.failures.map((f) =>
-          // Ledger args are raw tool input. A failing
-          // `bun test --token=sk-...` put the credential verbatim into the
-          // ATTESTED FAILURES block — the transcript scrub does not cover
-          // this input. Redact at construction, so the prompt renders the
-          // safe string AND the citation check compares against the same
-          // representation the model was shown (docs/adr/0006).
-          redactSecrets(f.arg ? `${f.cmd} — ${f.arg}` : f.cmd),
-        );
-        // A lesson citation must copy a COMPLETE displayed field. Substring
-        // presence cannot establish that the cited command ran:
-        // `includes("tsc")` accepted a lesson citing `tsc` when the only
-        // failure was `bun test --test-name-pattern tsc`. The list renders
-        // `cmd — arg`; membership is tested against each whole entry, its
-        // cmd, and its arg — never a fragment. `tsc` is none of those for
-        // that failure and is refused; the cmd-only citation the prompt's own
-        // example uses still passes.
-        const lessonSet = new Set<string>();
-        for (const f of attested) {
-          lessonSet.add(normWs(f).toLowerCase());
-          const sep = f.lastIndexOf(" — ");
-          if (sep > 0) {
-            lessonSet.add(normWs(f.slice(0, sep)).toLowerCase());
-            lessonSet.add(normWs(f.slice(sep + 3)).toLowerCase());
-          }
-        }
-        // Redact and flatten complete ledger fields before truncating them.
-        // The displayed observation is also the exact citation key.
-        const findings = evidence.findings.map(({ finding, arg }) => ({
-          observation: flattenMemoryText(redactSecrets(finding))
-            .trim()
-            .slice(0, MAX_FINDING_CITATION_CHARS)
-            .trimEnd(),
-          command: flattenMemoryText(redactSecrets(arg ?? ""))
-            .trim()
-            .slice(0, MAX_FINDING_COMMAND_CHARS)
-            .trimEnd(),
-        }));
-        const findingSet = new Set(findings.map((f) => f.observation));
+        const citable = citableEvidence(evidence);
         // Fix-claim verification: whole-field membership keys of every
         // PASS run's recorded arg in this session's ledger. Built once per pass
         // so a fix-claim row can be checked against the repo's own verdict, not
@@ -1156,8 +1115,8 @@ export function configureAutoCapture(
           captureMax,
           redactSecrets(userProse).slice(-1500),
           knownRows,
-          attested,
-          findings,
+          citable.failures,
+          citable.findings,
         );
         const promptChars = capturePrompt.length;
         // A capture start records admission. Adapter preflight can still
@@ -1419,7 +1378,7 @@ export function configureAutoCapture(
         candidates = candidates.filter((c) => {
           if (c.failure !== undefined) {
             const cite = normWs(c.failure).toLowerCase();
-            if (cite && lessonSet.has(cite)) {
+            if (cite && citable.failureCitations.has(cite)) {
               lessonsKept++;
               return true;
             }
@@ -1427,7 +1386,7 @@ export function configureAutoCapture(
             return false;
           }
           if (c.finding !== undefined) {
-            if (c.finding !== null && findingSet.has(c.finding)) {
+            if (c.finding !== null && citable.findingCitations.has(c.finding)) {
               findingsKept++;
               return true;
             }
@@ -1444,7 +1403,7 @@ export function configureAutoCapture(
               trigger,
               kept: lessonsKept,
               refused: lessonsRefused,
-              attested: attested.length,
+              attested: citable.failures.length,
               ...(modelTag ? { model: modelTag } : {}),
             },
             false,
@@ -1463,7 +1422,7 @@ export function configureAutoCapture(
               trigger,
               kept: findingsKept,
               refused: findingsRefused,
-              attested: findings.length,
+              attested: citable.findings.length,
               ...(modelTag ? { model: modelTag } : {}),
             },
             false,
