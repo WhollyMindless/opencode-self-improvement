@@ -23,6 +23,86 @@ Which event runs what: a pull request runs every job above — the `windows-late
 
 The test scripts run files across at most four worker processes with Bun's file isolation. To reproduce an order-dependent failure the way it would appear in one shared process, run `bun test ./test/` or `bun test ./e2e/ --timeout 240000` directly.
 
+## Local performance checks
+
+Before opening a PR, run these checks if the change can affect any case below,
+including shared code used by the tokenizer or secret redactor. Documentation-only
+changes need no timing run.
+
+From the repository root on an idle machine, initialize once on a clean,
+known-good commit that includes the fixtures.
+
+```sh
+bun run test:performance --init --reason "Known-good reference before the change"
+```
+
+Switch to the candidate branch or worktree in the same clone, keep the same
+Bun build and run the comparison.
+
+```sh
+bun run test:performance
+```
+
+The check prints the local JSON path under Git's common directory. Worktrees
+share history. Host, CPU, platform, Bun build or fixture changes select another
+file. Initialization refuses to overwrite one. A normal check only reads it.
+If changing fixtures and plugin code together, commit the fixtures first
+and initialize on that commit. An interrupted acceptance may leave a `.tmp`
+beside the baseline. Confirm no other writer is running before removing it.
+Synthetic stores and repositories are temporary. Workers ignore local
+`OPENCODE_MEMORY_*` overrides and dotenv files. No model or network is needed.
+
+| Case | Timed work | Minimum increase |
+| --- | --- | --- |
+| `write-limit` | Reject a million characters with evidence | 0.25 ms |
+| `scanner-limit` | 300,000 pairs of path and call scans over the cap | 0.25 ms |
+| `write` | Promote five calls against 300 sources, 5,000 dependency files and 20 notes | 2 ms |
+| `rotation` | Record a repeated tool outcome across ledger rotation | 1 ms |
+| `supersede` | Retire one row in a 30-day, 300-row store (#215) | 1 ms |
+| `recall` | Run `memory_recall` over 300 rows, including store reads, with hit telemetry disabled | 0.25 ms |
+| `relevance` | Select and render ten times from 300 loaded rows | 0.25 ms |
+
+Each batch discards three warmups and takes 20 samples. The median drives the
+decision. p95 shows tail latency. A 10% increase warns. More than 20% with
+at least the listed increase must repeat in a fresh process to fail. For example,
+a 0.5 ms write-limit reference needs a 0.25 ms increase (50%) to fail. A
+smaller increase of at least 10% still warns. Workers stop after two minutes. A median
+absolute deviation above both 25% and the floor, or medians differing by more
+than both 20% of the smaller value and the floor, indicates noise.
+
+- **0** means pass or warning. Inspect warnings before posting.
+- **1** means a confirmed regression, a broken fixture, a failed growth check
+  or a command error. Sustained system load can slow both timing batches.
+  Rerun a timing failure on an idle machine and recheck the reference commit
+  before attributing it to the change or accepting a slowdown.
+  Tokenizer and redaction checks compare equal amounts
+  of text at different lengths, including digit-free words (#503) and
+  unmatched PEM markers (#290). Growth must stay below 4x.
+- **2** means inconclusive. Check the baseline, close busy workloads and rerun.
+  Compare the reference and candidate on the same machine before blaming a change.
+
+### Before posting and during review
+
+- [ ] Compare the candidate with the known-good reference. Rerun after any
+  further changes to the measured code.
+- [ ] In the PR, identify both commits, OS and Bun version. For affected cases,
+  report the reference and candidate medians, change in milliseconds and
+  percent, candidate p95 and verdict. Include growth ratios when relevant.
+- [ ] Investigate warnings even on exit 0. Rerun inconclusive results and
+  resolve unexplained regressions, fixture failures and growth failures before posting.
+- [ ] Reviewers should check that the results cover the changed paths and that
+  any intentional slowdown has a measured cost and a clear benefit. Keep the
+  original comparison in the PR even after updating the local baseline.
+
+If the cost is intentional, document the measured tradeoff in the PR and
+record just that case on a clean commit. For example, after reviewing a write
+slowdown, run `bun run test:performance --accept write --reason "Validate each reference before promotion"`.
+Then run the full check again. Both recording commands require two consistent
+batches, store the mean of their medians and the higher p95, and retain each
+commit, date, reason and values locally. They cannot waive growth or fixture
+failures. CI exercises the decision rules with fixed numbers. Wall-clock
+thresholds stay out of `bun test` and the merge gate.
+
 ## Windows certificate tests
 
 Run the tests with Git for Windows' `usr\bin` on PATH so the certificate

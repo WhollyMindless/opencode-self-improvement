@@ -12,6 +12,7 @@ function elapsed(text: string, calls: number) {
 // the same per batch. Re-reading a run from every "eyJ" in it costs about 16x
 // as much on the longer input. The last shape is real tokens, so matches count.
 for (const [shape, unit] of [
+  ["unmatched PEM", "-----BEGIN PRIVATE KEY-----\n"],
   ["repeated starts", "-eyJaaaaaaaaaaaa"],
   ["short starts", "-eyJ"],
   ["dotted starts", "eyJaaaaaaaa."],
@@ -23,6 +24,12 @@ for (const [shape, unit] of [
   const factor = 16;
   const short = unit.repeat(Math.ceil((8 * 1024) / unit.length));
   const long = short.repeat(factor);
+  if (
+    shape === "unmatched PEM" &&
+    (redactSecrets(long) !== long ||
+      redactSecrets(`${unit}key\n-----END PRIVATE KEY-----`).includes("key"))
+  )
+    throw new Error("PEM control failed");
   const calls = 2;
   elapsed(short, calls * factor);
   elapsed(long, calls);
