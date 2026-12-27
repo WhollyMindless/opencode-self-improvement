@@ -10,7 +10,14 @@
 // still sweep the remaining files until they have SEEN the row. That is what
 // these tests pin, in both directions: one lock on the normal path, and the old
 // behaviour preserved for a store that breaks the mapping.
-import { afterEach, beforeEach, expect, setSystemTime, test } from "bun:test";
+import {
+  afterEach,
+  beforeEach,
+  expect,
+  setSystemTime,
+  spyOn,
+  test,
+} from "bun:test";
 import { appendFileSync, mkdirSync, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
@@ -34,6 +41,7 @@ import {
   withStoreLock,
 } from "../../src/store/lock.ts";
 import { releaseQuarantine } from "../../src/store/quarantine/release.ts";
+import * as evidence from "../../src/telemetry/record.ts";
 import { removeStore } from "../helpers/remove-store.ts";
 
 let root: string;
@@ -232,6 +240,22 @@ test("contention on the containing day file still refuses the supersede", async 
     LOCK_WRITE,
   );
   await entered;
+  // LOCK_WRITE reports a timeout without awaiting its evidence write.
+  // Keep the real write alive until it closes the file, before teardown.
+  const record = evidence.record;
+  const pending: Promise<void>[] = [];
+  const errors: unknown[] = [];
+  const spy = spyOn(evidence, "record").mockImplementation(
+    (...args: Parameters<typeof record>) => {
+      const write = record(...args);
+      pending.push(
+        write.catch((err) => {
+          errors.push(err);
+        }),
+      );
+      return write;
+    },
+  );
   try {
     await expect(
       markSuperseded(target.ts, {
@@ -240,10 +264,20 @@ test("contention on the containing day file still refuses the supersede", async 
       }),
     ).rejects.toThrow(/busy/);
     expect((await loadAll()).some((m) => m.superseded_by)).toBe(false);
+    expect(spy).toHaveBeenCalledWith(
+      "store_lock",
+      expect.objectContaining({ event: "timeout", op: "write" }),
+    );
   } finally {
     release();
-    await holder;
+    try {
+      await holder;
+    } finally {
+      spy.mockRestore();
+      await Promise.all(pending);
+    }
   }
+  expect(errors).toEqual([]);
 }, 30_000);
 
 // The narrowing addresses a row by the day its own ts names, so it is only ever
