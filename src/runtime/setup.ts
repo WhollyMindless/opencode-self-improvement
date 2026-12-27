@@ -161,6 +161,7 @@ async function setupAttributedMemory(
   const {
     useRegisteredDirectories,
     gateContext,
+    awaitingStandIn,
     ownerlessWriter,
     refuseOwnerlessWrite,
     toolIds,
@@ -224,6 +225,7 @@ async function setupAttributedMemory(
       optionWarnings: warnings.map((w) => w.message),
       toolIds,
       bindSessionIdentity,
+      awaitingStandIn,
       ownerlessWriter,
       refuseOwnerlessWrite,
       gateContext,
