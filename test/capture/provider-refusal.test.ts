@@ -440,7 +440,7 @@ test("a healthy capture model still promotes rows and completes", async () => {
     expect(refusalReasons()).toEqual([]);
     const lines = statusLines();
     expect(lines.join("\n")).toContain(
-      "last outcome completed, 1 rows, 0 refused",
+      "last outcome completed · window totals across sessions — 1 row, 0 refused",
     );
   } finally {
     await f.cleanup();

@@ -40,6 +40,7 @@ import {
   estTok,
   fmtCount,
 } from "../../src/status/format.ts";
+import { summarizeHarnessActivity } from "../../src/status/harness-stats.ts";
 import { captureHealth } from "../../src/status/metrics.ts";
 import type { StatusPayload } from "../../src/status/payload.ts";
 import {
@@ -720,6 +721,49 @@ describe("renderMemoryReport", () => {
     expect(text).toContain("0 refused");
   });
 
+  test.each([
+    ["earlier", 30],
+    ["latest", 7],
+  ] as const)(
+    "auto-capture totals span sessions when the %s pass promoted both rows",
+    (saved, days) => {
+      const now = Date.now();
+      const lines: string[] = [];
+      const emit = (session: string, ev: string, fields = {}) =>
+        lines.push(
+          formatLine({
+            harness: "opencode",
+            session,
+            ts: new Date(now - 60000 + lines.length * 1000).toISOString(),
+            ev,
+            ...fields,
+          }),
+        );
+      emit("earlier", "plugin_load", { capture: "on" });
+      for (const session of ["earlier", "latest"]) {
+        emit(session, "auto_capture_start");
+        if (session === saved) {
+          emit(session, "auto_capture_promoted", { row: "first" });
+          emit(session, "auto_capture_promoted", { row: "second" });
+        }
+        emit(session, "capture_lag");
+        emit(session, "auto_capture_finish", { reason: "completed" });
+      }
+      const activity = summarizeHarnessActivity(lines, [], days, now);
+      const text = renderMemoryReport({
+        status: null,
+        store: payload().store,
+        blocked: [],
+        harnessActivity: activity,
+        captureHarness: "opencode",
+        capture: activity.harnesses[0].captureHealth,
+      });
+      expect(text).toContain(
+        `configuration and activity for opencode\n  auto-capture: on, last outcome completed · ${days}d totals across sessions — 2 rows, 0 refused`,
+      );
+    },
+  );
+
   test("auto-capture line: firing shows last fire, rows, and refusals", () => {
     const text = renderMemoryReport({
       status: null,
@@ -1142,7 +1186,7 @@ describe("captureHealth cut-pass reporting", () => {
     expect(h.cutPasses).toBeUndefined();
     const lines = captureLines(h);
     expect(lines).toEqual([
-      "  auto-capture: on, last fired 1h ago, 0 rows, 0 refused",
+      "  auto-capture: on, last fired 1h ago · window totals across sessions — 0 rows, 0 refused",
     ]);
     expect(lines.join("\n")).not.toMatch(/cut pass/i);
   });
@@ -1162,7 +1206,7 @@ describe("captureHealth cut-pass reporting", () => {
     expect(h.cutPasses).toBeUndefined();
     const lines = captureLines(h);
     expect(lines).toEqual([
-      "  auto-capture: on, last fired 1h ago, 0 rows, 0 refused",
+      "  auto-capture: on, last fired 1h ago · window totals across sessions — 0 rows, 0 refused",
     ]);
     expect(lines.join("\n")).not.toMatch(/cut pass/i);
   });
@@ -1199,7 +1243,7 @@ describe("captureHealth cut-pass reporting", () => {
     expect(h.cutPasses).toBeUndefined();
     const lines = captureLines(h);
     expect(lines).toEqual([
-      "  auto-capture: on, last outcome completed, 0 rows, 0 refused",
+      "  auto-capture: on, last outcome completed · window totals across sessions — 0 rows, 0 refused",
     ]);
     expect(lines.join("\n")).not.toMatch(/cut pass/i);
   });
@@ -1221,7 +1265,7 @@ describe("captureHealth cut-pass reporting", () => {
       );
       expect(h.cutPasses).toBeUndefined();
       expect(captureLines(h)).toEqual([
-        `  auto-capture: on, last outcome ${reason}, 0 rows, ${refused} refused`,
+        `  auto-capture: on, last outcome ${reason} · window totals across sessions — 0 rows, ${refused} refused`,
       ]);
     },
   );
@@ -1246,7 +1290,7 @@ describe("captureHealth cut-pass reporting", () => {
     expect(h.arrivedWithoutStart).toBe(true);
     expect(h.cutPasses).toBe(1);
     expect(captureLines(h)).toEqual([
-      "  auto-capture: on, last fired 1h ago, 0 rows, 0 refused — 1 cut pass in the window (started, no completion)",
+      "  auto-capture: on, last fired 1h ago · window totals across sessions — 0 rows, 0 refused — 1 cut pass in the window (started, no completion)",
     ]);
   });
 
@@ -1273,7 +1317,7 @@ describe("captureHealth cut-pass reporting", () => {
       );
       expect(h.cutPasses).toBe(count);
       expect(captureLines(h)).toEqual([
-        `  auto-capture: on, last fired 1h ago, 0 rows, 0 refused${suffix}`,
+        `  auto-capture: on, last fired 1h ago · window totals across sessions — 0 rows, 0 refused${suffix}`,
       ]);
     },
   );
@@ -1293,7 +1337,7 @@ describe("captureHealth cut-pass reporting", () => {
     );
     expect(h.cutPasses).toBe(1);
     expect(captureLines(h)).toEqual([
-      "  auto-capture: on, last fired 1h ago, 0 rows, 0 refused — 1 cut pass in the window (started, no completion)",
+      "  auto-capture: on, last fired 1h ago · window totals across sessions — 0 rows, 0 refused — 1 cut pass in the window (started, no completion)",
     ]);
   });
 
@@ -1312,7 +1356,7 @@ describe("captureHealth cut-pass reporting", () => {
     );
     expect(h.cutPasses).toBe(1);
     expect(captureLines(h)).toEqual([
-      "  auto-capture: on, last outcome completed, 0 rows, 0 refused — 1 cut pass in the window (started, no completion)",
+      "  auto-capture: on, last outcome completed · window totals across sessions — 0 rows, 0 refused — 1 cut pass in the window (started, no completion)",
     ]);
   });
 
@@ -1333,7 +1377,7 @@ describe("captureHealth cut-pass reporting", () => {
     );
     expect(h.cutPasses).toBe(1);
     expect(captureLines(h)).toEqual([
-      "  auto-capture: on, last fired 1h ago, 0 rows, 0 refused — 1 cut pass in the window (started, no completion)",
+      "  auto-capture: on, last fired 1h ago · window totals across sessions — 0 rows, 0 refused — 1 cut pass in the window (started, no completion)",
     ]);
   });
 
@@ -1352,7 +1396,7 @@ describe("captureHealth cut-pass reporting", () => {
     );
     expect(h.cutPasses).toBe(2);
     expect(captureLines(h)).toEqual([
-      "  auto-capture: on, last fired 1h ago, 0 rows, 0 refused — 2 cut passes in the window (started, no completion)",
+      "  auto-capture: on, last fired 1h ago · window totals across sessions — 0 rows, 0 refused — 2 cut passes in the window (started, no completion)",
     ]);
   });
 
@@ -1376,7 +1420,7 @@ describe("captureHealth cut-pass reporting", () => {
       nowMs,
     );
     expect(captureLines(h)).toEqual([
-      "  auto-capture: on, last fired 2h ago, 0 rows, 0 refused — 1 cut pass in the window (started, no completion) — corpus truncated on 1/1 scan passes; scan restatements are a floor and rows an upper bound over a partial corpus",
+      "  auto-capture: on, last fired 2h ago · window totals across sessions — 0 rows, 0 refused — 1 cut pass in the window (started, no completion) — corpus truncated on 1/1 scan passes; scan restatements are a floor and rows an upper bound over a partial corpus",
     ]);
   });
 
@@ -1400,7 +1444,7 @@ describe("captureHealth cut-pass reporting", () => {
     );
     expect(h.cutPasses).toBe(1);
     expect(captureLines(h)).toEqual([
-      "  auto-capture: on, last fired 1h ago, 0 rows, 0 refused — 1 cut pass in the window (started, no completion)",
+      "  auto-capture: on, last fired 1h ago · window totals across sessions — 0 rows, 0 refused — 1 cut pass in the window (started, no completion)",
     ]);
     const control = captureHealth(
       [
@@ -1432,7 +1476,7 @@ describe("captureHealth cut-pass reporting", () => {
     );
     expect(h.cutPasses).toBe(1);
     expect(captureLines(h)).toEqual([
-      "  auto-capture: on, last outcome insufficient_host_grant, 0 rows, 1 refused — 1 cut pass in the window (started, no completion)",
+      "  auto-capture: on, last outcome insufficient_host_grant · window totals across sessions — 0 rows, 1 refused — 1 cut pass in the window (started, no completion)",
     ]);
     const control = captureHealth(
       [heartbeat, start(3_600, "ses_a")],
@@ -1467,7 +1511,7 @@ describe("captureHealth cut-pass reporting", () => {
     expect(h.cutPasses).toBeUndefined();
     const lines = captureLines(h);
     expect(lines).toEqual([
-      "  auto-capture: on, last outcome completed, 0 rows, 0 refused",
+      "  auto-capture: on, last outcome completed · window totals across sessions — 0 rows, 0 refused",
     ]);
     expect(lines.join("\n")).not.toMatch(/cut pass/i);
     expect(lines.join("\n")).not.toMatch(/no completion/i);
@@ -1494,7 +1538,7 @@ describe("captureHealth cut-pass reporting", () => {
     expect(h.cutPasses).toBeUndefined();
     const lines = captureLines(h);
     expect(lines).toEqual([
-      "  auto-capture: on, last outcome completed, 0 rows, 0 refused",
+      "  auto-capture: on, last outcome completed · window totals across sessions — 0 rows, 0 refused",
     ]);
     expect(lines.join("\n")).not.toMatch(/cut pass/i);
     expect(lines.join("\n")).not.toMatch(/no completion/i);
@@ -1522,7 +1566,7 @@ describe("captureHealth cut-pass reporting", () => {
     expect(h.cutPasses).toBe(1);
     expect(captureLines(h)).toEqual([
       expect.stringMatching(
-        /^  auto-capture: on, last fired [^,]+, 0 rows, 0 refused — 1 cut pass in the window \(started, no completion\)$/,
+        /^  auto-capture: on, last fired [^·]+ · window totals across sessions — 0 rows, 0 refused — 1 cut pass in the window \(started, no completion\)$/,
       ),
     ]);
   });
@@ -1548,7 +1592,7 @@ describe("captureHealth cut-pass reporting", () => {
     expect(h.cutPasses).toBeUndefined();
     const lines = captureLines(h);
     expect(lines).toEqual([
-      "  auto-capture: on, last outcome completed, 0 rows, 0 refused",
+      "  auto-capture: on, last outcome completed · window totals across sessions — 0 rows, 0 refused",
     ]);
     expect(lines.join("\n")).not.toMatch(/cut pass/i);
     expect(lines.join("\n")).not.toMatch(/no completion/i);
@@ -1596,7 +1640,7 @@ describe("captureHealth cut-pass reporting", () => {
     );
     expect(h.cutPasses).toBeUndefined();
     expect(captureLines(h)).toEqual([
-      "  auto-capture: on, last outcome request_timeout, 0 rows, 1 refused",
+      "  auto-capture: on, last outcome request_timeout · window totals across sessions — 0 rows, 1 refused",
     ]);
     const control = captureHealth(
       [
@@ -1613,7 +1657,7 @@ describe("captureHealth cut-pass reporting", () => {
     );
     expect(control.cutPasses).toBe(1);
     expect(captureLines(control)).toEqual([
-      "  auto-capture: on, last fired 48m ago, 0 rows, 1 refused — 1 cut pass in the window (started, no completion)",
+      "  auto-capture: on, last fired 48m ago · window totals across sessions — 0 rows, 1 refused — 1 cut pass in the window (started, no completion)",
     ]);
   });
 
@@ -1641,7 +1685,7 @@ describe("captureHealth cut-pass reporting", () => {
     );
     expect(h.cutPasses).toBeUndefined();
     expect(captureLines(h)).toEqual([
-      "  auto-capture: on, last outcome completed, 0 rows, 1 refused",
+      "  auto-capture: on, last outcome completed · window totals across sessions — 0 rows, 1 refused",
     ]);
   });
 
@@ -1665,7 +1709,7 @@ describe("captureHealth cut-pass reporting", () => {
     );
     expect(h.cutPasses).toBeUndefined();
     expect(captureLines(h)).toEqual([
-      "  auto-capture: on, last outcome completed, 0 rows, 1 refused",
+      "  auto-capture: on, last outcome completed · window totals across sessions — 0 rows, 1 refused",
     ]);
   });
 
@@ -1687,7 +1731,7 @@ describe("captureHealth cut-pass reporting", () => {
     );
     expect(h.cutPasses).toBe(1);
     expect(captureLines(h)).toEqual([
-      "  auto-capture: on, last fired 48m ago, 0 rows, 1 refused — 1 cut pass in the window (started, no completion)",
+      "  auto-capture: on, last fired 48m ago · window totals across sessions — 0 rows, 1 refused — 1 cut pass in the window (started, no completion)",
     ]);
   });
 
@@ -1715,7 +1759,7 @@ describe("captureHealth cut-pass reporting", () => {
     );
     expect(h.cutPasses).toBeUndefined();
     expect(captureLines(h)).toEqual([
-      "  auto-capture: on, last outcome request_timeout, 0 rows, 3 refused",
+      "  auto-capture: on, last outcome request_timeout · window totals across sessions — 0 rows, 3 refused",
     ]);
   });
 });

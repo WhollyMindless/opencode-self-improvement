@@ -215,13 +215,13 @@ const CAPTURE_REFUSAL_LINES: Record<CaptureRefusalReason, string> = {
  * the loss wherever the ladder lands instead — the `off` heartbeat of the
  * newest session does not erase a queue the older one saturated.
  */
-export function captureLines(c: CaptureHealth): string[] {
+export function captureLines(c: CaptureHealth, days?: number): string[] {
   const lost = c.lastDropped
     ? [
         `  auto-capture: ${CAPTURE_DROP_LINES[c.lastDropped.reason]}; last lost ${ago(c.lastDropped.at)}`,
       ]
     : [];
-  const lines = [...captureStateLines(c), ...lost];
+  const lines = [...captureStateLines(c, days), ...lost];
   if (c.state === "on") {
     if (c.lastNoModel)
       lines.push(
@@ -248,7 +248,7 @@ export function captureLines(c: CaptureHealth): string[] {
 }
 
 /** The evidence ladder alone, without the host-queue loss line. */
-function captureStateLines(c: CaptureHealth): string[] {
+function captureStateLines(c: CaptureHealth, days?: number): string[] {
   switch (c.state) {
     case "off":
       return ["  auto-capture: off (autoCapture: false)"];
@@ -269,6 +269,9 @@ function captureStateLines(c: CaptureHealth): string[] {
         "  auto-capture: switch_mismatch — captureOnCompact is on but autoCapture is false; nothing fires",
       ];
     case "on": {
+      // Only the outcome belongs to the latest pass. Counts span the window.
+      const period = days === undefined ? "window" : `${days}d`;
+      const totals = `${period} totals across sessions — ${c.rows} row${c.rows === 1 ? "" : "s"}, ${c.blocked} refused`;
       // A cut is never erased by a later benign receipt: all alive
       // renderings carry the window's cut count, the loss before the cap
       // note (severity before recency, as in the ranking below); the inert
@@ -300,7 +303,7 @@ function captureStateLines(c: CaptureHealth): string[] {
         (!c.lastStarted || c.lastTerminal.at >= c.lastStarted)
       )
         return [
-          `  auto-capture: on, last outcome ${c.lastTerminal.reason}, ${c.rows} rows, ${c.blocked} refused` +
+          `  auto-capture: on, last outcome ${c.lastTerminal.reason} · ${totals}` +
             cutClause,
         ];
       // Inert means NO execution evidence at all: no candidate line and no
@@ -346,7 +349,7 @@ function captureStateLines(c: CaptureHealth): string[] {
       }
       const fired = c.lastFired ?? c.lastExecuted;
       return [
-        `  auto-capture: on, last fired ${fired ? ago(fired) : "now"}, ${c.rows} rows, ${c.blocked} refused` +
+        `  auto-capture: on, last fired ${fired ? ago(fired) : "now"} · ${totals}` +
           cutClause +
           ((c.cappedPasses ?? 0) > 0
             ? ` — corpus truncated on ${c.cappedPasses}/${c.passes} scan passes; scan restatements are a floor and rows an upper bound over a partial corpus`
@@ -548,7 +551,9 @@ export function renderMemoryReport(input: {
   }
   if (sizing.length) out.push(`  ${sizing.join(" · ")}`);
   const captureSection = [
-    ...(input.capture ? captureLines(input.capture) : []),
+    ...(input.capture
+      ? captureLines(input.capture, input.harnessActivity?.days)
+      : []),
     ...evidenceWriteLines(input.evidence),
   ];
   if (captureSection.length) {
