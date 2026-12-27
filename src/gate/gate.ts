@@ -893,16 +893,33 @@ export async function runWriteGate(
   // retrieval keywords or status is a metadata EDIT on that row (GATE-3
   // already refuses to see it as a rival), and collapsing it would silently
   // drop the edit — the tool could then never edit kw or status at all.
-  const exact = exactPoll.find(
-    (m) =>
-      m.type === candidate.type &&
-      m.content === candidate.content &&
-      (m.ts !== ctx.supersedesTs ||
-        (sameStrList(m.kw, candidate.kw) &&
-          sameStrList(m.tags, candidate.tags) &&
-          m.issue === candidate.issue &&
-          (m.status ?? "settled") === (candidate.status ?? "settled"))),
-  );
+  const exactPred = (m: Memory) =>
+    m.type === candidate.type &&
+    m.content === candidate.content &&
+    (m.ts !== ctx.supersedesTs ||
+      (sameStrList(m.kw, candidate.kw) &&
+        sameStrList(m.tags, candidate.tags) &&
+        m.issue === candidate.issue &&
+        (m.status ?? "settled") === (candidate.status ?? "settled")));
+  // Where the incoming write's row would land: its own repo, or global.
+  const destination =
+    candidate.repo ??
+    (writeAt.ok ? (writeAt.scope?.key ?? "global") : undefined);
+  // A durable user-stated write carries the user's explicit save; a
+  // session-scoped one stores no row and never protects anything.
+  const statedDurable =
+    candidate.tags?.includes(USER_STATED_TAG) === true &&
+    candidate.session !== true;
+  let exact = exactPoll.find(exactPred);
+  if (statedDurable && destination !== undefined && exact) {
+    // Match duplicates in the write's own destination first: a twin in
+    // another destination (a global row for a repo-local write, a repo row
+    // for a global write) must not absorb the user's explicit save.
+    const own = exactPoll.find(
+      (m) => (m.repo ?? "global") === destination && exactPred(m),
+    );
+    if (own) exact = own;
+  }
   // Same-type live rows that could compete with the incoming statement; the
   // row an update replaces is never a contender.
   const live = active.filter(
@@ -966,6 +983,22 @@ export async function runWriteGate(
     // near-duplicate of a live row.
     overlapMatch = rival.m;
     overlapScore = Math.round(rival.score * 100) / 100;
+  }
+
+  // A durable user-stated write whose only exact twin lives in a different
+  // destination must not collapse into it: the unconditional collapse return
+  // would skip the write entirely ("Duplicate ignored"), so the user's
+  // explicit durable save is never stored in its own destination and the
+  // other row stays unprotected. Skip the collapse — the write is stored in
+  // its own destination below and the other row is left untouched. The rival
+  // branch above never ran for this match, so no overlap block is introduced.
+  if (
+    collapseMatch &&
+    statedDurable &&
+    destination !== undefined &&
+    (collapseMatch.repo ?? "global") !== destination
+  ) {
+    collapseMatch = undefined;
   }
 
   // A declined near-match, recorded so the guard is falsifiable in the field:
@@ -1167,10 +1200,10 @@ export async function runWriteGate(
     // as wide as the write carrying it: a session-scoped restatement stores no
     // row and dies at compaction, so it never protects one, and a write only
     // stamps the row it would itself land on — a repo-local restatement that
-    // collapses onto a global row leaves the global copy unmarked.
-    const destination =
-      candidate.repo ??
-      (writeAt.ok ? (writeAt.scope?.key ?? "global") : undefined);
+    // collapses onto a global row leaves the global copy unmarked. A
+    // cross-destination twin never reaches this branch for a durable
+    // user-stated write (the collapse is skipped above, so the write lands
+    // in its own destination instead).
     if (
       candidate.tags?.includes(USER_STATED_TAG) === true &&
       candidate.session !== true &&

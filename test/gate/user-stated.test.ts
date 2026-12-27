@@ -338,9 +338,10 @@ describe("#847 user-stated memory", () => {
         { sessionID: "collapse-global", callID: "remember-1" },
       );
       expect(first.content).toContain("Remembered");
-      // A repo-local restatement WITH the attestation collapses onto the
-      // global row, but the confirmation's destination is this repo's row:
-      // the global copy must not gain the protection.
+      // A repo-local restatement WITH the attestation does not collapse onto
+      // the global row: the confirmation's destination is this repo's row, so
+      // the write is stored here — the global copy stays untouched and
+      // unmarked, and the user's explicit save lands in its own destination.
       const second = await plugin.tools.memory_remember.execute(
         {
           type: "preference",
@@ -350,10 +351,77 @@ describe("#847 user-stated memory", () => {
         },
         { sessionID: "collapse-global", callID: "remember-2" },
       );
-      expect(second.content).toContain("Duplicate ignored");
+      expect(second.content).toContain("Remembered");
       const rows = (await loadAll()).filter(isActive);
-      expect(rows).toHaveLength(1);
-      expect(rows[0]?.tags ?? []).not.toContain(USER_STATED);
+      expect(rows).toHaveLength(2);
+      const globalRow = rows.find((m) => (m.repo ?? "global") === "global");
+      const localRow = rows.find((m) => (m.repo ?? "global") !== "global");
+      expect(globalRow?.tags ?? []).not.toContain(USER_STATED);
+      expect(localRow?.tags).toContain(USER_STATED);
+      // Through forget: the agent's cleanup deletes the unprotected global
+      // row but cannot touch the user-stated repo-local row — the explicit
+      // save survives.
+      const forget = await plugin.tools.memory_forget.execute(
+        { scope: "style", type: "preference", reason: "agent cleanup" },
+        { sessionID: "collapse-global", callID: "forget-1" },
+      );
+      expect(forget.content).toContain("Preserved 1 user-stated");
+      const after = (await loadAll()).filter(isActive);
+      expect(after).toHaveLength(1);
+      expect(after[0]?.tags).toContain(USER_STATED);
+      expect(after[0]?.content).toBe("The user prefers short commit messages.");
+    } finally {
+      await plugin.cleanup();
+    }
+  });
+
+  test("AC2: a global user-stated write is not swallowed by a repo-local duplicate", async () => {
+    const plugin = await freshProject();
+    try {
+      // A repo-local row stored without the attestation.
+      const first = await plugin.tools.memory_remember.execute(
+        {
+          type: "preference",
+          scope: "style",
+          content: "The user prefers short commit messages.",
+          status: "open",
+        },
+        { sessionID: "collapse-local", callID: "remember-1" },
+      );
+      expect(first.content).toContain("Remembered");
+      // The same statement returns with global: true and the attestation:
+      // the only twin lives in a different destination, so the write must not
+      // collapse into it — the explicit global save is stored globally with
+      // the user-stated tag and the local row is left untouched.
+      const second = await plugin.tools.memory_remember.execute(
+        {
+          type: "preference",
+          scope: "style",
+          content: "The user prefers short commit messages.",
+          global: true,
+          userStated: true,
+        },
+        { sessionID: "collapse-local", callID: "remember-2" },
+      );
+      expect(second.content).toContain("Remembered");
+      const rows = (await loadAll()).filter(isActive);
+      expect(rows).toHaveLength(2);
+      const globalRow = rows.find((m) => (m.repo ?? "global") === "global");
+      const localRow = rows.find((m) => (m.repo ?? "global") !== "global");
+      expect(globalRow?.tags).toContain(USER_STATED);
+      expect(localRow?.tags ?? []).not.toContain(USER_STATED);
+      // Through forget: the agent's cleanup deletes the unprotected local
+      // row but cannot touch the user-stated global row — the explicit save
+      // survives in the destination the user asked for.
+      const forget = await plugin.tools.memory_forget.execute(
+        { scope: "style", type: "preference", reason: "agent cleanup" },
+        { sessionID: "collapse-local", callID: "forget-1" },
+      );
+      expect(forget.content).toContain("Preserved 1 user-stated");
+      const after = (await loadAll()).filter(isActive);
+      expect(after).toHaveLength(1);
+      expect(after[0]?.tags).toContain(USER_STATED);
+      expect(after[0]?.repo ?? "global").toBe("global");
     } finally {
       await plugin.cleanup();
     }
