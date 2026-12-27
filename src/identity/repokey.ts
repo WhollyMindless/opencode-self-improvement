@@ -271,7 +271,20 @@ export function resolveRepo(startDir: string): RepoScope {
 // drift: a long-lived server must not grow this with every session
 // ever seen.
 const byDir = new Map<string, RepoScope>();
-const bySession = new Map<string, { dir: string; scope: RepoScope }>();
+const bySession = new Map<
+  string,
+  { dir: string; scope: RepoScope; provisional: boolean }
+>();
+
+// Refresh recency without replacing the token held by an in-flight capture.
+function bindingFor(sid: string) {
+  const entry = bySession.get(sid);
+  if (entry) {
+    bySession.delete(sid);
+    bySession.set(sid, entry);
+  }
+  return entry;
+}
 
 /** Opaque binding identity, replaced even when a session moves away and back. */
 export function sessionBindingToken(sid: string): object | undefined {
@@ -288,10 +301,16 @@ function scopeForDir(dir: string): RepoScope {
 }
 
 export function rememberSessionDir(sid: string, dir: string): void {
-  provisional.delete(sid);
-  const prev = bySession.get(sid);
-  if (prev && prev.dir === dir) return;
-  bySession.set(sid, { dir, scope: scopeForDir(dir) });
+  setBinding(sid, dir, false);
+}
+
+function setBinding(sid: string, dir: string, provisional: boolean): void {
+  const prev = bindingFor(sid);
+  if (prev?.dir === dir) {
+    prev.provisional = provisional;
+    return;
+  }
+  bySession.set(sid, { dir, scope: scopeForDir(dir), provisional });
   while (bySession.size > SESSION_CAP)
     bySession.delete(bySession.keys().next().value as string);
 }
@@ -302,43 +321,40 @@ export function rememberSessionDir(sid: string, dir: string): void {
 // far as the flow can know (never the module scope, which belongs to whoever
 // loaded LAST, residual multi-setup gap). Real identity from the event
 // stream or the session-row API always replaces a provisional binding.
-const provisional = new Set<string>();
-
 export function bindSessionProvisional(
   sid: string,
   dir: string | undefined,
 ): void {
   if (!sid || sid === "?" || !dir || bySession.has(sid)) return;
-  rememberSessionDir(sid, dir);
-  provisional.add(sid);
+  setBinding(sid, dir, true);
 }
 
 // A host's own answer that may be out of date: better than a guess at this
 // workspace, never better than a firm binding.
 export function bindSessionStandIn(sid: string, dir: string): void {
   if (sessionDirFirm(sid)) return;
-  rememberSessionDir(sid, dir);
-  provisional.add(sid);
+  setBinding(sid, dir, true);
 }
 
 // sessionDir, but only when the binding is FIRM (learned from the session's
 // own events or the session row) — the guard for lookups that must not stop
 // early on a provisional guess.
 export function sessionDirFirm(sid?: string): string | undefined {
-  if (sid && provisional.has(sid)) return undefined;
-  return sessionDir(sid);
+  if (!isNamedSid(sid)) return undefined;
+  const entry = bindingFor(sid);
+  return entry?.provisional ? undefined : entry?.dir;
 }
 
 export function sessionDir(sid?: string): string | undefined {
   if (!sid || sid === "?") return undefined;
-  return bySession.get(sid)?.dir;
+  return bindingFor(sid)?.dir;
 }
 
 // The scope a write/read belongs to: the session's when known, else the
 // module scope (null = unscoped process = global rows).
 export function repoScopeFor(sid?: string): RepoScope | null {
   if (sid && sid !== "?") {
-    const e = bySession.get(sid);
+    const e = bindingFor(sid);
     if (e) return e.scope;
   }
   return current;
@@ -351,7 +367,7 @@ export function repoScopeFor(sid?: string): RepoScope | null {
 // is null, which the ambient reader has always read as "everything").
 export function sessionScope(sid?: unknown): RepoScope | undefined {
   if (!isNamedSid(sid)) return undefined;
-  return bySession.get(sid)?.scope;
+  return bindingFor(sid)?.scope;
 }
 
 /** Did the host actually name a session? ("?" and absent mean nobody.) */
@@ -384,5 +400,4 @@ export function writeTarget(sid?: unknown): WriteTarget {
 export function resetSessionScopes(): void {
   bySession.clear();
   byDir.clear();
-  provisional.clear();
 }
