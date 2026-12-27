@@ -116,6 +116,7 @@ import {
 } from "./transcript.ts";
 
 interface CaptureDependencies {
+  subscriptionFailed?: (subsystem: "capture") => void;
   instanceDir: string | undefined;
   gateContext: (sid?: string) => GateContext;
   guarded: typeof Guarded;
@@ -345,7 +346,13 @@ const SEAT_ADMISSION_WAIT_FRACTION = 0.5;
 export function configureAutoCapture(
   host: MemoryCaptureHost,
   options: Record<string, unknown>,
-  { instanceDir, gateContext, guarded, onGuidedPromoted }: CaptureDependencies,
+  {
+    instanceDir,
+    gateContext,
+    guarded,
+    onGuidedPromoted,
+    subscriptionFailed,
+  }: CaptureDependencies,
 ) {
   let onCompactCapture: CompactCapture | undefined;
   let onTurnCapture: TurnCapture | undefined;
@@ -764,7 +771,7 @@ export function configureAutoCapture(
         // mined rows belong to, and rows with no owner are exactly what the
         // store refuses. Skip BEFORE the model call — no tokens spent on a
         // capture that cannot be stored — and leave the reason in evidence.
-        if (!writeTarget(sid).ok) {
+        if (!(captureGate.writeAt ?? writeTarget(sid)).ok) {
           await recordBestEffort(
             "auto_capture_refused",
             { session: sid, trigger, ...(modelTag ? { model: modelTag } : {}) },
@@ -1909,6 +1916,7 @@ export function configureAutoCapture(
           console.warn(
             `[opencode-self-improvement] auto-capture (idle) subscription failed (ignored): ${safeErrorMessage(err)}`,
           );
+          subscriptionFailed?.("capture");
         }
       })();
       captureCleanup = async () => {
