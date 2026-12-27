@@ -63,6 +63,50 @@ for (const [state, others, next] of [
     });
   });
 
+for (const source of ["move", "transcript"])
+  test(`a firm ${source} after a row miss permits a shared reread after eviction`, async () => {
+    const a = join(store.root, "repoA");
+    const b = join(store.root, "repoB");
+    mkdirSync(a);
+    mkdirSync(b);
+    await runScenario("miss then firm binding", async (scenario) => {
+      const host = scenario.host("server", { directory: a });
+      await host.start();
+      await host.request("writer", "unknown");
+      expect(sessionDirFirm("writer")).toBeUndefined();
+      if (source === "move") await host.move("writer", b);
+      else {
+        host.directories.set("writer", b);
+        host.transcriptDirectories.set("writer", b);
+        await host.request("writer", "known");
+        host.transcriptDirectories.delete("writer");
+      }
+      expect(sessionDirFirm("writer")).toBe(b);
+      for (let i = 0; i < SESSION_CAP; i++) await host.move(`other-${i}`, a);
+      expect(sessionDir("writer")).toBeUndefined();
+
+      const lookup = host.sessionDirectoryReads.pause("fresh row");
+      const save = (scope: string, content: string) =>
+        host.invoke("writer", "memory_remember", {
+          type: "context",
+          status: "open",
+          scope,
+          content,
+        });
+      const first = save("infra", "The omega gateway flushes every 90 seconds");
+      await Promise.race([lookup.entered, first]);
+      const second = save(
+        "shipping",
+        "The packing line pauses during inventory recounts.",
+      );
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      lookup.resolve(b);
+      await Promise.all([first, second]);
+      expect(host.sessionDirectoryReads.calls).toEqual(["writer", "writer"]);
+      expect((await loadAll()).map((row) => row.repoPath)).toEqual([b, b]);
+    });
+  });
+
 for (const setup of [true, false])
   test(`cache a missing row until eviction (setup directory: ${setup})`, async () => {
     const instanceDir = setup ? store.root : undefined;
