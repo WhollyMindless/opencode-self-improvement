@@ -246,6 +246,18 @@ async function setupAttributedMemory(
   const compaction = compactionCheck(host);
   const lifecycle = await registerHooks(host.lifecycle, {
     subscriptionFailed,
+    samplingWarning(reason) {
+      // Only fixed reason codes cross the adapter boundary into evidence.
+      if (reason !== "registration_failed" && reason !== "signed_request")
+        return;
+      recordSyncBestEffort(
+        "sampling_skipped",
+        { reason },
+        false,
+        undefined,
+        owner,
+      );
+    },
     observeCompaction: compaction.observe,
     guarded,
     sessions,

@@ -14,6 +14,7 @@ import { peekTurn, setCurrent } from "../core/state.ts";
 import type { CompactCapture, TurnCapture } from "../host/capture.ts";
 import type {
   CompactionEvent,
+  LifecycleDiagnostics,
   MemoryLifecycleHost,
 } from "../host/lifecycle.ts";
 import {
@@ -54,7 +55,7 @@ export interface RideAt {
   turnKey?: string;
 }
 
-interface HookDependencies {
+interface HookDependencies extends LifecycleDiagnostics {
   subscriptionFailed?: (subsystem: "lifecycle") => void;
   observeCompaction?: (phase: CompactionEvent["phase"]) => void;
   guarded: typeof Guarded;
@@ -111,6 +112,7 @@ export async function registerHooks(
   {
     observeCompaction,
     subscriptionFailed,
+    samplingWarning,
     guarded,
     sessions,
     instanceDir,
@@ -131,6 +133,7 @@ export async function registerHooks(
 
   // Bookkeeping: track the active session/tool/call before a tool runs.
   return host.register({
+    samplingWarning,
     beforeTool: (event) =>
       guarded("tool.execute.before", async () => {
         setCurrent({
