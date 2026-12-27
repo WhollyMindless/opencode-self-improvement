@@ -893,6 +893,34 @@ describe("capture availability refusal", () => {
     expect(Number(scan?.verdicts)).toBe(1);
   });
 
+  test("a pass refused before the tree check reads nothing, and says so", async () => {
+    const sid = await capture(
+      makeRepo("unread"),
+      [
+        {
+          type: "decision",
+          scope: "av-unread",
+          content: "Fixed the total; verified with `bun test x.ts` passing.",
+        },
+      ],
+      "ses-unread",
+    );
+    expect(
+      readEvidenceLog().find(
+        (l) => l.ev === "auto_capture_scan" && String(l.session) === sid,
+      ),
+    ).toMatchObject({
+      candidates: "1",
+      files: "0",
+      bytes: "0",
+      ms: "0",
+      tracked: "false",
+      capped: "false",
+      verdicts: "0",
+      restatements: "0",
+    });
+  });
+
   test("a restatable candidate is refused before the gate runs", async () => {
     // The availability refusal runs BEFORE the write gate, so a restatable
     // candidate never becomes a gate contender: here a credential-shaped
