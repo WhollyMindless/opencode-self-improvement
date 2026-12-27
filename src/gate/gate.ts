@@ -1163,9 +1163,19 @@ export async function runWriteGate(
     // on the row that stands: the collapse must not drop it, or the user's
     // confirmation is silently lost and the row stays unprotected against the
     // agent's own update/forget. Merge the tag in place; the incoming copy is
-    // still not stored a second time.
+    // still not stored a second time. The confirmation is only as durable and
+    // as wide as the write carrying it: a session-scoped restatement stores no
+    // row and dies at compaction, so it never protects one, and a write only
+    // stamps the row it would itself land on — a repo-local restatement that
+    // collapses onto a global row leaves the global copy unmarked.
+    const destination =
+      candidate.repo ??
+      (writeAt.ok ? (writeAt.scope?.key ?? "global") : undefined);
     if (
       candidate.tags?.includes(USER_STATED_TAG) === true &&
+      candidate.session !== true &&
+      destination !== undefined &&
+      (collapseMatch.repo ?? "global") === destination &&
       !collapseMatch.tags?.includes(USER_STATED_TAG)
     ) {
       const marked = await stampRow(

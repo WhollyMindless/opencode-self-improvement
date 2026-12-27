@@ -287,6 +287,78 @@ describe("#847 user-stated memory", () => {
     }
   });
 
+  test("AC2: a session-scoped restatement never stamps the durable row", async () => {
+    const plugin = await freshProject();
+    try {
+      // A durable row stored without the attestation.
+      const first = await plugin.tools.memory_remember.execute(
+        {
+          type: "preference",
+          scope: "style",
+          content: "The user prefers short commit messages.",
+          status: "open",
+        },
+        { sessionID: "collapse-session", callID: "remember-1" },
+      );
+      expect(first.content).toContain("Remembered");
+      // The same statement returns session-scoped WITH the attestation: it
+      // collapses into the durable row, but the confirmation dies at
+      // compaction — the volatile lane stores no row, so the durable row must
+      // not gain the protection.
+      const second = await plugin.tools.memory_remember.execute(
+        {
+          type: "preference",
+          scope: "style",
+          content: "The user prefers short commit messages.",
+          userStated: true,
+          session: true,
+        },
+        { sessionID: "collapse-session", callID: "remember-2" },
+      );
+      expect(second.content).toContain("Duplicate ignored");
+      const row = (await loadAll()).find(isActive);
+      expect(row?.tags ?? []).not.toContain(USER_STATED);
+    } finally {
+      await plugin.cleanup();
+    }
+  });
+
+  test("AC2: a repo-local restatement never stamps the global row", async () => {
+    const plugin = await freshProject();
+    try {
+      // A global row (visible to every repo) stored without the attestation.
+      const first = await plugin.tools.memory_remember.execute(
+        {
+          type: "preference",
+          scope: "style",
+          content: "The user prefers short commit messages.",
+          global: true,
+          status: "open",
+        },
+        { sessionID: "collapse-global", callID: "remember-1" },
+      );
+      expect(first.content).toContain("Remembered");
+      // A repo-local restatement WITH the attestation collapses onto the
+      // global row, but the confirmation's destination is this repo's row:
+      // the global copy must not gain the protection.
+      const second = await plugin.tools.memory_remember.execute(
+        {
+          type: "preference",
+          scope: "style",
+          content: "The user prefers short commit messages.",
+          userStated: true,
+        },
+        { sessionID: "collapse-global", callID: "remember-2" },
+      );
+      expect(second.content).toContain("Duplicate ignored");
+      const rows = (await loadAll()).filter(isActive);
+      expect(rows).toHaveLength(1);
+      expect(rows[0]?.tags ?? []).not.toContain(USER_STATED);
+    } finally {
+      await plugin.cleanup();
+    }
+  });
+
   test("AC3: a user-stated memory costs no extra prompt space", () => {
     const base = {
       ts: "2026-01-01T00:00:00.000Z",
