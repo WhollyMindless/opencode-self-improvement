@@ -5,6 +5,7 @@
 import { join } from "node:path";
 import { memoryRoot } from "../core/config/paths.ts";
 import { nonCaptureTags } from "../core/guidance.ts";
+import { USER_STATED_TAG } from "../core/tags.ts";
 import { parseLine } from "../core/logfmt/format.ts";
 import { record } from "../telemetry/record.ts";
 import { auditCaveat, runWriteGate, sameStrList } from "../gate/gate.ts";
@@ -168,6 +169,17 @@ export const register: ToolRegister = (editor, deps) => {
                 };
               }
               const target = resolved.target;
+              // A user-stated row is the user's own claim: the agent's update
+              // cannot replace what the user stated without the user's approval
+              // (#847). The viewer is the human path that may edit it.
+              if (target.tags?.includes(USER_STATED_TAG)) {
+                return {
+                  content:
+                    `memory_update blocked: ${target.ts} is a user-stated memory ` +
+                    `(the user stated it). Only the user may replace it — have the ` +
+                    `user edit it in the viewer. Nothing was written.`,
+                };
+              }
               // A prose edit is not a metadata reset: fields the
               // call does not name carry over from the row being
               // replaced, so updating an imported row can no longer

@@ -6,6 +6,7 @@ import { auditCaveat, runWriteGate } from "../gate/gate.ts";
 import type { WriteCandidate } from "../gate/gate.ts";
 import { RememberArgs, validated } from "./schema.ts";
 import { nonCaptureTags } from "../core/guidance.ts";
+import { USER_STATED_TAG } from "../core/tags.ts";
 
 export const register: ToolRegister = (editor, deps) => {
   const {
@@ -23,12 +24,16 @@ export const register: ToolRegister = (editor, deps) => {
         "Store a memory after the 4-gate write pipeline validates it (canonical graph, stale refs, dupes). An explicit save carries what must outlive the session: decisions made, working commands, user preferences, blockers hit, durable context, conventions. Skip anything derivable from the code or git history, small talk, and details that only mattered inside this conversation; a fact true only for the current session belongs in `session: true`, which stores no durable row. Blocked writes record evidence instead of persisting. Add `kw` — 3-5 aliases, synonyms, verb forms or the literal command a FUTURE session would search with — to make a row findable when the wording differs; keywords are indexed, never injected. If the row is about specific code files, add `files` — the file paths it is about; a FUTURE session touching those files surfaces the row even when the wording differs (file-keyed surfacing); file refs are indexed, never injected.",
       async execute(args, context): Promise<{ content: string }> {
         const { sid } = toolIds(context);
+        // A user-stated row is marked AFTER the reserved-tag strip, so the
+        // provenance comes only from the explicit `userStated` attestation and
+        // never from a forged `tags` entry (#847).
+        const tags = nonCaptureTags(args.tags);
         const candidate: WriteCandidate = {
           type: args.type,
           scope: args.scope,
           content: args.content,
           issue: args.issue,
-          tags: nonCaptureTags(args.tags),
+          tags: args.userStated ? [...(tags ?? []), USER_STATED_TAG] : tags,
           kw: args.kw,
           files: args.files,
           status: args.status,

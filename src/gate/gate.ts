@@ -27,7 +27,11 @@ import {
   recordWriteBlocked,
 } from "../telemetry/record.ts";
 import { getCurrent, noteAuthored } from "../core/state.ts";
-import { AUTO_CAPTURE_TAG, USER_GUIDED_TAG } from "../core/tags.ts";
+import {
+  AUTO_CAPTURE_TAG,
+  USER_GUIDED_TAG,
+  USER_STATED_TAG,
+} from "../core/tags.ts";
 import { MAX_WRITE_EVIDENCE_REFS } from "../capture/triggers.ts";
 import { flattenMemoryText } from "../store/sanitize.ts";
 import { containsSecret, redactSecrets } from "../store/secrets.ts";
@@ -1016,11 +1020,21 @@ export async function runWriteGate(
   // hand-copied refs are redundant (gate injection).
   const planningObject = candidate.status === "open";
   const behaviorGrounded = ctx.hasGateCheck || ctx.hasEngagement === true;
+  // A user-intent statement is grounded by the user/team, not by the code:
+  // `preference` and `decision` record intent — you cannot ground a preference
+  // by reading code — and an explicit `userStated` attestation (#847) records
+  // that the user said this. Empirical grounding is the right test for claims
+  // ABOUT code, not for claims of intent. An empty scope is still ambiguous:
+  // that is a findability defect, not a grounding one.
+  const userIntent =
+    candidate.type === "preference" ||
+    candidate.type === "decision" ||
+    candidate.tags?.includes(USER_STATED_TAG) === true;
   const ambiguous =
     !ctx.trusted &&
     !canon &&
     (candidate.scope === "" ||
-      (!planningObject && g1.refs === 0 && !behaviorGrounded));
+      (!userIntent && !planningObject && g1.refs === 0 && !behaviorGrounded));
 
   let blockReason: string | undefined;
   let blockFlags: string[] = [];

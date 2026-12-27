@@ -93,6 +93,11 @@ const EXPECTED_WIRE = {
         description:
           "true = a statement true for the CURRENT SESSION only: no durable memory row is created — it is injected into this session's context until compaction or a server restart, and the repository evidence log retains its text. Incompatible with global. Omitted = durable, as always.",
       },
+      userStated: {
+        type: "boolean",
+        description:
+          "true = this prose relays an EXPLICIT request from the user (the user asked you to remember it), not an inference you formed. Set it only when the user actually said it. A user-stated row is saved on the first try (the grounding rule does not apply to the user's own words) and is protected: the agent's memory_update/memory_forget refuse it, and only another user-stated write may retire it. Omitted = an agent-authored claim that still faces the write gate.",
+      },
     },
     required: ["type", "scope", "content"],
     additionalProperties: false,

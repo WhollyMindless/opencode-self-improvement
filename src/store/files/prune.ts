@@ -10,6 +10,7 @@ import {
   readerForAmbient,
 } from "../model/visibility.ts";
 import { tombstoneMany } from "../tombstones/tombstone.ts";
+import { USER_STATED_TAG } from "../../core/tags.ts";
 import { type DeletedMemory, logDeletion } from "./deletions.ts";
 import { memoryFiles, toMemory } from "./load.ts";
 import { snapshotFiles } from "./snapshots.ts";
@@ -17,6 +18,9 @@ import { snapshotFiles } from "./snapshots.ts";
 export interface PruneResult {
   deleted: DeletedMemory[];
   snapshot: string[];
+  // Rows that matched scope+type but carry user-stated provenance and were
+  // PRESERVED: the agent's forget may not delete what the user stated (#847).
+  preserved?: DeletedMemory[];
 }
 
 // Remove matching memories (used by memory_forget), snapshotting first and
@@ -32,6 +36,7 @@ export async function prune(
   durable: PruneResult = { deleted: [], snapshot: [] },
 ): Promise<PruneResult> {
   const { deleted, snapshot } = durable;
+  const preserved: DeletedMemory[] = [];
   // a later file failing must not undo the bookkeeping an earlier file
   // already earned, and no bookkeeping may claim a row the store never let go
   // of. So the order per file is: publish, then audit; and the tombstone pass
@@ -73,6 +78,14 @@ export async function prune(
               m.type === type &&
               isVisibleTo(m, reader)
             ) {
+              // A user-stated row survives the agent's forget: only the user
+              // may delete what they stated (the viewer is the human path).
+              // Keep the row and record it so the reply can name it (#847).
+              if (m.tags?.includes(USER_STATED_TAG)) {
+                preserved.push({ memory: m, reason });
+                kept.push(line);
+                continue;
+              }
               fileDeleted.push({ memory: m, reason });
               changed = true;
               continue;
@@ -155,5 +168,8 @@ export async function prune(
     throw loopError;
   }
   if (bookkeepingError) throw new Error(bookkeepingError);
-  return { deleted, snapshot };
+  // Surface the preserved rows on the caller's result object so memory_forget
+  // can name them (#847).
+  if (preserved.length) durable.preserved = preserved;
+  return { deleted, snapshot, ...(preserved.length ? { preserved } : {}) };
 }
