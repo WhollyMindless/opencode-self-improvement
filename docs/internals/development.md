@@ -25,11 +25,21 @@ The test scripts run files across at most four worker processes with Bun's file 
 
 ## Local performance checks
 
-Run on an idle machine from the repository root. Start on a clean, known-good
-commit with these fixtures. Use the same clone and Bun build before each PR.
+Before opening a PR, run these checks if the change can affect any case below,
+including shared code used by the tokenizer or secret redactor. Documentation-only
+changes need no timing run.
+
+From the repository root on an idle machine, initialize once on a clean,
+known-good commit that includes the fixtures.
 
 ```sh
 bun run test:performance --init --reason "Known-good reference before the change"
+```
+
+Switch to the candidate branch or worktree in the same clone, keep the same
+Bun build and run the comparison.
+
+```sh
 bun run test:performance
 ```
 
@@ -62,11 +72,27 @@ than both 20% of the smaller value and the floor, indicates noise.
 
 - **0** means pass or warning. Inspect warnings before posting.
 - **1** means a confirmed regression, a broken fixture, a failed growth check
-  or a command error. Tokenizer and redaction checks compare equal amounts
+  or a command error. Sustained system load can slow both timing batches.
+  Rerun a timing failure on an idle machine and recheck the reference commit
+  before attributing it to the change or accepting a slowdown.
+  Tokenizer and redaction checks compare equal amounts
   of text at different lengths, including digit-free words (#503) and
   unmatched PEM markers (#290). Growth must stay below 4x.
 - **2** means inconclusive. Check the baseline, close busy workloads and rerun.
   Compare the reference and candidate on the same machine before blaming a change.
+
+### Before posting and during review
+
+- [ ] Compare the candidate with the known-good reference. Rerun after any
+  further changes to the measured code.
+- [ ] In the PR, identify both commits, OS and Bun version. For affected cases,
+  report the reference and candidate medians, change in milliseconds and
+  percent, candidate p95 and verdict. Include growth ratios when relevant.
+- [ ] Investigate warnings even on exit 0. Rerun inconclusive results and
+  resolve unexplained regressions, fixture failures and growth failures before posting.
+- [ ] Reviewers should check that the results cover the changed paths and that
+  any intentional slowdown has a measured cost and a clear benefit. Keep the
+  original comparison in the PR even after updating the local baseline.
 
 If the cost is intentional, document the measured tradeoff in the PR and
 record just that case on a clean commit. For example, after reviewing a write

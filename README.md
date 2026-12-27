@@ -107,6 +107,8 @@ bun run test:simulator # scripted host scenarios; no harness CLI or model servic
 bun run test:e2e      # BDD integration (e2e/) — needs opencode on PATH or OPENCODE_BIN
 ```
 
+Before opening a PR that changes memory writes, reference scanning, storage, ledger rotation, recall, relevance selection, tokenization or redaction, run `bun run test:performance` locally. Follow the [local performance checks](docs/internals/development.md#local-performance-checks) to compare against a baseline and report the results. This runs separately from `bun run gate` and CI.
+
 Feature order is BDD-first: e2e scenario → implementation → unit tests. If no scenario turns red first, the feature has no observable contract.
 
 ## Troubleshooting
