@@ -17,10 +17,7 @@ import type {
   LifecycleDiagnostics,
   MemoryLifecycleHost,
 } from "../host/lifecycle.ts";
-import {
-  bindSessionProvisional,
-  rememberSessionDir,
-} from "../identity/repokey.ts";
+import { bindSessionProvisional } from "../identity/repokey.ts";
 import { compactionAnchor } from "../inject/anchor.ts";
 import type { createInjectionEpochs } from "../inject/epochs.ts";
 import { formatMemory } from "../inject/format.ts";
@@ -70,7 +67,10 @@ interface HookDependencies extends LifecycleDiagnostics {
     at?: RideAt,
   ) => Promise<void>;
   bindSessionIdentity: (sid: string | undefined) => Promise<void>;
-  bindSessionFromApi: (sid: string | undefined) => Promise<void>;
+  bindSessionFromApi: (
+    sid: string | undefined,
+    directory?: string,
+  ) => Promise<void>;
   measuredTurns: Map<string, Measured>;
   flushStatus: (sid: string) => Promise<void>;
   /** Which tool results may carry a pull and what they search. */
@@ -380,8 +380,7 @@ export async function registerHooks(
       }),
 
     identity: ({ sessionID: sid, directory: dir }) => {
-      if (dir !== undefined) rememberSessionDir(sid, dir);
-      else void guarded("session bind (api)", () => bindSessionFromApi(sid));
+      void guarded("session bind (api)", () => bindSessionFromApi(sid, dir));
     },
     usage: async (usage) => {
       const { sessionID } = usage;

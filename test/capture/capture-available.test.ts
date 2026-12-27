@@ -26,7 +26,9 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { evidenceDir } from "../../src/core/config/paths.ts";
+import { evidenceDir, memoryRoot } from "../../src/core/config/paths.ts";
+import { formatLine } from "../../src/core/logfmt/format.ts";
+import { setPrivateWriteForTests } from "../../src/core/runtime/fs.ts";
 import { RESTATABLE_TAG } from "../../src/core/tags.ts";
 import { dateStr } from "../../src/core/time.ts";
 import { resetCaptureCooldowns, resetSessionModels } from "../../src/index.ts";
@@ -145,6 +147,69 @@ describe("capture availability refusal", () => {
     evidence().filter(
       (l) => l.ev === "auto_capture_restatable" && String(l.scope) === scope,
     );
+
+  test("a failed append reports prior retirements without the storage error text", async () => {
+    const repo = makeRepo("partial-write");
+    const ts = "2026-01-01T00:00:00.000Z";
+    mkdirSync(memoryRoot(), { recursive: true });
+    writeFileSync(
+      join(memoryRoot(), "2026-01-01.logfmt"),
+      formatLine({
+        ts,
+        type: "decision",
+        scope: "backend",
+        content: "use Express for API routing",
+      }) + "\n",
+    );
+    writeFileSync(
+      join(memoryRoot(), "canonical.logfmt"),
+      formatLine({
+        ts: "REG-1",
+        type: "canonical",
+        entity: "API routing",
+        value: "Fastify",
+        scope: "backend",
+        source: "AGENTS.md:42",
+        review: "approved",
+      }) + "\n",
+    );
+    const marker = "private-writer-detail-389";
+    const content = "use Fastify for API routing";
+    let failed = false;
+    setPrivateWriteForTests(async (path, data) => {
+      if (String(data).includes(content)) {
+        failed = true;
+        throw new Error(marker);
+      }
+      writeFileSync(path, data);
+    });
+    try {
+      const sid = await capture(repo, [
+        { type: "decision", scope: "backend", content },
+      ]);
+      expect(failed).toBe(true);
+      const events = readEvidenceLog();
+      const partial = events.filter(
+        (row) => row.ev === "auto_capture_partial" && row.session === sid,
+      );
+      expect(partial).toHaveLength(1);
+      expect(partial[0]?.retired).toBe(ts);
+      expect(JSON.stringify(events)).not.toContain(marker);
+      expect(
+        readFileSync(join(evidenceDir(), `${dateStr()}.logfmt`), "utf8"),
+      ).not.toContain(marker);
+      expect(partial[0]?.reason).toBe("write_failed");
+      if (!plugin) throw new Error("capture plugin missing");
+      const reply = await plugin.tools.memory_evidence.execute(
+        { ev: "auto_capture_partial" },
+        { sessionID: sid, id: "read-partial" },
+      );
+      expect(reply.content).toContain("write_failed");
+      expect(reply.content).not.toContain(marker);
+    } finally {
+      setPrivateWriteForTests();
+    }
+  });
 
   // ── The provable forms refuse: a line per candidate, no row ────────────────
 
@@ -451,8 +516,6 @@ describe("capture availability refusal", () => {
     const repo = makeRepo("monotone");
     // A row the store has always kept, on the same scope the candidate targets.
     const { appendFileSync } = await import("node:fs");
-    const { memoryRoot } = await import("../../src/core/config/paths.ts");
-    const { formatLine } = await import("../../src/core/logfmt/format.ts");
     const ts = "2026-10-01T09:00:00.000Z";
     const file = join(memoryRoot(), `${ts.split("T")[0]}.logfmt`);
     mkdirSync(join(memoryRoot()), { recursive: true });
@@ -828,6 +891,34 @@ describe("capture availability refusal", () => {
     expect(String(scan?.tracked)).toBe("true");
     expect(Number(scan?.restatements)).toBe(1);
     expect(Number(scan?.verdicts)).toBe(1);
+  });
+
+  test("a pass refused before the tree check reads nothing, and says so", async () => {
+    const sid = await capture(
+      makeRepo("unread"),
+      [
+        {
+          type: "decision",
+          scope: "av-unread",
+          content: "Fixed the total; verified with `bun test x.ts` passing.",
+        },
+      ],
+      "ses-unread",
+    );
+    expect(
+      readEvidenceLog().find(
+        (l) => l.ev === "auto_capture_scan" && String(l.session) === sid,
+      ),
+    ).toMatchObject({
+      candidates: "1",
+      files: "0",
+      bytes: "0",
+      ms: "0",
+      tracked: "false",
+      capped: "false",
+      verdicts: "0",
+      restatements: "0",
+    });
   });
 
   test("a restatable candidate is refused before the gate runs", async () => {

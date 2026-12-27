@@ -167,7 +167,7 @@ export function createSessionContext(
           // the port or method even though the epoch has not changed.
           const live = liveDirectories();
           if ((epoch > 0 && lookup.started === epoch) || lookup.current(live)) {
-            rememberSessionDir(sid, dir);
+            bindDirectory(sid, dir);
             pendingStandIns.delete(sid);
             if (method === "fromSession") {
               const transcript = messageBindings.get(sid);
@@ -223,9 +223,8 @@ export function createSessionContext(
   // instance loads AFTER the session was created, so `session.created` — the
   // only event carrying a location — is never delivered; `execution.started`
   // arrives with just {sessionID}. The session ROW is the remaining source
-  // of truth: the host's session get returns `location.directory`. One
-  // lookup per session; a miss is remembered so a host without the API is
-  // not re-asked on every turn (bounded LRU, same cap as the scope cache).
+  // of truth: the host's session get returns `location.directory`. Cache
+  // misses so a host without the API is not queried on every turn.
   const apiBindTried = new Set<string>();
   const apiBindOrder = new SessionLru(SESSION_CAP, (evicted) =>
     apiBindTried.delete(evicted),
@@ -262,7 +261,19 @@ export function createSessionContext(
     return (await lookup.done) ?? lookup.started;
   }
 
-  async function bindSessionFromApi(sid: string | undefined): Promise<void> {
+  function bindDirectory(sid: string, dir: string) {
+    rememberSessionDir(sid, dir);
+    // Any firm source supersedes a past miss. The binding prevents repeat
+    // reads until eviction, when the next caller needs a fresh row.
+    apiBindTried.delete(sid);
+  }
+
+  async function bindSessionFromApi(
+    sid: string | undefined,
+    directory?: string,
+  ): Promise<void> {
+    if (sid !== undefined && directory !== undefined)
+      return bindDirectory(sid, directory);
     if (!sid || sid === "?" || sessionDirFirm(sid)) return;
     const started = epoch;
     const asked = await askRow(sid);
