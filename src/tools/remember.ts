@@ -27,7 +27,7 @@ export const register: ToolRegister = (editor, deps) => {
         const { sid } = toolIds(context);
         // A user-stated row is marked AFTER the reserved-tag strip, so the
         // provenance comes only from the explicit `userStated` attestation and
-        // never from a forged `tags` entry (#847).
+        // never from a forged `tags` entry.
         const tags = nonCaptureTags(args.tags);
         const candidate: WriteCandidate = {
           type: args.type,

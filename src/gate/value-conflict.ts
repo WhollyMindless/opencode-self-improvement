@@ -249,7 +249,7 @@ export function symbolValues(content: string): Map<string, string> {
  * Guided rows are protected from inferred writes: a captured inference must
  * not bury what the user stated — the user is the stronger claim. A guided
  * candidate may retire anything, including a stale guided row. User-stated
- * provenance (#847) extends the same guard: a row the user stated is retired
+ * provenance extends the same guard: a row the user stated is retired
  * only by another user-stated (or guided) candidate, never by an ordinary or
  * inferred write.
  */

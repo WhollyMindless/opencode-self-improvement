@@ -19,7 +19,7 @@ export interface PruneResult {
   deleted: DeletedMemory[];
   snapshot: string[];
   // Rows that matched scope+type but carry user-stated provenance and were
-  // PRESERVED: the agent's forget may not delete what the user stated (#847).
+  // PRESERVED: the agent's forget may not delete what the user stated.
   preserved?: DeletedMemory[];
 }
 
@@ -80,7 +80,7 @@ export async function prune(
             ) {
               // A user-stated row survives the agent's forget: only the user
               // may delete what they stated (the viewer is the human path).
-              // Keep the row and record it so the reply can name it (#847).
+              // Keep the row and record it so the reply can name it.
               if (m.tags?.includes(USER_STATED_TAG)) {
                 preserved.push({ memory: m, reason });
                 kept.push(line);
@@ -169,7 +169,7 @@ export async function prune(
   }
   if (bookkeepingError) throw new Error(bookkeepingError);
   // Surface the preserved rows on the caller's result object so memory_forget
-  // can name them (#847).
+  // can name them.
   if (preserved.length) durable.preserved = preserved;
   return { deleted, snapshot, ...(preserved.length ? { preserved } : {}) };
 }

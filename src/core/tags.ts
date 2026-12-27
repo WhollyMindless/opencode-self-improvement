@@ -31,8 +31,8 @@ export const CODE_CHECKED_TAG = "code-checked";
 export const INIT_STAMP_TAG = "init-stamp";
 
 /**
- * The user stated this — recorded at the explicit `memory_remember` boundary
- * (#847). Distinct from the capture-only `user-guided` tag: that one is minted
+ * The user stated this — recorded at the explicit `memory_remember` boundary.
+ * Distinct from the capture-only `user-guided` tag: that one is minted
  * by the capture runtime after a substring check against the transcript, and
  * tool input is reserved against it. This one is the agent's attestation, on
  * the explicit save channel, that the prose relays a user request. It grants

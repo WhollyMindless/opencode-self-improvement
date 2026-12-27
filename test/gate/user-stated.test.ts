@@ -1,18 +1,15 @@
-// Regression tests for #847: an explicit "remember this" from the user must be
-// saved on the first try and protected from agent replace/delete, while
-// unsupported agent guesses are still refused and a user-stated memory costs no
-// extra prompt space.
+// Regression tests: an explicit "remember this" from the user must be saved on
+// the first try and protected from agent replace/delete, while unsupported
+// agent guesses are still refused and a user-stated memory costs no extra
+// prompt space.
 //
-// Two mechanisms, one idea — a user-intent statement is grounded by the user,
-// not by the code:
-//   * `preference`/`decision` types are exempt from the empirical-grounding
-//     rule (you cannot ground a preference by reading code), so the ticket's
-//     bare repro saves on the first try.
-//   * the explicit `userStated` argument records "the user said this" as
-//     USER_STATED_TAG (below as the literal, so this file loads against the
-//     pre-fix base for the red/green pair) and protects the row: update/forget
-//     refuse it and an inferred write may not retire it. Raw `tags` input is
-//     reserved against it, so the provenance is unforgeable.
+// One mechanism — the user's own words are grounded by the user, not by the
+// code: the explicit `userStated` argument records "the user said this" as
+// USER_STATED_TAG (below as the literal) — it exempts the row from the
+// empirical-grounding rule (saved on the first try), merges onto the stored row
+// when a restatement collapses into it, and protects the row: update/forget
+// refuse it and an inferred write may not retire it. Raw `tags` input is
+// reserved against it, so the provenance is unforgeable.
 import { describe, expect, test } from "bun:test";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
@@ -52,20 +49,22 @@ describe("#847 user-stated memory", () => {
   test("AC1 red/green: the ticket repro saves on the first try", async () => {
     const plugin = await freshProject();
     try {
-      // The ticket's exact repro: fresh empty store, one call, no grounding.
+      // The ticket's repro, with the attestation that records it: fresh empty
+      // store, one call, no grounding.
       const saved = await plugin.tools.memory_remember.execute(
         {
           type: "preference",
           scope: "style",
           content: "The user prefers short commit messages.",
+          userStated: true,
         },
         { sessionID: "opens-with-remember", callID: "remember-1" },
       );
       expect(saved.content).toContain("Remembered");
       expect(saved.content).not.toContain("ambiguous_memory");
-      expect((await loadAll()).find(isActive)?.content).toBe(
-        "The user prefers short commit messages.",
-      );
+      const row = (await loadAll()).find(isActive);
+      expect(row?.content).toBe("The user prefers short commit messages.");
+      expect(row?.tags).toContain(USER_STATED);
     } finally {
       await plugin.cleanup();
     }
@@ -104,6 +103,36 @@ describe("#847 user-stated memory", () => {
         { sessionID: "guessing", callID: "remember-1" },
       );
       expect(blocked.content).toContain("ambiguous_memory");
+      expect((await loadAll()).find(isActive)).toBeUndefined();
+    } finally {
+      await plugin.cleanup();
+    }
+  });
+
+  test("AC3: an agent guess filed as preference or decision is still refused", async () => {
+    const plugin = await freshProject();
+    try {
+      // The memory type is not a user signal: an agent guess with no
+      // attestation, refs or engagement faces the grounding rule whatever
+      // its type says.
+      const blocked = await plugin.tools.memory_remember.execute(
+        {
+          type: "preference",
+          scope: "style",
+          content: "The team probably wants to skip integration tests.",
+        },
+        { sessionID: "guessing-type", callID: "remember-1" },
+      );
+      expect(blocked.content).toContain("ambiguous_memory");
+      const blocked2 = await plugin.tools.memory_remember.execute(
+        {
+          type: "decision",
+          scope: "style",
+          content: "The team probably decided to ship on Fridays.",
+        },
+        { sessionID: "guessing-type", callID: "remember-2" },
+      );
+      expect(blocked2.content).toContain("ambiguous_memory");
       expect((await loadAll()).find(isActive)).toBeUndefined();
     } finally {
       await plugin.cleanup();
@@ -184,6 +213,52 @@ describe("#847 user-stated memory", () => {
       expect(forget.content).toContain("Preserved");
       expect(forget.content).toContain("Nothing was deleted");
       // The row survives the agent's forget.
+      expect((await loadAll()).find(isActive)?.content).toBe(
+        "The user prefers short commit messages.",
+      );
+    } finally {
+      await plugin.cleanup();
+    }
+  });
+
+  test("AC2: an attested restatement merges provenance into the stored row", async () => {
+    const plugin = await freshProject();
+    try {
+      // A stored row without the attestation (an open planning row: exempt
+      // from grounding, but not user-stated).
+      const first = await plugin.tools.memory_remember.execute(
+        {
+          type: "preference",
+          scope: "style",
+          content: "The user prefers short commit messages.",
+          status: "open",
+        },
+        { sessionID: "collapse-prov", callID: "remember-1" },
+      );
+      expect(first.content).toContain("Remembered");
+      const before = (await loadAll()).find(isActive);
+      expect(before?.tags ?? []).not.toContain(USER_STATED);
+      // The same statement returns with the attestation: the write collapses
+      // into the stored row, and the confirmation must land on that row —
+      // not be dropped with the duplicate.
+      const second = await plugin.tools.memory_remember.execute(
+        {
+          type: "preference",
+          scope: "style",
+          content: "The user prefers short commit messages.",
+          userStated: true,
+        },
+        { sessionID: "collapse-prov", callID: "remember-2" },
+      );
+      expect(second.content).toContain("Duplicate ignored");
+      const row = (await loadAll()).find(isActive);
+      expect(row?.tags).toContain(USER_STATED);
+      // The confirmed row is protected: the agent's forget cannot delete it.
+      const forget = await plugin.tools.memory_forget.execute(
+        { scope: "style", type: "preference", reason: "agent cleanup" },
+        { sessionID: "collapse-prov", callID: "forget-1" },
+      );
+      expect(forget.content).toContain("Preserved");
       expect((await loadAll()).find(isActive)?.content).toBe(
         "The user prefers short commit messages.",
       );

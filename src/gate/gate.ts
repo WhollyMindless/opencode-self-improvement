@@ -7,12 +7,12 @@ import {
   quarantineReasons,
 } from "../store/quarantine/quarantine.ts";
 import { canonicalFile, memoryRoot } from "../core/config/paths.ts";
-import { bracketList, parseLine } from "../core/logfmt/format.ts";
+import { bracketList, formatLine, parseLine } from "../core/logfmt/format.ts";
 import { readLines } from "../core/logfmt/read.ts";
 import { appendMemory } from "../store/files/append.ts";
 import { valueConflicts } from "./value-conflict.ts";
 import { loadScope } from "../store/files/load.ts";
-import { snapshotFiles } from "../store/files/snapshots.ts";
+import { snapshotFiles, stampRow } from "../store/files/snapshots.ts";
 import {
   markManySupersededReport,
   type SupersedeFields,
@@ -1020,16 +1020,14 @@ export async function runWriteGate(
   // hand-copied refs are redundant (gate injection).
   const planningObject = candidate.status === "open";
   const behaviorGrounded = ctx.hasGateCheck || ctx.hasEngagement === true;
-  // A user-intent statement is grounded by the user/team, not by the code:
-  // `preference` and `decision` record intent — you cannot ground a preference
-  // by reading code — and an explicit `userStated` attestation (#847) records
-  // that the user said this. Empirical grounding is the right test for claims
-  // ABOUT code, not for claims of intent. An empty scope is still ambiguous:
-  // that is a findability defect, not a grounding one.
-  const userIntent =
-    candidate.type === "preference" ||
-    candidate.type === "decision" ||
-    candidate.tags?.includes(USER_STATED_TAG) === true;
+  // A user-stated statement is grounded by the user, not by the code: the
+  // explicit `userStated` attestation records that the user said this, and
+  // empirical grounding is the right test for claims ABOUT code, not for the
+  // user's own words. The memory type alone is not a user signal — an agent
+  // guess filed as `preference`/`decision` still faces the grounding rule.
+  // An empty scope is still ambiguous: that is a findability defect, not a
+  // grounding one.
+  const userIntent = candidate.tags?.includes(USER_STATED_TAG) === true;
   const ambiguous =
     !ctx.trusted &&
     !canon &&
@@ -1138,6 +1136,37 @@ export async function runWriteGate(
   }
 
   if (collapseMatch) {
+    // An attested restatement of a stored row confirms the user's provenance
+    // on the row that stands: the collapse must not drop it, or the user's
+    // confirmation is silently lost and the row stays unprotected against the
+    // agent's own update/forget. Merge the tag in place; the incoming copy is
+    // still not stored a second time.
+    if (
+      candidate.tags?.includes(USER_STATED_TAG) === true &&
+      !collapseMatch.tags?.includes(USER_STATED_TAG)
+    ) {
+      const marked = await stampRow(
+        collapseMatch.file,
+        collapseMatch.ts,
+        (fields) => {
+          const tags =
+            typeof fields.tags === "string" ? fields.tags.split(",") : [];
+          if (tags.includes(USER_STATED_TAG)) return null;
+          tags.push(USER_STATED_TAG);
+          fields.tags = tags.join(",");
+          return formatLine(fields);
+        },
+      );
+      if (marked) {
+        await rec("provenance_merged", {
+          gate: 3,
+          match: collapseMatch.ts,
+          ch,
+          action: "user_stated_provenance",
+          chain,
+        });
+      }
+    }
     return { action: "collapsed", chain, collapsedWith: collapseMatch.ts };
   }
 
