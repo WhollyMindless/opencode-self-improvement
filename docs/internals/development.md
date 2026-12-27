@@ -36,20 +36,26 @@ bun run test:performance
 The check prints the local JSON path under Git's common directory. Worktrees
 share history. Host, CPU, platform, Bun build or fixture changes select another
 file. Initialization refuses to overwrite one. A normal check only reads it.
+If changing fixtures and plugin code together, commit the fixtures first
+and initialize on that commit. An interrupted acceptance may leave a `.tmp`
+beside the baseline. Confirm no other writer is running before removing it.
 Synthetic stores and repositories are temporary. No model or network is needed.
 
 | Case | Timed work | Minimum increase |
 | --- | --- | --- |
 | `write-limit` | Reject a million characters with evidence | 0.25 ms |
-| `scanner-limit` | 10,000 pairs of path and call scans over the cap | 0.25 ms |
+| `scanner-limit` | 100,000 pairs of path and call scans over the cap | 0.25 ms |
 | `write` | Promote five calls against 300 sources, 5,000 dependency files and 20 notes | 2 ms |
 | `rotation` | Record a repeated tool outcome across ledger rotation | 1 ms |
 | `supersede` | Retire one row in a 30-day, 300-row store (#215) | 1 ms |
-| `recall`, `relevance` | Score or select and render from 300 loaded rows | 0.25 ms |
+| `recall` | Run `memory_recall` over 300 rows, including store reads, with hit telemetry disabled | 0.25 ms |
+| `relevance` | Select and render ten times from 300 loaded rows | 0.25 ms |
 
 Each batch discards three warmups and takes 20 samples. The median drives the
 decision. p95 shows tail latency. A 10% increase warns. More than 20% with
-at least the listed increase must repeat in a fresh process to fail. A median
+at least the listed increase must repeat in a fresh process to fail. For example,
+a 0.5 ms write-limit reference needs a 0.25 ms increase (50%) to fail. A
+smaller increase of at least 10% still warns. Workers stop after two minutes. A median
 absolute deviation above both 25% and the floor, or medians differing by more
 than both 20% of the smaller value and the floor, indicates noise.
 

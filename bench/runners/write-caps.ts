@@ -41,8 +41,14 @@ try {
     extractCallForms(probe)[0]?.symbol !== "app.run"
   )
     throw new Error("Expected scanners to recognize control");
-  const input = probe.padEnd(200_000, "A");
+  const input = probe.padEnd(200_000);
   const suite = process.argv.includes("--samples");
+  // Pin the boundary independently. If the cap moves, fail before
+  // repeating a potentially expensive scan thousands of times.
+  for (const text of [probe.padEnd(10_001), input]) {
+    if (extractPathRefs(text).length || extractCallForms(text).length)
+      throw new Error("Expected scanners to skip oversized control");
+  }
   const gate: number[] = [];
   const scanners: number[] = [];
   for (let i = 0; i < 23; i++) {
@@ -55,7 +61,7 @@ try {
 
     const scanStart = performance.now();
     let matches = 0;
-    for (let j = 0; j < (suite ? 10000 : 1); j++)
+    for (let j = 0; j < (suite ? 100_000 : 1) && !matches; j++)
       matches += extractPathRefs(input).length + extractCallForms(input).length;
     const scanElapsed = performance.now() - scanStart;
     if (matches) throw new Error("Expected scanners to skip oversized content");

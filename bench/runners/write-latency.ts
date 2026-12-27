@@ -6,6 +6,7 @@
 import {
   mkdtempSync,
   readFileSync,
+  readdirSync,
   rmSync,
   mkdirSync,
   writeFileSync,
@@ -17,7 +18,7 @@ import { parseLine } from "../../src/core/logfmt/format.ts";
 import { runWriteGate } from "../../src/gate/gate.ts";
 import { appendMemory } from "../../src/store/files/append.ts";
 import { closeAllLockDatabases } from "../../src/store/lock.ts";
-import { evidenceFileFor } from "../../src/telemetry/record.ts";
+import { evidenceDir } from "../../src/core/config/paths.ts";
 
 // ---- old model (pre-fix): full enumeration per call form -------------------
 const SKIP_DIRS = ["node_modules", ".git", ".hg", ".svn"];
@@ -69,19 +70,27 @@ const repo = join(root, "repo");
 const SCOPE = "wbench";
 const ctx = { liveRoot: repo, evidenceCalls: [], hasGateCheck: true };
 
-async function measure(k: number, sample: number) {
+async function measure(
+  k: number,
+  sample: number | string,
+  control?: { wrong: number } | { stale: true },
+) {
+  const wrong = control && "wrong" in control ? control.wrong : undefined;
+  const stale = control && "stale" in control;
   process.env.OPENCODE_MEMORY_DIR = join(root, `memory-${k}-${sample}`);
   // Scope memories with embedded call forms: gate2 resolves every one of them.
   for (let i = 0; i < 20; i++) {
     const content =
       i % 4 === 0
-        ? `Seeded note ${i}: widgets.widget${i}(a, b, c) returns the sum in src/mod${i % 20}/file${i}.ts`
+        ? `Seeded note ${i}: widgets.widget${i}(a, b, c${stale && i === 16 ? ", d" : ""}) returns the sum in src/mod${i % 20}/file${i}.ts`
         : `Seeded note ${i}: plain prose without call forms`;
     await appendMemory({ type: "learning", scope: SCOPE, content });
   }
 
   const symbols = Array.from({ length: k }, (_, i) => `widgets.widget${i}`);
-  const forms = symbols.map((s) => `${s}(a, b, c)`).join(" and ");
+  const forms = symbols
+    .map((s, i) => `${s}(a, b, c${i === wrong ? ", d" : ""})`)
+    .join(" and ");
   const candidate = {
     type: "learning",
     scope: SCOPE,
@@ -90,19 +99,35 @@ async function measure(k: number, sample: number) {
   const start = performance.now();
   const result = await runWriteGate(candidate, ctx);
   const elapsed = performance.now() - start;
-  if (result.action !== "promoted") throw new Error(JSON.stringify(result));
-  const evidence = evidenceFileFor();
-  if (!evidence) throw new Error("Missing write evidence file");
-  const events = readFileSync(evidence, "utf8")
-    .trim()
-    .split("\n")
-    .map(parseLine);
+  if (wrong !== undefined) {
+    if (
+      result.action !== "blocked" ||
+      result.reason !== "drift_ref_stale_incoming"
+    )
+      throw new Error(
+        `Live lookup failed for widget${wrong}: ${JSON.stringify(result)}`,
+      );
+    return elapsed;
+  }
+  if (result.action !== "promoted" || result.evidenceError)
+    throw new Error(JSON.stringify(result));
+  // Each sample owns a fresh directory. A write can span two daily logs.
+  const dir = evidenceDir();
+  const events = readdirSync(dir)
+    .filter((file) => file.endsWith(".logfmt"))
+    .flatMap((file) => readFileSync(join(dir, file), "utf8").trim().split("\n"))
+    .map(parseLine)
+    .filter((e) => e?.chain === result.chain);
   if (
+    !events.some((e) => e?.ev === "write_promoted" && e.mem === result.ts) ||
     !events.some(
       (e) => e?.ev === "graph_current" && e.resolved === symbols.join(","),
     ) ||
     !events.some(
-      (e) => e?.ev === "ref_stale_scan" && String(e.scanned) === "20",
+      (e) =>
+        e?.ev === "ref_stale_scan" &&
+        String(e.scanned) === "20" &&
+        String(e.found) === (stale ? "1" : "0"),
     )
   )
     throw new Error(
@@ -131,24 +156,9 @@ try {
 
   // A graph_current receipt lists attempted lookups even on a miss. Prove
   // that the live definitions are reachable with a wrong-arity control.
-  process.env.OPENCODE_MEMORY_DIR = join(root, "control");
-  for (let i = 0; i < 5; i++) {
-    const control = await runWriteGate(
-      {
-        type: "learning",
-        scope: SCOPE,
-        content: `When the widget sum is wrong: widgets.widget${i}(a, b, c, d) verified in src/mod0/file0.ts.`,
-      },
-      ctx,
-    );
-    if (
-      control.action !== "blocked" ||
-      control.reason !== "drift_ref_stale_incoming"
-    )
-      throw new Error(
-        `Live lookup failed for widget${i}: ${JSON.stringify(control)}`,
-      );
-  }
+  for (let i = 0; i < 5; i++) await measure(5, `incoming-${i}`, { wrong: i });
+  // A scan receipt counts inputs even when no live reference was found.
+  await measure(5, "stored", { stale: true });
   if (process.argv.includes("--samples")) {
     const samples = [];
     for (let i = 0; i < 23; i++) {

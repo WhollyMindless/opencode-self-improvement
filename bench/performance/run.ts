@@ -2,6 +2,8 @@ import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
   existsSync,
+  openSync,
+  closeSync,
   readFileSync,
   writeFileSync,
   renameSync,
@@ -64,6 +66,7 @@ function identity() {
 function run(file: string) {
   const child = Bun.spawnSync([process.execPath, file, "--samples"], {
     stderr: "inherit",
+    timeout: 120_000,
     stdout: "pipe",
   });
   if (!child.success)
@@ -93,37 +96,40 @@ function main() {
       ".json",
   );
   console.log("Local baseline", path);
+  // Growth checks are independent of baseline validity and acceptance.
+  for (const file of growth) console.log(run(file).trim());
   const raw = existsSync(path) ? readFileSync(path, "utf8") : undefined;
   if (mode.kind === "init" && raw !== undefined)
     throw new Error("Already initialized. Use --accept for one named case.");
   let saved: Baseline | undefined;
   try {
     saved = raw === undefined ? undefined : baseline.parse(JSON.parse(raw));
-    if (saved && saved.identity !== id)
-      throw new Error("Incompatible baseline");
-  } catch {
-    console.error("Invalid baseline. Inspect the file before continuing.");
+  } catch (error) {
+    console.error("Invalid baseline", error);
+    return 2;
+  }
+  if (saved && saved.identity !== id) {
+    console.error(
+      "Incompatible baseline for this machine, runtime or fixture.",
+    );
     return 2;
   }
   if (!saved && mode.kind === "accept")
     throw new Error("Initialize before accepting a case");
-  // Run the non-waivable checks even without a local baseline.
-  for (const file of growth) console.log(run(file).trim());
   let inconclusive = false;
   let regression = false;
   const changes: Partial<Record<Case, Stats>> = {};
   for (const [file, group] of Object.entries(workers)) {
-    if (mode.kind === "accept" && !group.some((n) => n === mode.name)) continue;
     const measure = (): Record<string, unknown> => JSON.parse(run(file));
     const first = measure();
     let second: Record<string, unknown> | undefined;
     for (const name of group) {
-      if (mode.kind === "accept" && name !== mode.name) continue;
       const floor = floors[name];
       const ref = saved?.cases[name].at(-1);
       const base = ref?.stats;
       if (ref) console.log(name, "reference", ref.commit.slice(0, 10));
       const a = summarize(first[name], floor);
+      if (mode.kind === "accept" && name !== mode.name) continue;
       report(name, a, base);
       const repeat = (): Batch => {
         second ??= measure();
@@ -154,7 +160,7 @@ function main() {
   if (regression) return 1;
   if (mode.kind === "check" && !saved) {
     console.error(
-      'No compatible baseline. Run bun run test:performance --init --reason "initial reference" on a clean reference commit.',
+      'No compatible baseline. If fixtures changed, initialize before changing plugin code. Run bun run test:performance --init --reason "initial reference" on a clean reference commit.',
     );
     return 2;
   }
@@ -166,9 +172,15 @@ function main() {
   const data = `${JSON.stringify(next, null, 2)}\n`;
   if (!saved) writeFileSync(path, data, { flag: "wx" });
   else {
+    // Exclusive creation also serializes the comparison and replacement.
     const temp = `${path}.tmp`;
-    writeFileSync(temp, data, { flag: "wx" });
+    const fd = openSync(temp, "wx");
     try {
+      try {
+        writeFileSync(fd, data);
+      } finally {
+        closeSync(fd);
+      }
       if (readFileSync(path, "utf8") !== raw)
         throw new Error("Baseline changed during measurement");
       renameSync(temp, path);

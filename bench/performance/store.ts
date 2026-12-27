@@ -4,7 +4,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { formatLine } from "../../src/core/logfmt/format.ts";
 import { selectRelevant } from "../../src/recall/relevant.ts";
-import { scoreMemories } from "../../src/recall/score.ts";
+import type { MemoryTool } from "../../src/host/contracts.ts";
+import type { ToolDeps } from "../../src/tools/deps.ts";
+import { register } from "../../src/tools/recall.ts";
 import { loadAll } from "../../src/store/files/load.ts";
 import {
   markSuperseded,
@@ -38,6 +40,17 @@ try {
   }
   const rows = await loadAll();
   if (rows.length !== 300) throw new Error("Expected 300 rows");
+  const tools: MemoryTool[] = [];
+  // Include the shipped handler and store reads while isolating hit telemetry.
+  const deps: Pick<ToolDeps, "toolIds" | "noteHits" | "contradictionSurface"> =
+    {
+      toolIds: () => ({ sid: "bench", call: "recall" }),
+      noteHits: async () => {},
+      contradictionSurface: true,
+    };
+  register({ add: (tool) => tools.push(tool) }, deps as ToolDeps);
+  const recall = tools.find((t) => t.name === "memory_recall");
+  if (!recall) throw new Error("Expected memory_recall");
   const samples = {
     recall: [] as number[],
     relevance: [] as number[],
@@ -45,16 +58,28 @@ try {
   };
   for (let i = 0; i < 23; i++) {
     const start = performance.now();
-    const hits = scoreMemories(query, rows, 5);
+    const hits = await recall.execute({ query });
     const elapsed = performance.now() - start;
-    if (hits[0]?.ts !== target) throw new Error("Expected archive result");
+    if (
+      !hits.content.includes("seven days") ||
+      !hits.content.includes("300 total")
+    )
+      throw new Error("Expected archive result");
     if (i >= 3) samples.recall.push(elapsed);
   }
   for (let i = 0; i < 23; i++) {
     const start = performance.now();
-    const result = await selectRelevant(query, 3, rows);
+    const results = [];
+    for (let j = 0; j < 10; j++)
+      results.push(await selectRelevant(query, 3, rows));
     const elapsed = performance.now() - start;
-    if (result.shown[0]?.ts !== target || !result.block.includes("seven days"))
+    if (
+      results.some(
+        (result) =>
+          result.shown[0]?.ts !== target ||
+          !result.block.includes("seven days"),
+      )
+    )
       throw new Error("Expected archive selection");
     if (i >= 3) samples.relevance.push(elapsed);
   }
