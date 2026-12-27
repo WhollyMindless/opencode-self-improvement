@@ -6,6 +6,15 @@ duplicate, and does it land or come back with a reason. The four gates and the
 undo contract stay in the README. This file is what the audit trail keeps, and
 what an update carries with it.
 
+## Explicit credential-only saves
+
+If redaction leaves only placeholders, optional quotes, credential labels or
+a Bearer prefix, `memory_remember` and `memory_update` refuse the write.
+No session fact or durable row is added, and an update leaves the active row
+unchanged. Look for `credential_only` in `memory_evidence ev=write_blocked`.
+Store an environment variable name instead. Literal placeholders alone do
+not trigger refusal. Mixed prose still goes through the usual redaction and gates.
+
 ## What promotion evidence samples
 
 Promotion evidence keeps a bounded sample of call IDs: the ten most recent code-engagement calls, plus the latest gate check, the latest recorded gate FAIL/fix/PASS recovery, and the latest recorded tool FAIL/PASS retry (at most 16 distinct IDs). `evidence_refs_count` is the total number of recorded session calls before sampling, including non-code tools; the sampled IDs are audit pointers, not a complete history. Grounding and memory attribution still use the full in-memory ledger. Existing evidence day-files are left unchanged: this upgrade does not backfill, compact, or delete historical audit records.
