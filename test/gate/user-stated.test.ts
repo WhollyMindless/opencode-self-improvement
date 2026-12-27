@@ -520,4 +520,57 @@ describe("#847 user-stated memory", () => {
       await plugin.cleanup();
     }
   });
+
+  test("AC2: merge_review never retires a user-stated loser", async () => {
+    const plugin = await freshProject();
+    try {
+      // Reviewer repro: a protected row passed as the merge loser must not
+      // be superseded — a later forget of the survivor would otherwise leave
+      // no active row at all.
+      const statedTs = "2026-10-01T09:00:00.000Z";
+      const plainTs = "2026-10-02T09:00:00.000Z";
+      seedStated(
+        statedTs,
+        "preference",
+        "style",
+        "The user prefers short commit messages.",
+      );
+      // An ordinary twin the agent may legitimately keep as canonical.
+      appendFileSync(
+        join(memoryRoot(), `${plainTs.split("T")[0]}.logfmt`),
+        `${formatLine({
+          ts: plainTs,
+          type: "preference",
+          scope: "style",
+          content: "The user prefers short commit messages.",
+        })}\n`,
+      );
+      const refused = await plugin.tools.memory_merge_review.execute(
+        { loser: statedTs, survivor: plainTs, reason: "remove duplicate" },
+        { sessionID: "merge-stated", callID: "merge-1" },
+      );
+      expect(refused.content).toContain("user-stated");
+      // The consolidation mutation path retires through the same call and
+      // is refused by the same guard.
+      const refusedConsolidation =
+        await plugin.tools.memory_merge_review.execute(
+          {
+            loser: statedTs,
+            survivor: plainTs,
+            reason: "remove duplicate",
+            consolidate: true,
+          },
+          { sessionID: "merge-stated", callID: "merge-2" },
+        );
+      expect(refusedConsolidation.content).toContain("user-stated");
+      // Neither call mutated anything: both rows stay active.
+      const rows = (await loadAll()).filter(isActive);
+      expect(rows).toHaveLength(2);
+      expect(
+        rows.find((m) => m.ts === statedTs)?.superseded_by,
+      ).toBeUndefined();
+    } finally {
+      await plugin.cleanup();
+    }
+  });
 });
