@@ -55,10 +55,13 @@ function supported(key: string) {
 }
 
 /** Parse once per host. Both the route and the wire hook use the same entries. */
-export function parseCaptureOptions(options?: Fields) {
+export function parseCaptureOptions(
+  options?: Fields,
+  warn: (message: string) => void = console.warn,
+) {
   const entries = new Map<string, Fields>();
   const raw = options?.captureOptions;
-  if (raw === undefined || options?.captureModel !== undefined) return entries;
+  if (raw === undefined) return entries;
   let invalid = !object(raw);
   for (const [ref, vars] of Object.entries(object(raw) ? raw : {})) {
     const slash = ref.indexOf("/");
@@ -79,9 +82,11 @@ export function parseCaptureOptions(options?: Fields) {
     if (fields.length) entries.set(ref, Object.fromEntries(fields));
   }
   if (invalid)
-    console.warn(
+    warn(
       "[opencode-self-improvement] captureOptions: ignored invalid entries or unsupported paths. Expected provider/id keys with sampling objects.",
     );
+  // A pinned model bypasses profiles, even when the entries are valid.
+  if (options?.captureModel !== undefined) entries.clear();
   return entries;
 }
 

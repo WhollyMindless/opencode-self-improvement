@@ -8,6 +8,7 @@ import type { Memory } from "../store/model/memory.ts";
 import type { MemoryToolEditor, ToolCallContext } from "../host/contracts.ts";
 
 export interface ToolDeps {
+  optionWarnings?: readonly string[];
   awaitingStandIn: (sid: string) => boolean;
   toolIds: (context?: ToolCallContext) => { sid: string; call: string };
   bindSessionIdentity: (sid: string | undefined) => Promise<void>;
