@@ -745,11 +745,12 @@ describe("backgrounded children (file-backed stdio)", () => {
     for (const mode of ["direct", "render"]) {
       const name = `bg-${mode}.sh`;
       // Bun can wait for a pipe until the deadline and still return the
-      // correct bytes. Check the descriptor while the shell owns it.
+      // correct bytes. Check both descriptors while the shell owns them.
       writeCert(
         name,
         `echo premise holds
 if [ -f /dev/stdout ]; then : > "$REPO_DIR/${mode}-file"; fi
+if [ -c /dev/stderr ]; then : > "$REPO_DIR/${mode}-null"; fi
 (
   i=0
   while [ "$i" -lt 200 ]; do
@@ -787,6 +788,7 @@ exit 0`,
         await sleep(10);
       }
       expect(existsSync(join(repo, `${mode}-file`))).toBe(true);
+      expect(existsSync(join(repo, `${mode}-null`))).toBe(true);
       expect(existsSync(join(repo, `${mode}-stranded`))).toBe(false);
       if (mode === "direct") {
         expect(result).toEqual({
