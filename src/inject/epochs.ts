@@ -1106,8 +1106,10 @@ export function createInjectionEpochs({
     // Each successful handoff describes only this request's frozen block.
     // Equal IDs and sizes can hide edits, and a lost write must not suppress
     // evidence on the next request. Never reconstruct IDs from live rows.
+    let confirmed = false;
     const confirmRelevance = async (block: string) => {
-      if (!evidence || block !== (knowledge ?? "")) return;
+      if (!evidence || confirmed || block !== (knowledge ?? "")) return;
+      confirmed = true;
       await recordBestEffort(
         "relevance_delivered",
         {

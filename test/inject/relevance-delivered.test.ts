@@ -154,6 +154,30 @@ test("a failed push has no receipt and a failed evidence write leaves delivery i
   expect(droppedEvidenceWrites()?.lastEvent).toBe("relevance_delivered");
 });
 
+test("a message receipt accepts only its own frozen block, once per request", async () => {
+  const sessions = epochs();
+  const id = await seed(ordinary);
+  await sessions.prompt(sid, prompt);
+  const request = await sessions.deliver(sid, () => {}, false);
+  const block = sessions.relevance(sid);
+  expect(block).toContain(ordinary);
+  await request.confirmRelevance!("different block");
+  expect(deliveries()).toHaveLength(0);
+  sessions.addSessionFact(sid, "late-canary");
+  await sessions.deliver(sid, () => {}, false);
+  expect(sessions.relevance(sid)).not.toBe(block);
+  await Promise.all([
+    request.confirmRelevance!(block),
+    request.confirmRelevance!(block),
+  ]);
+  expect(deliveries()).toHaveLength(1);
+  expect(deliveries()[0]).toMatchObject({
+    channel: "user",
+    ids: id,
+    sessionFacts: "0",
+  });
+});
+
 test("OpenCode confirms user-channel handoff only after mutating outgoing messages", async () => {
   const loaded = await loadPlugin(store.root);
   try {
