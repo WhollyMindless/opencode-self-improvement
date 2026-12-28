@@ -1762,6 +1762,91 @@ describe("captureHealth cut-pass reporting", () => {
       "  auto-capture: on, last outcome request_timeout · window totals across sessions — 0 rows, 3 refused",
     ]);
   });
+
+  // Each case is [event, pass, session, reason?], oldest first. Lines without
+  // a pass come from versions that did not write one.
+  type Row = [event: string, pass: string, sid?: string, reason?: string];
+  const cases: [string, Row[], number | undefined][] = [
+    [
+      "a refusal before the next pass starts does not hide a cut",
+      [
+        ["start", "p1"],
+        ["refused", "p2", "ses_b", "capture_threw"],
+      ],
+      1,
+    ],
+    [
+      "a finish closes only the pass it names",
+      [
+        ["start", "p1"],
+        ["start", "p2"],
+        ["finish", "p2", "ses_b", "completed"],
+        ["lag", "p2"],
+      ],
+      1,
+    ],
+    [
+      "a pass that saved its latency line but not its finish is closed",
+      [
+        ["start", "p1"],
+        ["lag", "p1"],
+      ],
+      undefined,
+    ],
+    [
+      "a refusal closes its own pass",
+      [
+        ["start", "p1"],
+        ["refused", "p1", "ses_b", "request_timeout"],
+      ],
+      undefined,
+    ],
+    [
+      "named receipts do not close an older unnamed start",
+      [
+        ["start", ""],
+        ["start", "p1"],
+        ["lag", "p1"],
+        ["finish", "p1", "ses_b", "completed"],
+        ["refused", "p2", "ses_b", "capture_threw"],
+      ],
+      1,
+    ],
+    [
+      "an older completed pair stays closed beside a named cut",
+      [
+        ["start", ""],
+        ["lag", ""],
+        ["start", "p1"],
+      ],
+      1,
+    ],
+  ];
+  const events: Record<string, string> = {
+    start: "auto_capture_start",
+    finish: "auto_capture_finish",
+    refused: "auto_capture_refused",
+    lag: "capture_lag",
+  };
+  for (const [name, rows, cuts] of cases)
+    test(name, () => {
+      const lines = rows.map(([event, pass, sid = "ses_b", reason], i) =>
+        formatLine({
+          ev: events[event],
+          ts: at(1_000 - i),
+          sid,
+          ...(pass ? { pass } : {}),
+          ...(reason ? { reason } : {}),
+        }),
+      );
+      expect(captureHealth([heartbeat, ...lines], 30, nowMs).cutPasses).toBe(
+        cuts,
+      );
+      // The day files are not guaranteed to arrive in order.
+      expect(captureHealth([...lines].reverse(), 30, nowMs).cutPasses).toBe(
+        cuts,
+      );
+    });
 });
 
 // A capture the plugin disabled itself must reach the human report as the

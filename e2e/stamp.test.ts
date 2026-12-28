@@ -71,7 +71,7 @@ interface ServeGuest {
   memoryDir: string;
   projDir: string;
   serveRoot: string;
-  stop: () => void;
+  stop: () => Promise<void>;
   waitService: () => Promise<void>;
   req: (path: string, init?: RequestInit) => Promise<Response>;
 }
@@ -173,7 +173,28 @@ function makeServeGuest(fake: Fake, pluginPath: string): ServeGuest {
     memoryDir,
     projDir: proj,
     serveRoot,
-    stop: () => child.kill(9),
+    async stop() {
+      child.kill(9);
+      let guard: ReturnType<typeof setTimeout> | undefined;
+      try {
+        await Promise.race([
+          child.exited,
+          new Promise<never>((_, reject) => {
+            guard = setTimeout(
+              () =>
+                reject(
+                  new Error(
+                    `opencode serve PID ${child.pid} did not exit after kill; keeping ${root}`,
+                  ),
+                ),
+              10_000,
+            );
+          }),
+        ]);
+      } finally {
+        clearTimeout(guard);
+      }
+    },
     async waitService() {
       for (let i = 0; i < 150; i++) {
         if (existsSync(pwFile)) {
@@ -236,8 +257,7 @@ beforeAll(async () => {
 });
 afterEach(async () => {
   for (const g of guests.splice(0)) {
-    g.stop();
-    await sleep(150);
+    await g.stop();
     rmSync(g.root, { recursive: true, force: true });
   }
 });
