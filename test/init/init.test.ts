@@ -9,10 +9,10 @@ import {
   describe,
   expect,
   setSystemTime,
+  spyOn,
   test,
 } from "bun:test";
 import {
-  chmodSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
@@ -21,7 +21,6 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { memoryRoot } from "../../src/core/config/paths.ts";
 import { resetState } from "../../src/core/state.ts";
 import { runWriteGate } from "../../src/gate/gate.ts";
 import { detectScripts } from "../../src/init/detect.ts";
@@ -31,6 +30,7 @@ import { stampDir } from "../../src/init/stamp.ts";
 import { selectRelevant } from "../../src/recall/relevant.ts";
 import { appendMemory } from "../../src/store/files/append.ts";
 import { loadAll } from "../../src/store/files/load.ts";
+import * as supersede from "../../src/store/files/supersede.ts";
 import { isActive, isInjectable } from "../../src/store/model/predicates.ts";
 import { record } from "../../src/telemetry/record.ts";
 import { loadPlugin } from "../harness.ts";
@@ -470,30 +470,6 @@ describe("legacy init-stamp rows are inert, and a migration reports what it did"
     return ts;
   }
 
-  /**
-   * True when the deliberately-unwritable stamp directory still took a write:
-   * this environment ignores the mode, so the fault under test cannot be
-   * produced here and the test that needs it must say so rather than pass.
-   */
-  function stampDirWritable(): boolean {
-    try {
-      writeFileSync(join(stampDir(), "probe"), "x");
-      return true;
-    } catch {
-      return false;
-    }
-  }
-
-  /** Same probe for the store root: true when this environment ignores 0500. */
-  function storeRootWritable(): boolean {
-    try {
-      writeFileSync(join(memoryRoot(), "probe.logfmt"), "x\n");
-      return true;
-    } catch {
-      return false;
-    }
-  }
-
   test("a legacy stamp row cannot ride the injection block or recall", async () => {
     const ts = await appendMemory({
       type: "context",
@@ -561,85 +537,60 @@ describe("legacy init-stamp rows are inert, and a migration reports what it did"
     expect(stamp.head).toBe("-");
   });
 
-  test.skipIf(process.platform === "win32")(
-    "a migration whose file write fails is reported, not claimed",
-    async () => {
-      await legacyStamp("Init stamp: repo=repo, head=-, scripts=2");
-      mkdirSync(stampDir(), { recursive: true });
-      chmodSync(stampDir(), 0o500);
-      try {
-        // Establish the fault before asserting the report. Where the mode is
-        // ignored (running as root) the write succeeds and there is nothing to
-        // report — but a MISSING report where the write really did fail is the
-        // bug, so the test must not treat a silent summary as "skipped".
-        if (stampDirWritable()) return;
-        const s = await runInit({ liveRoot: fixture });
-        // The row is still honoured, so this run stays idempotent — but nothing
-        // was copied, and the reply has to say so instead of claiming a
-        // migration .
-        expect(s.stampError).toBeTruthy();
-        expect(s.skipped).toBe(true);
-        expect(readdirSync(stampDir())).toEqual([]);
-        const out = formatInit(s);
-        expect(out).toInclude("stamp NOT recorded");
-        expect(out).toContain("the copy to the stamp file failed");
-        expect(out).toContain("the migration will be retried");
-        expect(out).not.toContain("stamp migrated from a store row");
-      } finally {
-        chmodSync(stampDir(), 0o700);
-      }
-    },
-  );
+  // A file in the directory slot blocks mkdir even as root or on Windows,
+  // where a read-only directory mode may still allow the stamp write.
+  test("a migration whose file write fails is reported, not claimed", async () => {
+    await legacyStamp("Init stamp: repo=repo, head=-, scripts=2");
+    writeFileSync(stampDir(), "blocked");
+    const s = await runInit({ liveRoot: fixture });
+    expect(s.stampError).toBeTruthy();
+    expect(s.skipped).toBe(true);
+    expect(readFileSync(stampDir(), "utf8")).toBe("blocked");
+    const out = formatInit(s);
+    expect(out).toInclude("stamp NOT recorded");
+    expect(out).toContain("the copy to the stamp file failed");
+    expect(out).toContain("the migration will be retried");
+    expect(out).not.toContain("stamp migrated from a store row");
+  });
 
-  test.skipIf(process.platform === "win32")(
-    "a retirement that does not land is reported, and the migration survives",
-    async () => {
-      // The store root holds the day files and the store lock, so refusing
-      // writes there fails `markSuperseded` while leaving the stamp directory
-      // (already created, and a sibling) writable — exactly the half-fault this
-      // path has to name.
-      const ts = await legacyStamp("Init stamp: repo=repo, head=-, scripts=2");
-      mkdirSync(stampDir(), { recursive: true });
-      chmodSync(memoryRoot(), 0o500);
-      try {
-        if (storeRootWritable()) return; // environment ignores the mode
-        const s = await runInit({ liveRoot: fixture });
-        expect(s.stampRetireError).toBeTruthy();
-        // The migration is not lost: the copy landed before the retirement was
-        // attempted, so init is still idempotent and says nothing about a stamp
-        // fault of its own.
-        expect(s.skipped).toBe(true);
-        expect(s.stampError).toBeUndefined();
-        expect(readdirSync(stampDir()).length).toBe(1);
-        const out = formatInit(s);
-        expect(out).toContain("Already initialized");
-        expect(out).toContain("Legacy stamp row NOT retired");
-        expect(out).toContain(ts);
-      } finally {
-        chmodSync(memoryRoot(), 0o700);
-      }
-    },
-  );
+  test("a retirement that does not land is reported, and the migration survives", async () => {
+    const ts = await legacyStamp("Init stamp: repo=repo, head=-, scripts=2");
+    const retire = spyOn(supersede, "markSuperseded").mockRejectedValueOnce(
+      new Error("retirement write refused"),
+    );
+    try {
+      const s = await runInit({ liveRoot: fixture });
+      expect(retire).toHaveBeenCalledTimes(1);
+      expect(retire.mock.calls[0][0]).toBe(ts);
+      expect(s.stampRetireError).toContain("retirement write refused");
+      expect(s.skipped).toBe(true);
+      expect(s.stampError).toBeUndefined();
+      const files = readdirSync(stampDir());
+      expect(files).toHaveLength(1);
+      expect(
+        JSON.parse(readFileSync(join(stampDir(), files[0]), "utf8")).ts,
+      ).toBe(ts);
+      const out = formatInit(s);
+      expect(out).toContain("Already initialized");
+      expect(out).toContain("Legacy stamp row NOT retired");
+      expect(out).toContain(ts);
+    } finally {
+      retire.mockRestore();
+    }
+  });
 
-  test.skipIf(process.platform === "win32")(
-    "a stamp write failure on the run path is reported (#374 claim 6)",
-    async () => {
-      mkdirSync(stampDir(), { recursive: true });
-      chmodSync(stampDir(), 0o500);
-      try {
-        if (stampDirWritable()) return; // see the note above
-        const s = await runInit({ liveRoot: fixture });
-        expect(s.stampError).toBeTruthy();
-        expect(s.skipped).toBe(false);
-        expect(s.written).toBe(2);
-        const out = formatInit(s);
-        expect(out).toInclude("stamp NOT recorded");
-        expect(out).toContain("init will run again");
-      } finally {
-        chmodSync(stampDir(), 0o700);
-      }
-    },
-  );
+  test("a stamp write failure on the run path is reported (#374 claim 6)", async () => {
+    mkdirSync(memoryDir, { recursive: true });
+    writeFileSync(stampDir(), "blocked");
+    const s = await runInit({ liveRoot: fixture });
+    expect(s.stampError).toBeTruthy();
+    expect(s.skipped).toBe(false);
+    expect(s.written).toBe(2);
+    expect(readFileSync(stampDir(), "utf8")).toBe("blocked");
+    const out = formatInit(s);
+    expect(out).toInclude("stamp NOT recorded");
+    expect(out).toContain("init will run again");
+  });
 
   test("an audit line that lands after midnight still migrates the row", async () => {
     // The row is stamped at the last millisecond of one UTC day and the evidence
