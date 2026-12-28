@@ -2,7 +2,11 @@ import { expect, test } from "bun:test";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { registerHooks, type RideAt } from "../../src/runtime/events.ts";
-import type { LifecycleHandlers } from "../../src/host/lifecycle.ts";
+import type {
+  ContextEvent,
+  LifecycleHandlers,
+} from "../../src/host/lifecycle.ts";
+import { ev, readEvidenceLog } from "../helpers/logfmt.ts";
 import { guarded } from "../../src/core/hooks.ts";
 import { createSessionContext } from "../../src/identity/session-context.ts";
 import { createInjectionEpochs } from "../../src/inject/epochs.ts";
@@ -74,6 +78,37 @@ async function setup() {
   });
   return { h, hits, sessions };
 }
+
+test("a same-prompt refresh before message handoff pairs outgoing bytes with their receipt", async () => {
+  const { h, sessions } = await setup();
+  const sid = "same-prompt";
+  await h.prompt({ sessionID: sid, text: FACT, promptID: "u" });
+  const deliver = sessions.deliver;
+  // Interleave another refresh after the first delivery has been built
+  // but before its caller can assign the outgoing message.
+  sessions.deliver = async (...args) => {
+    const delivery = await deliver(...args);
+    sessions.addSessionFact(sid, "late fact");
+    await deliver(...args);
+    return delivery;
+  };
+  const event: ContextEvent = {
+    sessionID: sid,
+    promptID: "u",
+    promptText: FACT,
+    metadataTransport: true,
+    observedResults: [],
+  };
+  await h.context(event);
+  expect(event.relevance).toContain("late fact");
+  await event.confirmRelevance!(event.relevance!);
+  const receipts = ev(readEvidenceLog(), "relevance_delivered");
+  expect(receipts).toHaveLength(1);
+  expect(receipts[0]).toMatchObject({
+    sessionFacts: "1",
+    utf8Bytes: String(Buffer.byteLength(event.relevance!)),
+  });
+});
 
 test("normalized lifecycle settles each session's receipts once before delivering context", async () => {
   const { h, hits } = await setup();

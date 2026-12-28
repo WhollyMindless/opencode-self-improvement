@@ -97,6 +97,19 @@ function updates(messages: Message[]): Message[] {
 }
 
 describe("prompt cache transport review regressions", () => {
+  test("an older replay cannot confirm a current update suppressed by a notice", () => {
+    const ledger = deliveries();
+    const history = [admitted("u", "question", "A")];
+    request(history, "A", ledger);
+    request(history, "B", ledger);
+    const detached = [...history, userMessage("notice", "background")];
+    expect(injectMetadataRelevance(detached, "A", "s", ledger, live)).toBe(
+      false,
+    );
+    expect(updates(detached)).toHaveLength(1);
+    expect(injectMetadataRelevance(history, "A", "s", ledger, live)).toBe(true);
+  });
+
   test("keeps a delivered update in place and appends the next one", () => {
     const delivered = deliveries();
     const history: Message[] = [admitted("u", "question", "A")];

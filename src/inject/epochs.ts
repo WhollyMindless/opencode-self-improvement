@@ -1107,18 +1107,18 @@ export function createInjectionEpochs({
     // Equal IDs and sizes can hide edits, and a lost write must not suppress
     // evidence on the next request. Never reconstruct IDs from live rows.
     let confirmed = false;
-    const confirmRelevance = async (block: string) => {
-      if (!evidence || confirmed || block !== (knowledge ?? "")) return;
+    const confirmFor = (snapshot: typeof ep) => async (block: string) => {
+      if (!evidence || confirmed || block !== (snapshot?.block ?? "")) return;
       confirmed = true;
       await recordBestEffort(
         "relevance_delivered",
         {
           session: sid,
           channel,
-          mode: !ep ? "digest_only" : block ? "block" : "empty",
-          ids: ep ? [...ep.ridingRows].join(",") : "",
+          mode: !snapshot ? "digest_only" : block ? "block" : "empty",
+          ids: snapshot ? [...snapshot.ridingRows].join(",") : "",
           utf8Bytes: Buffer.byteLength(block, "utf8"),
-          sessionFacts: ep?.factCount ?? 0,
+          sessionFacts: snapshot?.factCount ?? 0,
         },
         false,
         sid,
@@ -1126,11 +1126,20 @@ export function createInjectionEpochs({
       );
     };
     // Message delivery can still be suppressed or fail in the adapter.
-    if (includeKnowledge) await confirmRelevance(knowledge ?? "");
+    if (includeKnowledge) await confirmFor(ep)(knowledge ?? "");
     if (sid && previousChannel !== channel) await flushStatus(sid);
+    // Another request can refresh the same prompt during the status write.
+    // Read the outgoing message and its receipt together at handoff.
+    const message = () => {
+      const snapshot = ep && sid ? epoch.get(sid) : undefined;
+      return {
+        relevance: snapshot?.block ?? "",
+        confirmRelevance: confirmFor(snapshot),
+      };
+    };
     return {
       isRelevanceLive: relevanceCheck(sid, visible),
-      confirmRelevance: includeKnowledge ? undefined : confirmRelevance,
+      message: includeKnowledge ? undefined : message,
     };
   };
 

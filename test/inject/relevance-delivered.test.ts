@@ -158,17 +158,17 @@ test("a message receipt accepts only its own frozen block, once per request", as
   const sessions = epochs();
   const id = await seed(ordinary);
   await sessions.prompt(sid, prompt);
-  const request = await sessions.deliver(sid, () => {}, false);
-  const block = sessions.relevance(sid);
+  const request = (await sessions.deliver(sid, () => {}, false)).message!();
+  const block = request.relevance;
   expect(block).toContain(ordinary);
-  await request.confirmRelevance!("different block");
+  await request.confirmRelevance("different block");
   expect(deliveries()).toHaveLength(0);
   sessions.addSessionFact(sid, "late-canary");
   await sessions.deliver(sid, () => {}, false);
   expect(sessions.relevance(sid)).not.toBe(block);
   await Promise.all([
-    request.confirmRelevance!(block),
-    request.confirmRelevance!(block),
+    request.confirmRelevance(block),
+    request.confirmRelevance(block),
   ]);
   expect(deliveries()).toHaveLength(1);
   expect(deliveries()[0]).toMatchObject({

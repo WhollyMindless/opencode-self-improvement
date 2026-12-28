@@ -251,7 +251,6 @@ function render(
   session.updates = [];
   let promptID: string | undefined;
   const outgoing: unknown[] = [];
-  let delivered = !current;
   let shown = "";
   let anchor = "";
   let offset = 0;
@@ -292,7 +291,6 @@ function render(
     const text = record && eligible ? promptText(record, index) : "";
     if (record && text) {
       shown = text;
-      if (shown === current) delivered = true;
       const content = [...(record.content as unknown[]), relevancePart(text)];
       outgoing.push({ ...record, content });
     } else outgoing.push(message);
@@ -304,7 +302,6 @@ function render(
         if (update.promptID !== promptID || !isLive(update.text)) continue;
         session.updates.push(update);
         shown = update.text;
-        if (shown === current) delivered = true;
         outgoing.push(updateMessage(shown));
       }
     }
@@ -316,9 +313,9 @@ function render(
     if (promptID)
       session.updates.push({ promptID, anchor, offset, text: current });
     outgoing.push(updateMessage(current));
-    delivered = true;
+    shown = current;
   }
-  return { outgoing, delivered };
+  return { outgoing, delivered: !current || shown === current };
 }
 
 /**

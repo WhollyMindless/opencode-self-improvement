@@ -115,7 +115,10 @@ repeats of a frozen block. It cannot confirm provider receipt. Query
 
 - `channel=system` follows successful system appends. On the user channel,
   OpenCode calls the optional `ContextEvent.confirmRelevance` with the current
-  block after updating outgoing messages. A suppressed block gets no receipt.
+  block after updating outgoing messages. A suppressed update gets no
+  receipt even if older history contains the same text. A missing event
+  alone cannot establish non-delivery. Other message adapters may omit
+  the callback and evidence writes are best-effort.
 - `mode=block` includes facts-only blocks. `empty` means selection produced
   no block. `digest_only` means no relevance selection rode this request.
 - `ids` lists the durable row timestamps that fit the frozen block.
