@@ -13,8 +13,11 @@
 // GATE-3 reads as a metadata edit rather than a duplicate. Nothing is deleted:
 // the old row survives superseded, and every replacement emits its own
 // `write_promoted` audit line.
+import { isDeepStrictEqual } from "node:util";
+import { CODE_CHECKED_TAG } from "../core/tags.ts";
 import { runWriteGate, type GateContext } from "../gate/gate.ts";
 import { markSuperseded } from "../store/files/supersede.ts";
+import { normalizeVerify } from "../store/files/append.ts";
 import { loadAll } from "../store/files/load.ts";
 import type { Memory } from "../store/model/memory.ts";
 import { isActive } from "../store/model/predicates.ts";
@@ -130,9 +133,22 @@ export async function retagQuarantinedRows(
   for (const row of hits.slice(0, MAX_RETAGS_PER_RUN)) {
     const tagged = quarantineCandidate(row);
     const durable: string[] = [];
-    const outcome = await runWriteGate(reTagged(row, tagged.tags ?? []), {
+    // A certificate-backed row earns its marker again at render time. If
+    // append rejects a missing certificate, no stale marker can survive.
+    const tags = tagged.tags ?? [];
+    const replacement = reTagged(
+      row,
+      row.verify ? tags.filter((tag) => tag !== CODE_CHECKED_TAG) : tags,
+    );
+    // Compare against what append can store, including on a retry while a
+    // certificate is unavailable. Append still validates at the write boundary.
+    replacement.verify = normalizeVerify(replacement.verify);
+    const outcome = await runWriteGate(replacement, {
       ...ctx,
       supersedesTs: row.ts,
+      isRetagTwin: (other) =>
+        isActive(other) &&
+        isDeepStrictEqual(reTagged(other, other.tags ?? []), replacement),
       durable,
     });
     // The gate can retire stale rows even when it blocks this write.
@@ -151,10 +167,8 @@ export async function retagQuarantinedRows(
     //     twin from an earlier interrupted repair is already durable, and the
     //     only missing step is retiring the original. Refusing to act on the
     //     collapse left the row unquarantined forever (retagged=0, blocked=1
-    //     on every retry). The collapse survivor IS the twin: the re-tagged
-    //     candidate differs from the original only by tags, and the
-    //     supersedesTs carve-out keeps the original from matching as its own
-    //     duplicate, so an exact-content match is the prior replacement.
+    //     on every retry). The gate checks the replacement fields as well
+    //     as the prose before treating a previous copy as complete.
     // (b) markSuperseded can REJECT (lock contention), not just return false.
     //     The twin is durable either way, so the failure lands in `partial`
     //     with its reason instead of escaping as if nothing was written —

@@ -117,19 +117,33 @@ test("a failed command retirement is reported and forced init finishes it", asyn
 });
 
 describe("re-tag repair", () => {
-  test("only a different row retired for drift counts as collateral", async () => {
-    writeFileSync(
-      join(liveRoot, "table_manager.ts"),
-      "export function save(config, opts) { return [config, opts]; }\n",
-    );
-    const stale = "2026-11-01T09:00:00.000Z";
-    seedAt(stale, { type: "pattern", content: "use table_manager.save(opts)" });
-    seedAt("2026-11-01T10:00:00.000Z");
-    const out = await retagQuarantinedRows(ctx());
-    expect(out.retagged).toBe(1);
-    expect(out.collateral).toEqual([stale]);
-    expect((await loadAll()).find((m) => m.ts === stale)?.reason).toBe("drift");
-  });
+  test.each(["promoted", "blocked"])(
+    "only drift counts as collateral on a %s repair",
+    async (mode) => {
+      writeFileSync(
+        join(liveRoot, "table_manager.ts"),
+        "export function save(config, opts) { return [config, opts]; }\n",
+      );
+      const stale = "2026-11-01T09:00:00.000Z";
+      seedAt(stale, {
+        type: "pattern",
+        content: "use table_manager.save(opts)",
+      });
+      seedAt("2026-11-01T10:00:00.000Z", {
+        content:
+          mode === "blocked"
+            ? POISON + " See src/missing.ts for details."
+            : POISON,
+      });
+      const out = await retagQuarantinedRows(ctx());
+      expect(out.retagged).toBe(mode === "blocked" ? 0 : 1);
+      expect(out.blocked).toBe(mode === "blocked" ? 1 : 0);
+      expect(out.collateral).toEqual([stale]);
+      expect((await loadAll()).find((m) => m.ts === stale)?.reason).toBe(
+        "drift",
+      );
+    },
+  );
 
   test("clean repair: original retires under its quarantined twin", async () => {
     seedAt("2026-11-01T10:00:00.000Z");
@@ -163,6 +177,43 @@ describe("re-tag repair", () => {
     const active = rows.filter((r) => !r.superseded_by);
     expect(active.length).toBe(1);
     expect(active[0]?.ts).toBe("2026-11-01T10:00:01.000Z");
+  });
+
+  test("a missing certificate cannot leave a verification marker after repair", async () => {
+    seedAt("2026-11-01T10:00:00.000Z", {
+      tags: ["auto-capture", "code-checked"],
+      verify: "missing.sh",
+    });
+    throwOn.add("2026-11-01T10:00:00.000Z");
+    expect((await retagQuarantinedRows(ctx())).partial).toBe(1);
+    expect((await retagQuarantinedRows(ctx())).retagged).toBe(1);
+    expect(await loadAll()).toHaveLength(2);
+    const copy = (await loadAll()).find((r) => !r.superseded_by)!;
+    expect(copy.tags).toContain("quarantine");
+    expect(copy.tags).toContain("auto-capture");
+    expect(copy.verify).toBeUndefined();
+    expect(copy.tags).not.toContain("code-checked");
+  });
+
+  test("a retry skips an incomplete quarantined copy and reuses the complete one", async () => {
+    const old = "2026-11-01T10:00:00.000Z";
+    const incomplete = "2026-11-01T10:00:01.000Z";
+    seedAt(old, { files: "src/pricing.ts", verify: "check.sh" });
+    writeFileSync(join(memoryRoot(), "check.sh"), "exit 0\n");
+    seedAt(incomplete, { tags: TWIN_TAGS });
+    throwOn.add(old);
+    expect((await retagQuarantinedRows(ctx())).partial).toBe(1);
+    const out = await retagQuarantinedRows(ctx());
+    expect(out.retagged).toBe(1);
+    expect(out.collateral).toEqual([]);
+    const rows = await loadAll();
+    const successor = rows.find((r) => r.ts === old)?.superseded_by;
+    expect(successor).not.toBe(incomplete);
+    const copy = rows.find((r) => r.ts === successor);
+    expect(copy?.files).toEqual(["src/pricing.ts"]);
+    expect(copy?.verify).toBe("check.sh");
+    expect(copy?.tags).toContain("quarantine");
+    expect(rows).toHaveLength(3);
   });
 
   test("finding (b): a rejecting retirement reports partial, and the retry finishes", async () => {
