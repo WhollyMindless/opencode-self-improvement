@@ -117,6 +117,20 @@ test("a failed command retirement is reported and forced init finishes it", asyn
 });
 
 describe("re-tag repair", () => {
+  test("only a different row retired for drift counts as collateral", async () => {
+    writeFileSync(
+      join(liveRoot, "table_manager.ts"),
+      "export function save(config, opts) { return [config, opts]; }\n",
+    );
+    const stale = "2026-11-01T09:00:00.000Z";
+    seedAt(stale, { type: "pattern", content: "use table_manager.save(opts)" });
+    seedAt("2026-11-01T10:00:00.000Z");
+    const out = await retagQuarantinedRows(ctx());
+    expect(out.retagged).toBe(1);
+    expect(out.collateral).toEqual([stale]);
+    expect((await loadAll()).find((m) => m.ts === stale)?.reason).toBe("drift");
+  });
+
   test("clean repair: original retires under its quarantined twin", async () => {
     seedAt("2026-11-01T10:00:00.000Z");
     const out = await retagQuarantinedRows(ctx());

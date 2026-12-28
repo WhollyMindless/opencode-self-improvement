@@ -75,25 +75,32 @@ export function emptyRetag(): RetagResult {
  * quote (`original`) or the contradiction fields would close one boundary and
  * break another, and `repo` is carried so a global row stays global while a
  * repository row stays in its own repository — an edit must never move a row's
- * visibility. The row's own `ts`, `file` and `superseded_by` are deliberately
- * NOT carried: the gate mints a fresh identity for the replacement.
+ * visibility. The gate mints a new identity. Storage coordinates and
+ * retirement markers belong to the old row.
  */
+type RetagFields = Omit<
+  Memory,
+  "ts" | "file" | "index" | "superseded_by" | "reason"
+>;
+
 function reTagged(row: Memory, tags: string[]) {
   return {
     type: row.type,
     scope: row.scope,
     content: row.content,
-    ...(row.issue ? { issue: row.issue } : {}),
-    ...(row.kw ? { kw: row.kw } : {}),
-    ...(row.ref ? { ref: row.ref } : {}),
-    ...(row.claim ? { claim: row.claim } : {}),
-    ...(row.klass ? { klass: row.klass } : {}),
-    ...(row.original ? { original: row.original } : {}),
+    issue: row.issue,
+    kw: row.kw,
+    files: row.files,
+    verify: row.verify,
+    ref: row.ref,
+    claim: row.claim,
+    klass: row.klass,
+    original: row.original,
     status: row.status ?? "settled",
     repo: row.repo ?? "global",
     repoPath: row.repo ? row.repoPath : undefined,
     tags,
-  };
+  } satisfies Record<keyof RetagFields, unknown>;
 }
 
 /**
@@ -128,6 +135,11 @@ export async function retagQuarantinedRows(
       supersedesTs: row.ts,
       durable,
     });
+    // The gate can retire stale rows even when it blocks this write.
+    // The explicit retirement below is part of the repair itself.
+    for (const ts of durable)
+      if (ts !== row.ts && !out.collateral.includes(ts))
+        out.collateral.push(ts);
     if (outcome.action !== "promoted" && outcome.action !== "collapsed") {
       // Blocked: the untagged row stays exactly as it was, and the operator
       // has to hear that rather than read a clean repair.
@@ -155,24 +167,18 @@ export async function retagQuarantinedRows(
     }
     let retired = false;
     try {
-      retired = await markSuperseded(
-        row.ts,
-        {
-          superseded_by: successor,
-          reason: "init",
-          symbol: row.ts,
-          from: row.ts,
-          to: successor,
-        },
-        durable,
-      );
+      retired = await markSuperseded(row.ts, {
+        superseded_by: successor,
+        reason: "init",
+        symbol: row.ts,
+        from: row.ts,
+        to: successor,
+      });
     } catch (err) {
       out.failures.push(
         `${row.ts}: ${err instanceof Error && err.message ? err.message : String(err)}`,
       );
     }
-    for (const ts of durable)
-      if (!out.collateral.includes(ts)) out.collateral.push(ts);
     if (!retired) {
       // The replacement IS durable. Name which half did not land, in the shape
       // memory_update uses, instead of counting a clean re-tag.
