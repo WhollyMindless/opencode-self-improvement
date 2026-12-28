@@ -12,6 +12,7 @@ import {
   toCaptureGenerateOptions,
 } from "../host/sampling.ts";
 import { observeInference, selectedModel } from "../telemetry/inference.ts";
+import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import { isDeepStrictEqual } from "node:util";
 import {
@@ -659,7 +660,13 @@ export function configureAutoCapture(
         // no-op there). SYNC only: a lookup call here would break the
         // zero-token promise of the capture tests.
         bindSessionProvisional(sid, instanceDir);
-        return gateContext(sid);
+        const gate = gateContext(sid);
+        // Every line this pass writes names it, the write gate's included.
+        gate.evidenceContext = Object.freeze({
+          ...(gate.evidenceContext ?? captureEvidenceContext(sid)),
+          pass: randomUUID(),
+        });
+        return gate;
       }
 
       // ONE capture pass, shared by both triggers. `seeded` is a transcript

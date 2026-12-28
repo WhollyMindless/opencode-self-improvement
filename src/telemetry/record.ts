@@ -82,6 +82,8 @@ export interface EvidenceContext {
   readonly sid: string;
   readonly call: string | undefined;
   readonly scope: Readonly<RepoScope> | null;
+  /** The capture pass these lines belong to. Absent outside capture. */
+  readonly pass?: string;
 }
 
 export function captureEvidenceContext(sessionID?: string): EvidenceContext {
@@ -159,7 +161,7 @@ function buildEvidenceLine(
   sessionID?: string,
   context?: EvidenceContext,
 ): string {
-  const { sid, call, scope, harness } =
+  const { sid, call, scope, harness, pass } =
     context ?? captureEvidenceContext(sessionID);
   return formatLine({
     ev,
@@ -173,6 +175,7 @@ function buildEvidenceLine(
         ? { sid }
         : {}),
     ...(scope ? { repo: scope.key, repoPath: scope.path } : {}),
+    ...(pass ? { pass } : {}),
     ...scrubFields(fields),
     harness: harness ?? "unknown",
   });

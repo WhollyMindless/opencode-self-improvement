@@ -46,6 +46,10 @@ import { evidenceDir } from "../../src/core/config/paths.ts";
 import { dateStr } from "../../src/core/time.ts";
 import { captureHealth } from "../../src/status/metrics.ts";
 import { captureLines } from "../../src/status/report.ts";
+import {
+  captureEvidenceContext,
+  recordSync,
+} from "../../src/telemetry/record.ts";
 import { type LoadedPlugin, loadPlugin } from "../harness.ts";
 import { readEvidenceLog, sleep } from "../helpers/logfmt.ts";
 import { removeStore } from "../helpers/remove-store.ts";
@@ -257,4 +261,68 @@ test("an unwritable evidence log does not stop the capture model call", async ()
     chmodSync(file, 0o600);
     park.release();
   }
+});
+
+test("every line a pass writes names that pass", async () => {
+  const loaded = await loadPlugin(root, {
+    autoCapture: true,
+    captureModel: "fake/model",
+  });
+  plugin = loaded;
+  loaded.capture.context.messages = thickMessages();
+  loaded.capture.generate.response = JSON.stringify([
+    {
+      type: "context",
+      scope: "archive",
+      content: "The nightly archive keeps fourteen days of tarballs.",
+      status: "settled",
+    },
+  ]);
+  await waitFor(() => loaded.capture.events.subscribeCalls === 2);
+  const passes: string[] = [];
+  for (const sid of ["ses-one", "ses-two"]) {
+    loaded.capture.events.push({
+      type: "session.execution.succeeded",
+      data: { sessionID: sid },
+    });
+    const own = () =>
+      readEvidenceLog().filter((l) => l.sid === sid || l.session === sid);
+    await waitFor(() => own().some((l) => l.ev === "auto_capture_finish"));
+    // The arrival line comes before the pass exists.
+    const lines = own().filter((l) => l.ev !== "auto_capture_seen");
+    const events = lines.map((l) => l.ev);
+    // The write gate logs its own lines.
+    for (const ev of ["auto_capture_start", "gate_start", "capture_lag"])
+      expect(events).toContain(ev);
+    const ids = new Set(lines.map((l) => String(l.pass)));
+    expect([...ids]).toEqual([expect.stringMatching(/^[0-9a-f-]{36}$/)]);
+    passes.push(...ids);
+  }
+  expect(new Set(passes).size).toBe(2);
+});
+
+test("a pass refused before it starts does not hide an earlier cut", async () => {
+  const loaded = await loadPlugin(root, {
+    autoCapture: true,
+    captureModel: "fake/model",
+  });
+  plugin = loaded;
+  const sid = "ses-cut-then-refused";
+  // The trace of a pass whose process exited during the model call.
+  recordSync("auto_capture_start", { trigger: "idle" }, true, sid, {
+    ...captureEvidenceContext(sid),
+    pass: "cut-pass",
+  });
+  loaded.capture.context.park = Promise.reject(new Error("host unavailable"));
+  loaded.capture.context.park.catch(() => {});
+  await waitFor(() => loaded.capture.events.subscribeCalls === 2);
+  loaded.capture.events.push({
+    type: "session.execution.succeeded",
+    data: { sessionID: sid },
+  });
+  await waitFor(() =>
+    readEvidenceLog().some((l) => l.ev === "auto_capture_refused"),
+  );
+  expect(loaded.capture.generate.calls).toHaveLength(0);
+  expect(captureHealth(rawLines()).cutPasses).toBe(1);
 });
