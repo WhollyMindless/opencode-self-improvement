@@ -27,6 +27,7 @@ import {
   snapshotDir,
 } from "../core/config/paths.ts";
 import { CODE_CHECKED_TAG } from "../core/tags.ts";
+import { containsSecret } from "../store/secrets.ts";
 import { blockedEntries } from "../store/blocklist.ts";
 import { LOCK_WRITE, withStoreLock } from "../store/lock.ts";
 import { listSnapshots, restoreSnapshot } from "../store/undo.ts";
@@ -357,6 +358,10 @@ type RestoreMeta = DeletionMeta &
 function restoreMeta(
   f: NonNullable<ReturnType<typeof parseLine>>,
 ): RestoreMeta {
+  // The append path redacts legacy content using today's rules. A verdict
+  // on the old text cannot vouch for the bytes that will actually be stored.
+  if (typeof f.content === "string" && containsSecret(f.content))
+    return unverifiedMeta(f);
   return {
     ...auditMeta(f),
     ...normalizeConflictFields({ ref: f.ref, claim: f.claim, klass: f.klass }),
@@ -405,16 +410,20 @@ async function deletionAuditByRow(
   scope: string,
   content: string,
 ): Promise<RestoreMeta | undefined> {
-  let found: RestoreMeta | undefined;
+  let found: NonNullable<ReturnType<typeof parseLine>> | undefined;
+  let ambiguous = false;
   for (const line of await readLines(deletionsFile())) {
     const f = parseLine(line);
     if (!f || f.type !== type || f.scope !== scope || f.content !== content)
       continue;
-    // Identical prose can belong to different rows. Retain the existing
-    // last-match visibility rules without guessing whose claim to restore.
-    found = found ? unverifiedMeta(f) : restoreMeta(f);
+    // An edit and a deletion can describe one original. Distinct originals
+    // keep the last-match visibility rules without borrowing a verdict.
+    if (found && (!f.original_ts || f.original_ts !== found.original_ts))
+      ambiguous = true;
+    found = f;
   }
-  return found;
+  if (!found) return undefined;
+  return ambiguous ? unverifiedMeta(found) : restoreMeta(found);
 }
 
 // Blocked entries are still on disk but hidden by the blocklist; scan every

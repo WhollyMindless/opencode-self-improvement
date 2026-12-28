@@ -56,5 +56,7 @@ blocks, and high-entropy values assigned to names ending in `_KEY`, `_TOKEN`,
   reason, omits the verbatim user quote (`original`) and skips credential-shaped
   values in the `verify`, `ref` and `claim` fields. A certificate-backed
   row must earn its `code-checked` marker again after restore.
-  Deleting a row that predates redaction can still copy a credential from its
-  content into the audit. Snapshots retain the stored row as written (#292).
+  Deleting a row that predates redaction can still copy a credential from
+  its content or other retained fields into the audit. If restoration redacts
+  the content, it drops the old verification and conflict fields. Snapshots
+  retain the stored row as written (#292).

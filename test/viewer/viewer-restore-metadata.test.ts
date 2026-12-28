@@ -228,6 +228,77 @@ test.each(["missing", "unknown"])(
   },
 );
 
+test.each(["timestamp", "identity"])(
+  "redacted legacy content cannot inherit a verdict by %s",
+  async (mode) => {
+    const token = "ghp_" + "x".repeat(36);
+    const row = {
+      type: "context",
+      scope: "billing",
+      content: "The rate was 8% with " + token,
+    };
+    const ts = "2026-11-03T00:00:00.000Z";
+    await logDeletion(
+      {
+        ...row,
+        ts,
+        tags: ["auto-capture", "code-checked"],
+        ref: "TAX_RATE",
+        claim: "0.08",
+        klass: "spec",
+        index: 0,
+        file: "legacy",
+      } as Memory,
+      "legacy",
+    );
+    const v = await startAdminViewer();
+    expect(
+      (
+        await post(v, "/api/restore-entry", {
+          ...row,
+          ...(mode === "timestamp" ? { ts } : {}),
+        })
+      ).status,
+    ).toBe(200);
+    const restored = (await loadAll()).filter(isActive).at(-1)!;
+    expect(restored.content).not.toContain(token);
+    expect(restored.tags).toEqual(["auto-capture"]);
+    expect(restored.claim).toBeUndefined();
+    expect(restored.ref).toBeUndefined();
+  },
+);
+
+test("an edit and a deletion of the same original are one restore identity", async () => {
+  const row = { type: "context", scope: "billing", content: "Rate is 8%." };
+  const ts = await appendMemory({
+    ...row,
+    ref: "TAX_RATE",
+    klass: "spec",
+    claim: "0.08",
+  });
+  const v = await startAdminViewer();
+  expect(
+    (
+      await post(v, "/api/edit", {
+        ...row,
+        ts,
+        content: "New rate.",
+        reason: "correct rate",
+      })
+    ).status,
+  ).toBe(200);
+  expect(
+    (await post(v, "/api/delete", { ts, reason: "remove original" })).status,
+  ).toBe(200);
+  expect((await post(v, "/api/restore-entry", row)).status).toBe(200);
+  expect((await loadAll()).filter(isActive).at(-1)).toMatchObject({
+    ...row,
+    ref: "TAX_RATE",
+    klass: "spec",
+    claim: "0.08",
+  });
+});
+
 test("restoring after certificate removal cannot inherit a verification marker", async () => {
   const store = join(root, "memory");
   mkdirSync(store, { recursive: true });
