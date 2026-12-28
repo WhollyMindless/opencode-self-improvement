@@ -837,11 +837,9 @@ try {
   }
   lines.push("");
   lines.push(
-    `Arms in every column: ${names.join(" / ")}. The guided row is exempt from the demotion by ` +
-      `design and rode ${cell("tag", FRACS[FRACS.length - 1]!).guidedRides}/${transportQueries.length} ` +
-      `blocks at the loosest budget; the exemption control below measures it from the first budget ` +
-      `that can physically hold the line, because at 15% the header plus the guided row exceeds the ` +
-      `budget in every arm and that is arithmetic, not policy.`,
+    `Arms in every column: ${names.join(" / ")}. At the smallest budget ` +
+      `(${Math.round(FULL * FRACS[0]!)} bytes), the tag arm delivered the guided row in ` +
+      `${cell("tag", FRACS[0]!).guidedRides} of ${transportQueries.length} blocks.`,
   );
   lines.push("");
   lines.push(
@@ -1109,21 +1107,26 @@ try {
     missing.length === 0,
     `conservation: all ${candidates.length} scripted candidates reached the store${missing.length ? ` — LOST: ${missing.map((m) => m.content.slice(0, 48)).join(" | ")}` : ""}, RED with the lost prose named so the gate reason can be read off the trail`,
   );
-  const missingKills = TRANSPORT_WITH_COMMAND.filter((id) => {
+  const misses: string[] = [];
+  for (const id of TRANSPORT_WITH_COMMAND) {
     const row = exactRowFor(id);
-    return !row || histOf(row) === null;
-  });
+    if (!row) misses.push(`${id} absent from store`);
+    else if (histOf(row) === null) misses.push(`${id} present but not refused`);
+  }
+  for (const fact of DOCUMENTED) {
+    if (
+      ![...stored, ...legacyRows].some(
+        (m) =>
+          m.content.includes(fact.slice(0, 40)) &&
+          hist.check(m.content) !== null,
+      )
+    )
+      misses.push(`no refusal for documented fact "${fact}"`);
+  }
   check(
-    missingKills.length === 0 &&
-      DOCUMENTED.every((d) =>
-        [...stored, ...legacyRows].some(
-          (m) =>
-            m.content.includes(d.slice(0, 40)) &&
-            hist.check(m.content) !== null,
-        ),
-      ),
-    missingKills.length
-      ? `the historical baseline is missing command rows from its refusals: ${missingKills.join(", ")}`
+    misses.length === 0,
+    misses.length
+      ? `historical baseline: ${misses.join(", ")}`
       : `the baseline is the historical rule, not a stand-in: the pinned 362655c module refuses ${originalKills.length} of ${stored.length} captured rows, and every documented fact sits in the store on a row it refuses (the legacy tags carry those), with all ${TRANSPORT_WITH_COMMAND.length} command-stating captured rows among the kills — RED if the vendored module drifts or a hand-written approximation creeps back`,
   );
   check(
@@ -1146,11 +1149,8 @@ try {
     ),
     `the demotion costs no recall: tag is at or above the no-check arm on transport facts at all ${FRACS.length} budgets (${col("tag", "transportHits")} vs ${col("off", "transportHits")})`,
   );
-  // The honest shape of the byte claim. It is NOT "always fewer": at 15% nothing
-  // fits in either arm, at 85% everything does, and in between a restatable row
-  // that is the best match for its own query still rides, because the demotion is
-  // a walk order and not an exclusion. What it does claim, and what would be a
-  // bug if it broke, is never-worse and better-somewhere.
+  // A restatable row can still be the best match for its own query.
+  // Require no extra bytes at any budget and an improvement at one or more.
   check(
     FRACS.every(
       (f) => cell("tag", f).restatableBytes <= cell("off", f).restatableBytes,
@@ -1165,15 +1165,12 @@ try {
       restatableStored(arms.tag!) > 0,
     `deleting is not free: the tag arm keeps ${restatableStored(arms.tag!)} restatable rows a budget can still surface; #397's policy keeps ${restatableStored(arms["delete-hardened"]!)}, unreachable at any budget`,
   );
-  // The exemption can only be observed where the budget can physically hold the
-  // line: at 15% the header plus the guided line exceeds the budget in EVERY arm,
-  // which is arithmetic, not policy. Measured from 25% up.
-  const fits = FRACS.filter((f) => Math.round(FULL * f) > 400);
+  // This fixture fits the guided row even at its smallest budget.
   check(
     names.every((n) =>
-      fits.every((f) => cell(n, f).guidedRides === transportQueries.length),
+      FRACS.every((f) => cell(n, f).guidedRides === transportQueries.length),
     ),
-    `the guided lane is exempt: a guided AND restatable row still rides ${cell("tag", fits[0]!).guidedRides}/${transportQueries.length} blocks at every budget that can hold it (${fits.map((f) => Math.round(FULL * f)).join(", ")} bytes)`,
+    `guided exemption: expected ${transportQueries.length} deliveries in each arm at each budget (${FRACS.map((f) => Math.round(FULL * f)).join(", ")} bytes)`,
   );
   check(
     plugin.capture.generate.calls.length === 1,

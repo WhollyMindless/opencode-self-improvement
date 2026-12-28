@@ -22,7 +22,7 @@
 | 3057 (60%) | 16 / 16 / 16 / 16 / 9 | 37 / 37 / 0 / 0 / 0 | 6 / 6 / 6 / 6 / 0 |
 | 4331 (85%) | 16 / 16 / 16 / 16 / 9 | 47 / 47 / 0 / 0 / 0 | 6 / 6 / 6 / 6 / 0 |
 
-Arms in every column: off / tag / drop-at-read / delete-hardened / delete-original. The guided row is exempt from the demotion by design and rode 21/21 blocks at the loosest budget; the exemption control below measures it from the first budget that can physically hold the line, because at 15% the header plus the guided row exceeds the budget in every arm and that is arithmetic, not policy.
+Arms in every column: off / tag / drop-at-read / delete-hardened / delete-original. At the smallest budget (764 bytes), the tag arm delivered the guided row in 21 of 21 blocks.
 
 **Ceiling.** 16 of 21 transport queries retrieve their own gold when that gold is the ONLY row in the store, measured on the exact captured rows the arms retrieve; 6 of 6 doc queries do. Every recall figure above is out of those, not out of 21 — the best arm reaches 16/16, which is at the achievable ceiling. All 21 golds are in the store, so the scored denominator is the full query set — a control below keeps it that way, because a gold that never reached the store is bench failure, not a retrieval result (#629). The counterfactual is reported beside it, because the prompt lets the model omit keywords ("Omit (or []) when the content already uses those words") and that choice is measurable: strip the 10 keyword lists the reply carried and the ceiling falls to 12/21. Keywords are load-bearing for 4 of these pairs, not decoration. m01, m04, m07, m08, m14 is unretrievable either way — that is the scorer/dataset finding (#405), reported here and not this bench's to fix. Omitting keywords adds m02, m05, m11 to that list.
 
@@ -223,7 +223,7 @@ The tag claims the tracked tree already states the fact, so emptying the tree mu
 - PASS — the demotion costs no recall: tag is at or above the no-check arm on transport facts at all 5 budgets (16,16,16,16,16 vs 16,16,16,16,16)
 - PASS — WIN vs no check at all, stated honestly: the tag arm never spends MORE block bytes on facts the tree already states, at any budget, and spends fewer where the budget binds (27,32,37,37,47 vs 32,37,37,37,47)
 - PASS — deleting is not free: the tag arm keeps 6 restatable rows a budget can still surface; #397's policy keeps 0, unreachable at any budget
-- PASS — the guided lane is exempt: a guided AND restatable row still rides 21/21 blocks at every budget that can hold it (764, 1274, 2038, 3057, 4331 bytes)
+- PASS — guided exemption: expected 21 deliveries in each arm at each budget (764, 1274, 2038, 3057, 4331 bytes)
 - PASS — one model call per pass whatever the policy — availability is decided after the call, so #389 AC4 cannot lower capture cost
 - PASS — prompt containment: every scripted fact really rode the capture prompt
 - PASS — the case bank can say both things: 143 cases, 62 must tag and 81 must not — RED if either polarity is emptied out
