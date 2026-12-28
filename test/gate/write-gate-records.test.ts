@@ -133,6 +133,55 @@ for (const [reason, patch, flags, hint] of refusals) {
   });
 }
 
+function seedSignature() {
+  writeFileSync(
+    join(store.root, "table_manager.ts"),
+    "export function save(config, opts) { return [config, opts]; }\n",
+  );
+}
+
+function seedRegistry() {
+  writeFileSync(
+    join(store.memoryDir, "canonical.logfmt"),
+    formatLine({
+      ts: "REG-1",
+      type: "canonical",
+      entity: "API routing",
+      value: "Fastify",
+      scope,
+      source: "AGENTS.md:42",
+      review: "approved",
+    }) + "\n",
+  );
+}
+
+test("a later canonical batch keeps the last drift pointer", async () => {
+  seedSignature();
+  seed(first, "pattern", "use table_manager.save(opts) for Fastify");
+  seed(second, "pattern", "use table_manager.save(opts) for Fastify");
+  const rival = "2026-01-04T00:00:00.000Z";
+  seed(rival, "decision", "Express for API routing");
+  seedRegistry();
+  const out = await runWriteGate(
+    { type: "decision", scope, content: routing },
+    context(),
+  );
+  expect(out.action).toBe("promoted");
+  const lines = readEvidenceLog();
+  expect(
+    lines.filter((l) => l.ev === "superseded_by").map((l) => [l.reason, l.mem]),
+  ).toEqual([
+    ["drift", first],
+    ["drift", second],
+    ["canonical", rival],
+  ]);
+  expect(lines.at(-1)).toMatchObject({
+    ev: "write_promoted",
+    chain: out.chain,
+    supersedes: second,
+  });
+});
+
 for (const reason of ["drift", "canonical", "numeric_conflict"] as const) {
   test(`retirements: ${reason}`, async () => {
     const vat = (n: number) =>
@@ -143,10 +192,7 @@ for (const reason of ["drift", "canonical", "numeric_conflict"] as const) {
       content: vat(1900),
     };
     if (reason === "drift") {
-      writeFileSync(
-        join(store.root, "table_manager.ts"),
-        "export function save(config, opts) { return [config, opts]; }\n",
-      );
+      seedSignature();
       for (const ts of [first, second, skipped])
         seed(ts, "pattern", "use table_manager.save(opts)");
       candidate.type = "pattern";
@@ -155,18 +201,7 @@ for (const reason of ["drift", "canonical", "numeric_conflict"] as const) {
       seed(first, "decision", "Express for API routing");
       seed(second, "decision", "Hapi for API routing");
       seed(skipped, "decision", "Koa for API routing");
-      writeFileSync(
-        join(store.memoryDir, "canonical.logfmt"),
-        formatLine({
-          ts: "REG-1",
-          type: "canonical",
-          entity: "API routing",
-          value: "Fastify",
-          scope,
-          source: "AGENTS.md:42",
-          review: "approved",
-        }) + "\n",
-      );
+      seedRegistry();
       candidate.type = "decision";
       candidate.content = routing;
     } else {
