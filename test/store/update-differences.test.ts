@@ -11,7 +11,12 @@ const store = withTempStore();
 const fields = { type: "context", scope: "planning" };
 const content = "Plan to archive warehouse receipts every December";
 
-test.each([
+const cases: [
+  string,
+  Partial<AppendMemoryInput>,
+  string,
+  Pick<AppendMemoryInput, "kw" | "status">?,
+][] = [
   ["status", { status: "open" }, "status settled vs open"],
   ["issue", { issue: "123" }, "issue - vs 123"],
   ["keywords", { kw: ["archive"] }, "kw [-] vs [archive]"],
@@ -29,9 +34,22 @@ test.each([
     "status settled vs open; issue - vs 123; kw [-] vs [archive]; tags [-] vs [annual]",
   ],
   ["matching metadata", {}, ""],
-] satisfies [string, Partial<AppendMemoryInput>, string][])(
-  "update collapse with %s",
-  async (_name, changes, reason) => {
+  [
+    "matching explicit values",
+    { kw: ["archive"], status: "open" },
+    "",
+    { kw: ["archive"], status: "open" },
+  ],
+  [
+    "different explicit values",
+    {},
+    "status open vs settled; kw [archive] vs [-]",
+    { kw: ["archive"], status: "open" },
+  ],
+];
+
+for (const [name, changes, reason, overrides] of cases) {
+  test(`update collapse with ${name}`, async () => {
     const { key, path } = resolveRepo(store.root);
     const base = { ...fields, repo: key, repoPath: path };
     const target = await appendMemory({
@@ -42,7 +60,7 @@ test.each([
     const p = await loadPlugin(store.root);
     try {
       const reply = await p.tools.memory_update.execute(
-        { ...fields, query: target, content },
+        { ...fields, query: target, content, ...overrides },
         { sessionID: "writer", id: "update-differences" },
       );
       const rows = await loadAll();
@@ -63,5 +81,5 @@ test.each([
     } finally {
       await p.cleanup();
     }
-  },
-);
+  });
+}
