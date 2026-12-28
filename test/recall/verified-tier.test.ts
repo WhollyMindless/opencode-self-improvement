@@ -17,6 +17,7 @@ import {
   beforeEach,
   describe,
   expect,
+  spyOn,
   test as portableTest,
 } from "bun:test";
 import {
@@ -582,17 +583,28 @@ describe("producer — catalog: numeric-claim (the writer's source)", () => {
 
 describe("render cost — aggregate bound and per-render memo (R3)", () => {
   test("the aggregate budget bounds the fan-out; overspent rows render plain", () => {
-    for (let i = 1; i <= 5; i++) writeCert(`s${i}.sh`, `sleep 1 # ${i}`);
-    const rows = [1, 2, 3, 4, 5].map((i) =>
-      row({ ts: `2026-12-06T09:00:0${i}.000Z`, verify: `s${i}.sh` }),
+    const runs = join(repo, "runs");
+    writeFileSync(runs, "");
+    const rows = [1, 2, 3].map((i) =>
+      row({
+        ts: `2026-12-06T09:00:0${i}.000Z`,
+        verify: writeCert(`s${i}.sh`, `printf ${i} >> "$REPO_DIR/runs"`),
+      }),
     );
-    const t0 = Date.now();
-    const rendered = certificatesFor(rows, repo, undefined, 3500);
-    const elapsed = Date.now() - t0;
-    // Five 1s certificates unbounded would take ~5s and vouch all five; the
-    // budget refuses the tail and the render stays under the sum.
-    expect(rendered.size).toBeLessThan(rows.length);
-    expect(elapsed).toBeLessThan(5000);
+    // Bill each actual shell invocation a fixed cost, independent of startup.
+    const clock = spyOn(Date, "now").mockImplementation(
+      () => readFileSync(runs).length * 4000,
+    );
+    try {
+      const rendered = certificatesFor(rows, repo, undefined, 8000);
+      expect(readFileSync(runs, "utf8")).toBe("12");
+      for (const r of rows.slice(0, 2)) {
+        expect(rendered.get(r)?.tags).toContain(CODE_CHECKED_TAG);
+      }
+      expect(rendered.has(rows[2])).toBe(false);
+    } finally {
+      clock.mockRestore();
+    }
   });
 
   test("one render runs a shared certificate once; the next render re-derives", () => {
@@ -710,38 +722,74 @@ describe("open-time integrity (R7)", () => {
 
 describe("kill semantics (R8)", () => {
   test("a certificate that traps SIGTERM still dies at the gate", () => {
-    writeCert("trap.sh", "trap '' TERM\nsleep 8");
-    const t0 = Date.now();
+    // A cooperative kill would let the shell reach the final exit. Keep
+    // the sleeper finite so that regression also returns a verdict.
+    writeCert(
+      "trap.sh",
+      `trap '' TERM
+echo armed > "$REPO_DIR/armed"
+sleep 8
+echo survived > "$REPO_DIR/survived"
+exit 23`,
+    );
     expect(runCertificate("trap.sh", repo)).toBeNull();
-    // The arch repro blocked 8018ms against the 5000ms gate: the kill assumed
-    // death by SIGTERM. SIGKILL cannot be trapped, so the ceiling holds.
-    expect(Date.now() - t0).toBeLessThan(7000);
+    expect(existsSync(join(repo, "armed"))).toBe(true);
+    expect(existsSync(join(repo, "survived"))).toBe(false);
   });
 });
 
 describe("backgrounded children (file-backed stdio)", () => {
-  test("a certificate that backgrounds a stdio-holding process returns at its exit and keeps the vouch", () => {
-    // The claim this closes was measured false on the pipe shape: a
-    // synchronous spawn waits for stdio close, so the backgrounded sleeper
-    // held the render for the full gate (5004-5006ms, at the 5s gate and
-    // under a 20s budget alike) and the correctly-exited certificate lost
-    // its vouch. File-backed stdio: the render waits for the direct child's
-    // exit only. Mutation: restore pipe stdio and this pin fails on the
-    // elapsed bound and the vouch.
-    writeCert("bg.sh", "echo premise holds\nsleep 6 & exit 0");
-    const t0 = Date.now();
-    const v = runCertificate("bg.sh", repo);
-    const elapsed = Date.now() - t0;
-    expect(elapsed).toBeLessThan(2000);
-    expect(v).toEqual({
-      stale: false,
-      output: "premise holds",
-      path: realpathSync(join(memoryRoot(), "bg.sh")),
-    });
-    // The vouch end to end: the rendered row carries the certificate tag.
-    const m = row({ verify: "bg.sh" });
-    const rendered = certificatesFor([m], repo);
-    expect(rendered.get(m)?.tags).toContain(CODE_CHECKED_TAG);
+  test("a background stdout holder can outlive a verified render", async () => {
+    // The parent can release the background writer only after the render
+    // returns. A pipe would block that return until the writer gives up.
+    for (const mode of ["direct", "render"]) {
+      const name = `bg-${mode}.sh`;
+      writeCert(
+        name,
+        `echo premise holds
+(
+  i=0
+  while [ "$i" -lt 200 ]; do
+    i=$((i+1))
+    if [ -f "$REPO_DIR/${mode}-release" ]; then
+      : > "$REPO_DIR/${mode}-done"
+      exit 0
+    fi
+    sleep 0.05
+  done
+  : > "$REPO_DIR/${mode}-stranded"
+  : > "$REPO_DIR/${mode}-done"
+) &
+exit 0`,
+      );
+      const done = join(repo, `${mode}-done`);
+      const m = row({ verify: name });
+      const result =
+        mode === "direct"
+          ? runCertificate(name, repo)
+          : certificatesFor([m], repo).get(m)?.tags;
+      const alreadyDone = existsSync(done);
+      writeFileSync(join(repo, `${mode}-release`), "");
+      const watchdog = AbortSignal.timeout(5000);
+      while (!existsSync(done)) {
+        if (watchdog.aborted)
+          throw new Error(
+            `${mode} background writer never acknowledged release`,
+          );
+        await sleep(10);
+      }
+      expect(alreadyDone).toBe(false);
+      expect(existsSync(join(repo, `${mode}-stranded`))).toBe(false);
+      if (mode === "direct") {
+        expect(result).toEqual({
+          stale: false,
+          output: "premise holds",
+          path: realpathSync(join(memoryRoot(), name)),
+        });
+      } else {
+        expect(result).toEqual(expect.arrayContaining([CODE_CHECKED_TAG]));
+      }
+    }
   });
 });
 
