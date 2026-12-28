@@ -134,18 +134,19 @@ test("an agent's prompt to a subagent cannot speak for the user", async () => {
     await turn(fake, g, "Q::PARENT Look into staging.", undefined, server.url, [
       "--auto",
     ]);
-    // Its second request carries the tool's reply. The test timeout is the
-    // watchdog.
+    // The subagent's second request ends with the tool's reply.
+    const deadline = Date.now() + 60_000;
     let reply: string | undefined;
-    while (!reply) {
-      reply = (await fake.requests())
-        .flatMap((request) => request.messages ?? [])
-        .find(
-          (m: any) => m.role === "tool" && m.tool_call_id === "child",
-        )?.content;
-      if (!reply) await Bun.sleep(50);
+    while (reply === undefined) {
+      const served = await fake.served();
+      reply = served.find((r) => r.served === "Q::CHILD[1]")?.prompt;
+      if (reply === undefined && Date.now() >= deadline)
+        throw new Error(
+          `the subagent never sent back its memory_remember reply; model steps served: ${served.map((r) => r.served).join(", ") || "none"}`,
+        );
+      await Bun.sleep(50);
     }
-    expect(JSON.stringify(reply)).toContain("Not marked user-stated");
+    expect(reply).toContain("Not marked user-stated");
     expect(storedLines(g)).toEqual([]);
   } finally {
     await server.stop();
