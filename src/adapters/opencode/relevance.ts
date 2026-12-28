@@ -234,7 +234,7 @@ function render(
   session: SessionDeliveries,
   isLive: (text: string) => boolean,
   canSettleOwner: boolean,
-): unknown[] {
+): { outgoing: unknown[]; delivered: boolean } {
   // Only retain deliveries that still belong to the reconstructed history.
   const previous = session.prompts;
   session.prompts = new Map();
@@ -251,6 +251,7 @@ function render(
   session.updates = [];
   let promptID: string | undefined;
   const outgoing: unknown[] = [];
+  let delivered = !current;
   let shown = "";
   let anchor = "";
   let offset = 0;
@@ -291,6 +292,7 @@ function render(
     const text = record && eligible ? promptText(record, index) : "";
     if (record && text) {
       shown = text;
+      if (shown === current) delivered = true;
       const content = [...(record.content as unknown[]), relevancePart(text)];
       outgoing.push({ ...record, content });
     } else outgoing.push(message);
@@ -302,6 +304,7 @@ function render(
         if (update.promptID !== promptID || !isLive(update.text)) continue;
         session.updates.push(update);
         shown = update.text;
+        if (shown === current) delivered = true;
         outgoing.push(updateMessage(shown));
       }
     }
@@ -313,8 +316,9 @@ function render(
     if (promptID)
       session.updates.push({ promptID, anchor, offset, text: current });
     outgoing.push(updateMessage(current));
+    delivered = true;
   }
-  return outgoing;
+  return { outgoing, delivered };
 }
 
 /**
@@ -330,9 +334,10 @@ export function injectMetadataRelevance(
   deliveries: RelevanceDeliveries,
   isLive: (text: string) => boolean = () => false,
   canSettleOwner = false,
-): void {
-  if (!Array.isArray(rawMessages)) return;
+): boolean {
+  if (!Array.isArray(rawMessages)) return false;
   let outgoing = withoutGenerated(rawMessages);
+  let delivered = false;
   const owner = latestAdmission(outgoing);
   if (sessionID && owner < 0) deliveries.delete(sessionID);
   if (sessionID && typeof current === "string" && owner >= 0) {
@@ -347,7 +352,14 @@ export function injectMetadataRelevance(
     const valid = (text: string) =>
       text === "" || text === current || isLive(text);
     const history = outgoing;
-    outgoing = render(history, owner, current, session, valid, canSettleOwner);
+    let result = render(
+      history,
+      owner,
+      current,
+      session,
+      valid,
+      canSettleOwner,
+    );
     // Apply eviction to this request as well as to any retry of it. If a
     // removed block was the only copy of current relevance, append it anew.
     if (
@@ -363,18 +375,14 @@ export function injectMetadataRelevance(
         session.prompts.delete(session.prompts.keys().next().value as string);
       if (session.updates.length > MAX_UPDATES)
         session.updates.splice(0, session.updates.length - MAX_UPDATES);
-      outgoing = render(
-        history,
-        owner,
-        current,
-        session,
-        valid,
-        canSettleOwner,
-      );
+      result = render(history, owner, current, session, valid, canSettleOwner);
     }
+    outgoing = result.outgoing;
+    delivered = result.delivered;
   }
   rawMessages.length = 0;
   for (const message of outgoing) rawMessages.push(message);
+  return delivered;
 }
 
 export function setPromptRelevance(

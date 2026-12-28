@@ -304,13 +304,16 @@ export async function registerHooks(
                 !!event.metadataTransport,
               )
             : undefined;
-        if (event.appendSystem || event.metadataTransport)
-          event.isRelevanceLive = await sessions.deliver(
+        if (event.appendSystem || event.metadataTransport) {
+          const delivery = await sessions.deliver(
             sid,
             event.appendSystem ?? (() => {}),
             !event.metadataTransport,
             event.replayOnly || selected?.digestOnly,
           );
+          event.isRelevanceLive = delivery.isRelevanceLive;
+          event.confirmRelevance = delivery.confirmRelevance;
+        }
         const current = !event.replayOnly && (!selected || selected.current());
         event.freshPrompt = current && selected?.fresh;
         event.relevance = current ? sessions.relevance(sid) : "";

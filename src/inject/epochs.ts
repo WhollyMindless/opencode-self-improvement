@@ -4,6 +4,7 @@
 import { callsFor } from "../capture/triggers.ts";
 import { SESSION_CAP, SessionLru } from "../core/lru.ts";
 import { authoredFor } from "../core/state.ts";
+import { isNamedSid } from "../identity/repokey.ts";
 import {
   durableHeaders,
   isUserGuided,
@@ -29,6 +30,7 @@ import {
   contentHash,
   type EvidenceContext,
   record,
+  recordBestEffort,
 } from "../telemetry/record.ts";
 import {
   attributeSession,
@@ -247,6 +249,7 @@ export function createInjectionEpochs({
        * the prompt, and are accounted as prompt moves.
        */
       factsGen: number;
+      factCount: number;
       /**
        * Rows THIS session had already authored when these bytes were rendered
        *. The riding-bytes test subtracts everything authored after this
@@ -400,16 +403,17 @@ export function createInjectionEpochs({
   // header or split the block across lines, and its key IS the rendered line.
   const renderFacts = (
     sid: string | undefined,
-  ): { section: string; gen: number } => {
+  ): { section: string; gen: number; count: number } => {
     const lane = sid === undefined ? undefined : sessionFacts.get(sid);
-    if (!lane) return { section: "", gen: 0 };
-    if (!lane.facts.size) return { section: "", gen: lane.gen };
+    if (!lane?.facts.size)
+      return { section: "", gen: lane?.gen ?? 0, count: 0 };
     return {
       section: [
         SESSION_FACTS_HEADER,
         ...[...lane.facts.values()].map((f) => `- ${f}`),
       ].join("\n"),
       gen: lane.gen,
+      count: lane.facts.size,
     };
   };
   // Render the complete memory section for one request: the standing digest
@@ -431,6 +435,7 @@ export function createInjectionEpochs({
     block: string;
     coreBlock: string;
     factsGen: number;
+    factCount: number;
     prefix: string;
     rode: Memory[];
     refs: MemoryRefs;
@@ -515,6 +520,7 @@ export function createInjectionEpochs({
       block,
       coreBlock,
       factsGen: facts.gen,
+      factCount: facts.count,
       prefix,
       rode,
       refs: deriveMemoryRefs(rode.map((m) => sel.rendered.get(m) ?? m)),
@@ -618,6 +624,7 @@ export function createInjectionEpochs({
         holdsCorrection: false,
         coreBlock: built.coreBlock,
         factsGen: built.factsGen,
+        factCount: built.factCount,
       });
       return;
     }
@@ -758,6 +765,7 @@ export function createInjectionEpochs({
               block: back.block,
               coreBlock: back.coreBlock,
               factsGen: back.factsGen,
+              factCount: back.factCount,
             });
             if (moved) await accountBlockMove(sid, back, evidenceContext);
             return;
@@ -819,6 +827,7 @@ export function createInjectionEpochs({
             block: next.block,
             coreBlock: next.coreBlock,
             factsGen: next.factsGen,
+            factCount: next.factCount,
           });
           if (selected) {
             await noteHits(sid, next.rode, prompt);
@@ -868,6 +877,7 @@ export function createInjectionEpochs({
       block: built.block,
       coreBlock: built.coreBlock,
       factsGen: built.factsGen,
+      factCount: built.factCount,
       prefix: built.prefix,
       ownRows: new Set(
         mems.filter((m) => authoredFor(sid).has(m.ts)).map((m) => m.ts),
@@ -1027,7 +1037,8 @@ export function createInjectionEpochs({
     push: (text: string) => void,
     includeKnowledge = true,
     digestOnly = false,
-  ): Promise<(text: string) => boolean> => {
+  ) => {
+    const evidence = isNamedSid(sid) ? captureEvidenceContext(sid) : undefined;
     const channel = includeKnowledge ? "system" : "user";
     const previousChannel = sid ? knowledgeChannels.get(sid) : undefined;
     if (sid) knowledgeChannels.set(sid, channel);
@@ -1092,8 +1103,33 @@ export function createInjectionEpochs({
       if (knowledge) st.cumChars += knowledge.length;
       else if (ep) st.abstained++;
     }
+    // Each successful handoff describes only this request's frozen block.
+    // Equal IDs and sizes can hide edits, and a lost write must not suppress
+    // evidence on the next request. Never reconstruct IDs from live rows.
+    const confirmRelevance = async (block: string) => {
+      if (!evidence || block !== (knowledge ?? "")) return;
+      await recordBestEffort(
+        "relevance_delivered",
+        {
+          session: sid,
+          channel,
+          mode: !ep ? "digest_only" : block ? "block" : "empty",
+          ids: ep ? [...ep.ridingRows].join(",") : "",
+          utf8Bytes: Buffer.byteLength(block, "utf8"),
+          sessionFacts: ep?.factCount ?? 0,
+        },
+        false,
+        sid,
+        evidence,
+      );
+    };
+    // Message delivery can still be suppressed or fail in the adapter.
+    if (includeKnowledge) await confirmRelevance(knowledge ?? "");
     if (sid && previousChannel !== channel) await flushStatus(sid);
-    return relevanceCheck(sid, visible);
+    return {
+      isRelevanceLive: relevanceCheck(sid, visible),
+      confirmRelevance: includeKnowledge ? undefined : confirmRelevance,
+    };
   };
 
   return {
