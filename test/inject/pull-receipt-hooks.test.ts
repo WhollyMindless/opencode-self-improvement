@@ -27,6 +27,7 @@ import {
   resetLedgerCache,
 } from "../../src/telemetry/ledger.ts";
 import { type LoadedPlugin, loadPlugin } from "../harness.ts";
+import { driveLock } from "../helpers/drive-lock.ts";
 import { ev, readEvidenceLog } from "../helpers/logfmt.ts";
 import { removeStore } from "../helpers/remove-store.ts";
 
@@ -310,7 +311,7 @@ describe("Feature: a pull is credited by the request that carries it", () => {
     ).toBe(1);
   });
 
-  test("ledger contention leaves the next request responsive", async () => {
+  test("contended pull credits share one lock budget and leave the ledger intact", async () => {
     await appendMemory({
       type: "learning",
       scope: "fixture",
@@ -354,19 +355,22 @@ describe("Feature: a pull is credited by the request that carries it", () => {
     });
     await acquired.promise;
     try {
-      const start = performance.now();
-      await request(
-        p,
-        sid,
-        "busy",
-        textOf(event),
-        {
-          id: "also-busy",
-          text: textOf(second),
-        },
-        { id: "throttled", text: textOf(third) },
+      const { result, waited, retries } = await driveLock(() =>
+        request(
+          p,
+          sid,
+          "busy",
+          textOf(event),
+          {
+            id: "also-busy",
+            text: textOf(second),
+          },
+          { id: "throttled", text: textOf(third) },
+        ),
       );
-      expect(performance.now() - start).toBeLessThan(1000);
+      expect(result).toEqual({ value: undefined });
+      expect(retries).toBe(1);
+      expect(waited).toBe(50);
       expect(await pullCredits()).toHaveLength(1);
       const skipped = ev(readEvidenceLog(), "pull_credit_skipped");
       expect(skipped.map((line) => line.reason)).toEqual([
@@ -385,6 +389,9 @@ describe("Feature: a pull is credited by the request that carries it", () => {
       gate.resolve();
       await holding;
     }
+    const fresh = await read(p, "ses-released", "released");
+    await request(p, "ses-released", "released", textOf(fresh));
+    expect(await pullCredits()).toHaveLength(2);
   });
 
   test("Scenario: a request from another session cannot settle the call", async () => {
