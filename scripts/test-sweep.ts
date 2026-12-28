@@ -254,10 +254,9 @@ export const MUTANTS: Mutant[] = [
     // retry renames only while the destination still matches `since`. Blind
     // it and a contention-blocked writer keeps retrying past a mid-window
     // touch - a slow way of publishing stale bytes over the row the
-    // immediate failure preserved. The pre-existing pins kill it only by
-    // racing the release timer against the 2s deadline (1.33x margin); the
-    // third handover test verdicts it in ~450ms, 4x inside - that is the
-    // kill this catalog entry leans on.
+    // immediate failure preserved. The Windows tests append after a real
+    // blocked rename and release the handle before returning its error.
+    // A blind retry can then replace the file and lose the foreign row.
     //
     // SCORING NOTE: the retry only runs when IS_WINDOWS, so a POSIX sweep
     // cannot score this mutant at all - it survives for want of a reachable
