@@ -1,4 +1,5 @@
 import { deletionsFile } from "../../core/config/paths.ts";
+import { CODE_CHECKED_TAG } from "../../core/tags.ts";
 import { formatLine } from "../../core/logfmt/format.ts";
 import { appendLog } from "../../core/logfmt/publish.ts";
 import type { Memory } from "../model/memory.ts";
@@ -13,13 +14,17 @@ export interface DeletedMemory {
 // utterance out of the audit log and omit sensitive values, never substitute
 // a redaction marker that could be mistaken for a claim or a path.
 export function deletionFields(memory: Memory) {
+  // After restore the certificate must earn this marker again at render time.
+  const tags = memory.verify
+    ? memory.tags?.filter((tag) => tag !== CODE_CHECKED_TAG)
+    : memory.tags;
   return {
     type: memory.type,
     scope: memory.scope,
     content: memory.content,
     repo: memory.repo,
     repoPath: memory.repoPath,
-    tags: memory.tags?.length ? memory.tags.join(",") : undefined,
+    tags: tags?.length ? tags.join(",") : undefined,
     kw: memory.kw?.length ? memory.kw.join(",") : undefined,
     files: memory.files?.length ? memory.files.join(",") : undefined,
     issue: memory.issue,

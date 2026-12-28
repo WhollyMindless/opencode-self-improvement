@@ -8,7 +8,13 @@
 // "[via import]" discount. Legacy audit lines without the metadata restore
 // exactly as before — that is the documented fallback.
 import { afterEach, beforeEach, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import {
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  unlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { deletionsFile } from "../../src/core/config/paths.ts";
@@ -159,6 +165,30 @@ test.each(["timestamp", "identity", "changed content"])(
     expect(selection.block).toContain("CONFLICT (TAX_RATE)");
   },
 );
+
+test("restoring after certificate removal cannot inherit a verification marker", async () => {
+  const store = join(root, "memory");
+  mkdirSync(store, { recursive: true });
+  const certificate = join(store, "check.sh");
+  writeFileSync(certificate, "exit 0\n");
+  const row = { type: "context", scope: "billing", content: "Check the rate." };
+  const ts = await appendMemory({
+    ...row,
+    tags: ["auto-capture", "code-checked"],
+    verify: "check.sh",
+  });
+  const v = await startAdminViewer();
+  expect((await post(v, "/api/delete", { ts, reason: "review" })).status).toBe(
+    200,
+  );
+  unlinkSync(certificate);
+  expect((await post(v, "/api/restore-entry", { ...row, ts })).status).toBe(
+    200,
+  );
+  const restored = (await loadAll()).filter(isActive).at(-1)!;
+  expect(restored.verify).toBeUndefined();
+  expect(restored.tags).toEqual(["auto-capture"]);
+});
 
 test("viewer delete audit preserves tags, keywords, issue and status", async () => {
   const ts = await seedQuarantinedRow();
