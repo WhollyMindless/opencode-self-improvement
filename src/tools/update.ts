@@ -22,6 +22,48 @@ import type { ToolRegister } from "./deps.ts";
 import { UpdateArgs, validated } from "./schema.ts";
 import { UNVERIFIED_QUOTE, userSaid } from "./user-quote.ts";
 
+// A collapse proves the prose matches. Retire the target only if the
+// survivor preserves the requested metadata and the same reader access.
+function survivorDifferences(
+  requested: Pick<Memory, "kw" | "files" | "tags" | "issue" | "repoPath"> & {
+    status: NonNullable<Memory["status"]>;
+    repo: string;
+  },
+  survivor: Memory,
+): string[] {
+  const differs: string[] = [];
+  if (requested.status !== (survivor.status ?? "settled"))
+    differs.push(
+      `status ${requested.status} vs ${survivor.status ?? "settled"}`,
+    );
+  if (requested.issue !== survivor.issue)
+    differs.push(`issue ${requested.issue ?? "-"} vs ${survivor.issue ?? "-"}`);
+  if (!sameStrList(requested.kw, survivor.kw))
+    differs.push(
+      `kw [${(requested.kw ?? []).join(", ") || "-"}] vs [${(survivor.kw ?? []).join(", ") || "-"}]`,
+    );
+  if (!sameStrList(requested.files, survivor.files))
+    differs.push(
+      `files [${(requested.files ?? []).join(", ") || "-"}] vs [${(survivor.files ?? []).join(", ") || "-"}]`,
+    );
+  if (!sameStrList(requested.tags, survivor.tags))
+    differs.push(
+      `tags [${(requested.tags ?? []).join(", ") || "-"}] vs [${(survivor.tags ?? []).join(", ") || "-"}]`,
+    );
+  if (requested.repo !== (survivor.repo ?? "global"))
+    differs.push(
+      `visibility ${requested.repo} vs ${survivor.repo ?? "global"}`,
+    );
+  // Private rows are visible by key or raw path. Equal keys alone can
+  // lose access for another checkout. Global visibility ignores paths.
+  if (
+    requested.repo !== "global" &&
+    (requested.repoPath ?? "") !== (survivor.repoPath ?? "")
+  )
+    differs.push("repository path visibility differs");
+  return differs;
+}
+
 export const register: ToolRegister = (editor, deps) => {
   const {
     toolIds,
@@ -209,6 +251,7 @@ export const register: ToolRegister = (editor, deps) => {
                 issue: target.issue,
                 status: args.status ?? target.status ?? "settled",
                 repo: target.repo ?? "global",
+                repoPath: target.repoPath,
               };
               const outcome = await runWriteGate(
                 {
@@ -326,33 +369,8 @@ export const register: ToolRegister = (editor, deps) => {
                       isVisibleTo(m, reader),
                   );
                   if (survivor) {
-                    // private rows are visible by key OR path. Equal keys alone
-                    // can drop another checkout's access after an origin change.
-                    // For global rows, isVisibleTo ignores paths.
-                    // Match raw paths like isVisibleTo; filesystem aliases need not
-                    // grant the same readers access. This restricts automatic folds;
-                    // explicit merge_review authorizes both seats under instead.
-                    const samePathVisibility =
-                      requested.repo === "global" ||
-                      (target.repoPath ?? "") === (survivor.repoPath ?? "");
-                    // The predicate is the REQUESTED state vs the survivor
-                    // content equality is already proven by the
-                    // collapse, so the fold is loss-free only when the
-                    // survivor also carries the metadata THIS call asked
-                    // for — and stands where the target stands for readers
-                    // of other repositories (repo visibility: folding a
-                    // global row into a repo-private survivor would
-                    // narrow a visibility the promotion path exists to
-                    // preserve, and the reverse would leak).
-                    if (
-                      sameStrList(requested.kw, survivor.kw) &&
-                      sameStrList(requested.files, survivor.files) &&
-                      sameStrList(requested.tags, survivor.tags) &&
-                      requested.issue === survivor.issue &&
-                      requested.status === (survivor.status ?? "settled") &&
-                      requested.repo === (survivor.repo ?? "global") &&
-                      samePathVisibility
-                    ) {
+                    const differs = survivorDifferences(requested, survivor);
+                    if (differs.length === 0) {
                       const done = await markSuperseded(
                         target.ts,
                         {
@@ -372,33 +390,6 @@ export const register: ToolRegister = (editor, deps) => {
                         };
                       }
                     } else {
-                      const differs: string[] = [];
-                      if (requested.status !== (survivor.status ?? "settled"))
-                        differs.push(
-                          `status ${requested.status} vs ${survivor.status ?? "settled"}`,
-                        );
-                      if (requested.issue !== survivor.issue)
-                        differs.push(
-                          `issue ${requested.issue ?? "-"} vs ${survivor.issue ?? "-"}`,
-                        );
-                      if (!sameStrList(requested.kw, survivor.kw))
-                        differs.push(
-                          `kw [${(requested.kw ?? []).join(", ") || "-"}] vs [${(survivor.kw ?? []).join(", ") || "-"}]`,
-                        );
-                      if (!sameStrList(requested.files, survivor.files))
-                        differs.push(
-                          `files [${(requested.files ?? []).join(", ") || "-"}] vs [${(survivor.files ?? []).join(", ") || "-"}]`,
-                        );
-                      if (!sameStrList(requested.tags, survivor.tags))
-                        differs.push(
-                          `tags [${(requested.tags ?? []).join(", ") || "-"}] vs [${(survivor.tags ?? []).join(", ") || "-"}]`,
-                        );
-                      if (requested.repo !== (survivor.repo ?? "global"))
-                        differs.push(
-                          `visibility ${requested.repo} vs ${survivor.repo ?? "global"}`,
-                        );
-                      if (!samePathVisibility)
-                        differs.push("repository path visibility differs");
                       return {
                         content:
                           `Duplicate: ${args.type}/${args.scope} stands active as ${survivorTs}, but ${target.ts} ` +
