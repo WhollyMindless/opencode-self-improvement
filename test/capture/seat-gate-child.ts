@@ -38,10 +38,19 @@ import { appendFileSync, existsSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { configureAutoCapture } from "../../src/runtime/capture.ts";
+import { holdCaptureDeadline } from "../helpers/capture-deadline.ts";
 
 const sid = process.env.OSI_CHILD_SID ?? "ses-child";
 const eventsFile = process.env.OSI_CHILD_EVENTS ?? "";
 const hold = process.env.OSI_CHILD_HOLD_MS ?? "500";
+// A cadence tick must be waiting on idle before the retry test starts
+// the pass. On expiry keep the provider parked through the retry decision.
+const retryProbe = hold === "return" || hold === "expire";
+const retryWaiting = Promise.withResolvers<void>();
+const retryChecked = Promise.withResolvers<void>();
+let requestDeadline: ReturnType<typeof holdCaptureDeadline> | undefined;
+let abortReason: string | undefined;
+let retryWithheld = false;
 const repoDir = process.env.OSI_CHILD_REPO ?? process.cwd();
 const crashOnStart = process.env.OSI_CHILD_CRASH_ON_START === "1";
 const retries = Number(process.env.OSI_CHILD_RETRIES ?? "0");
@@ -225,6 +234,12 @@ const host = {
     // measures is the gate's, not the spawn schedule's.
     const released = await waitForGo();
     if (!released || signal.aborted) return;
+    if (retryProbe) {
+      await retryWaiting.promise;
+      requestDeadline = holdCaptureDeadline(
+        Number(process.env.OSI_CHILD_TIMEOUT_MS),
+      );
+    }
     yield { sessionID: sid };
     // The runtime requests the next event only after awaiting the idle pass,
     // including an admission deferral that never reached generateText.
@@ -254,7 +269,14 @@ const host = {
     // letting normal cleanup release the claim we meant to orphan.
     if (crashOnStart) process.kill(process.pid, "SIGKILL");
     try {
-      if (hold === "barrier") {
+      if (retryProbe) {
+        if (hold === "expire") {
+          if (!requestDeadline) throw new Error("idle deadline not armed");
+          requestDeadline.expire();
+          abortReason = input.signal.reason?.reason;
+          await retryChecked.promise;
+        }
+      } else if (hold === "barrier") {
         while (!existsSync(join(ctrlDir, "finish-model"))) {
           input.signal.throwIfAborted();
           await new Promise((resolve) => setTimeout(resolve, 10));
@@ -348,9 +370,14 @@ if (released && retry) {
   for (let i = 0; i < retries && !passStarted && Date.now() < deadline; i++) {
     await new Promise((resolve) => setTimeout(resolve, retryGapMs));
     while (!idleSettled && Date.now() < deadline) {
+      retryWaiting.resolve();
       await new Promise((resolve) => setTimeout(resolve, 25));
     }
-    if (passStarted || Date.now() >= deadline) break;
+    if (Date.now() >= deadline) break;
+    if (passStarted) {
+      retryWithheld = idleSettled && (hold !== "expire" || !passDone);
+      break;
+    }
     await retry(sid, {
       sessionID: sid,
       messageID: `${sid}-receipt-${i}`,
@@ -361,6 +388,8 @@ if (released && retry) {
     });
   }
 }
+retryChecked.resolve();
+requestDeadline?.restore();
 // A request can time out while the fake model is still running. Once a
 // call starts, wait for its end event instead of retrying an admitted pass.
 if (released && (!retry || passStarted)) {
@@ -397,6 +426,8 @@ console.log(
     sid,
     modelCalls,
     modelReturned,
+    abortReason,
+    retryWithheld,
     passStarted,
     passDone,
     startTs,
