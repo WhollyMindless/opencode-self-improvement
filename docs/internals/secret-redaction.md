@@ -54,7 +54,7 @@ blocks, and high-entropy values assigned to names ending in `_KEY`, `_TOKEN`,
 - `deletions.logfmt` keeps the deleted row's content, origin, recall keys,
   issue, status and provenance for restoration. The audit redacts the operator's
   reason, omits the verbatim user quote (`original`) and skips credential-shaped
-  values in the new `verify`, `ref` and `claim` fields. A certificate-backed
+  values in the `verify`, `ref` and `claim` fields. A certificate-backed
   row must earn its `code-checked` marker again after restore.
   Deleting a row that predates redaction can still copy a credential from its
   content into the audit. Snapshots retain the stored row as written (#292).

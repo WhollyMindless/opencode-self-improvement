@@ -26,6 +26,7 @@ import {
   memoryRoot,
   snapshotDir,
 } from "../core/config/paths.ts";
+import { CODE_CHECKED_TAG } from "../core/tags.ts";
 import { blockedEntries } from "../store/blocklist.ts";
 import { LOCK_WRITE, withStoreLock } from "../store/lock.ts";
 import { listSnapshots, restoreSnapshot } from "../store/undo.ts";
@@ -350,10 +351,6 @@ async function deletedRows(): Promise<Row[]> {
     });
 }
 
-// The authoritative record of what a deleted row carried, keyed by the deleted
-// row's ts. The LAST matching line wins: a row edited then deleted has
-// its newest state last, and that is the state a restore re-adds. Audit lines
-// written before deletion metadata existed carry none — the documented fallback.
 type RestoreMeta = DeletionMeta &
   Pick<Memory, "verify" | "ref" | "claim" | "klass">;
 
@@ -367,6 +364,18 @@ function restoreMeta(
   };
 }
 
+// Keep quarantine and provenance even when the replay is ambiguous or
+// changed. A numeric verdict earned at capture belongs to the original text.
+function unverifiedMeta(
+  f: NonNullable<ReturnType<typeof parseLine>>,
+): DeletionMeta {
+  const meta = auditMeta(f);
+  if (meta.tags)
+    meta.tags = meta.tags.filter((tag) => tag !== CODE_CHECKED_TAG);
+  return meta;
+}
+
+// The latest audit line for the deleted timestamp is authoritative.
 async function deletionAuditFor(
   row: z.infer<typeof RestoreEntryBody>,
 ): Promise<RestoreMeta | undefined> {
@@ -379,7 +388,7 @@ async function deletionAuditFor(
     found =
       f.type === row.type && f.scope === row.scope && f.content === row.content
         ? restoreMeta(f)
-        : auditMeta(f);
+        : unverifiedMeta(f);
   }
   return found;
 }
@@ -401,7 +410,9 @@ async function deletionAuditByRow(
     const f = parseLine(line);
     if (!f || f.type !== type || f.scope !== scope || f.content !== content)
       continue;
-    found = restoreMeta(f);
+    // Identical prose can belong to different rows. Retain the existing
+    // last-match visibility rules without guessing whose claim to restore.
+    found = found ? unverifiedMeta(f) : restoreMeta(f);
   }
   return found;
 }

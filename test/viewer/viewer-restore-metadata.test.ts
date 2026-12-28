@@ -166,6 +166,68 @@ test.each(["timestamp", "identity", "changed content"])(
   },
 );
 
+test("changed prose keeps quarantine but cannot inherit a numeric verdict", async () => {
+  const row = { type: "context", scope: "billing", content: "Rate is 8%." };
+  const ts = await appendMemory({
+    ...row,
+    tags: ["auto-capture", "code-checked", "quarantine"],
+  });
+  const v = await startAdminViewer();
+  expect((await post(v, "/api/delete", { ts, reason: "review" })).status).toBe(
+    200,
+  );
+  expect(readFileSync(deletionsFile(), "utf8")).toContain("code-checked");
+  expect(
+    (
+      await post(v, "/api/restore-entry", {
+        ...row,
+        ts,
+        content: "Rate is 7%.",
+      })
+    ).status,
+  ).toBe(200);
+  const restored = (await loadAll()).filter(isActive).at(-1)!;
+  expect(restored.tags).toEqual(["auto-capture", "quarantine"]);
+  expect(isInjectable(restored)).toBe(false);
+});
+
+test.each(["missing", "unknown"])(
+  "ambiguous prose with %s timestamp cannot borrow a claim",
+  async (kind) => {
+    const row = {
+      type: "context",
+      scope: "billing",
+      content: "Use the configured tax rate.",
+    };
+    const v = await startAdminViewer();
+    for (const claim of ["0.07", "0.08"]) {
+      const ts = await appendMemory({
+        ...row,
+        ref: "TAX_RATE",
+        klass: "spec",
+        claim,
+        tags: ["auto-capture", "code-checked"],
+      });
+      expect(
+        (await post(v, "/api/delete", { ts, reason: "review" })).status,
+      ).toBe(200);
+    }
+    expect(
+      (
+        await post(v, "/api/restore-entry", {
+          ...row,
+          ...(kind === "unknown" ? { ts: "2000-01-01T00:00:00.000Z" } : {}),
+        })
+      ).status,
+    ).toBe(200);
+    const restored = (await loadAll()).filter(isActive).at(-1)!;
+    expect(restored.tags).toEqual(["auto-capture"]);
+    expect(restored.ref).toBeUndefined();
+    expect(restored.claim).toBeUndefined();
+    expect(restored.klass).toBeUndefined();
+  },
+);
+
 test("restoring after certificate removal cannot inherit a verification marker", async () => {
   const store = join(root, "memory");
   mkdirSync(store, { recursive: true });
