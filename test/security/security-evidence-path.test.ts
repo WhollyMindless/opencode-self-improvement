@@ -12,6 +12,7 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  realpathSync,
   symlinkSync,
   writeFileSync,
 } from "node:fs";
@@ -129,14 +130,11 @@ test.skipIf(!canSymlinkFile)(
   async () => {
     plugin = await loadPlugin(repo);
     mkdirSync(evidenceDir(), { recursive: true });
-    writeFileSync(
-      join(root, "dayfile-target.logfmt"),
-      'ev=whatever ts="x" note=SYMLINKED_DAYFILE_MARKER\n',
-    );
-    symlinkSync(
-      join(root, "dayfile-target.logfmt"),
-      join(evidenceDir(), "2099-01-01.logfmt"),
-    );
+    const target = join(root, "dayfile-target.logfmt");
+    const link = join(evidenceDir(), "2099-01-01.logfmt");
+    writeFileSync(target, 'ev=whatever ts="x" note=SYMLINKED_DAYFILE_MARKER\n');
+    symlinkSync(target, link);
+    expect(realpathSync(link)).toBe(realpathSync(target));
     const out = await evidenceTool({ date: "2099-01-01" });
     expect(out).not.toContain("SYMLINKED_DAYFILE_MARKER");
     expect(out).toContain("blocked");

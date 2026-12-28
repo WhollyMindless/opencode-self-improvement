@@ -25,8 +25,10 @@ export const canSymlinkFile = (() => {
         err instanceof Error &&
         "code" in err &&
         (err.code === "EPERM" || err.code === "EACCES")
-      )
+      ) {
+        console.warn(`Skipping native file symlink tests (${err.code}).`);
         return false;
+      }
       throw err;
     }
     if (!lstatSync(link).isSymbolicLink())
