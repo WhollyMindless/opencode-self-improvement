@@ -192,7 +192,7 @@ describe("memory_consolidate tool", () => {
     },
   );
 
-  test.each(["fresh", "stale", "full"])(
+  test.each(["fresh", "stale", "full", "full camelCase"])(
     "%s consolidation commands account for the survivor's last file slot",
     async (scenario) => {
       const plugin = await loadPlugin(root);
@@ -209,8 +209,9 @@ describe("memory_consolidate tool", () => {
           kw,
         });
       const recall = (query: string) => run("memory_recall", { query });
-      const path = "src/hematite.ts";
-      const full = scenario === "full";
+      const path =
+        scenario === "full camelCase" ? "src/buildBox.ts" : "src/hematite.ts";
+      const full = scenario.startsWith("full");
       const suffix = full ? " for hematite" : "";
       const now = Date.now();
       try {

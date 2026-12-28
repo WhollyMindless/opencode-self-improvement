@@ -341,9 +341,16 @@ function replayReads(
     const fileLookup =
       r.explicit &&
       isPathLike(path) &&
-      r.terms.every((term) => words(path).includes(term)) &&
       cluster.some(
-        (m) => r.rows.includes(m.ts) && fileKeyMatches(path, m.files ?? []),
+        (m) =>
+          r.rows.includes(m.ts) &&
+          m.files?.some((file) => {
+            if (!fileKeyMatches(path, [file])) return false;
+            // Only the stored key retains camelCase boundaries. The first
+            // ledger term is already lowercase, but its segments are separate.
+            const parts = new Set([...words(path), ...words(file)]);
+            return r.terms.every((term) => parts.has(term));
+          }),
       );
     const landed = top.some((m) => {
       if (replacement ? m !== replacement : !inCluster.has(m)) return false;
