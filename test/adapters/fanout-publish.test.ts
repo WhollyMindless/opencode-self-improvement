@@ -13,6 +13,7 @@
 // with a private fake gh as the only program on its PATH.
 import { afterAll, beforeAll, describe, expect, spyOn, test } from "bun:test";
 import {
+  appendFileSync,
   copyFileSync,
   existsSync,
   mkdtempSync,
@@ -349,17 +350,38 @@ const NODE = Bun.which("node") ?? "";
 
 describe.skipIf(!NODE)("fanout-publish CLI, end to end", () => {
   let binDir: string;
+  let node: string;
   const registries: Registry[] = [];
   beforeAll(() => {
+    // A version manager shim may stop working when renamed to gh.
+    const runtime = Bun.spawnSync([NODE, "-p", "process.execPath"]);
+    expect(runtime.exitCode, runtime.stderr.toString()).toBe(0);
+    node = runtime.stdout.toString().trim();
     binDir = mkdtempSync(join(tmpdir(), "osi-fanout-"));
     // The publisher runs "gh api ...". With Node as gh, "api" is its
     // entry point in the private working directory. Windows needs a native
     // executable and may deny symlinks, so copy Node once for the suite.
     if (process.platform === "win32") {
-      copyFileSync(NODE, join(binDir, "gh.exe"));
+      copyFileSync(node, join(binDir, "gh.exe"));
     } else {
-      symlinkSync(NODE, join(binDir, "gh"));
+      symlinkSync(node, join(binDir, "gh"));
     }
+    // Keep the CLI's 50 ms poll cadence. Only a retry advances the virtual
+    // clock, so four completed polls exhaust the budget regardless of runner
+    // speed. Network I/O and Bun's hang watchdog stay on real time.
+    writeFileSync(
+      join(binDir, "poll-clock.cjs"),
+      `const poll = Number(process.env.FANOUT_READY_POLL_MS);
+let now = Date.now();
+Date.now = () => now;
+const schedule = globalThis.setTimeout;
+globalThis.setTimeout = (callback, ms, ...args) => {
+  if (ms !== poll) return schedule(callback, ms, ...args);
+  now += poll;
+  return schedule(callback, 50, ...args);
+};
+`,
+    );
     // Drain the dispatch body before exiting so the parent cannot hit EPIPE.
     writeFileSync(
       join(binDir, "api"),
@@ -377,7 +399,7 @@ if (JSON.parse(input).client_payload.engine_version !== "9.9.9") {
     const probeLog = join(binDir, "probe.log");
     const probe = Bun.spawnSync(
       [
-        NODE,
+        node,
         "-e",
         `require("node:child_process").execFileSync("gh", ["api", "probe"], {
         input: JSON.stringify({client_payload: {engine_version: "9.9.9"}})
@@ -391,10 +413,10 @@ if (JSON.parse(input).client_payload.engine_version !== "9.9.9") {
 
   afterAll(() => {
     for (const r of registries) r.server.stop();
-    if (binDir) rmSync(binDir, { recursive: true, force: true });
+    if (binDir) rmSync(binDir, { recursive: true, force: true, maxRetries: 5 });
   });
 
-  function setup(plan: PlanEntry[], tarballs?: number[]) {
+  function setup(plan: PlanEntry[], tarballs?: (number | (() => Response))[]) {
     const reg = startRegistry(plan, tarballs);
     registries.push(reg);
     return { reg, ghLog: join(binDir, `gh-${registries.length}.log`) };
@@ -404,13 +426,28 @@ if (JSON.parse(input).client_payload.engine_version !== "9.9.9") {
   // and a synchronous wait would freeze the event loop that has to answer the
   // CLI's fetches — the CLI and its registry would deadlock each other.
   async function runCli(env: Record<string, string>) {
-    const proc = Bun.spawn([NODE, SCRIPT, "--engine-version", "9.9.9"], {
-      cwd: binDir,
-      env: { PATH: binDir, ...env },
-      stdin: "ignore",
-      stdout: "pipe",
-      stderr: "pipe",
-    });
+    const proc = Bun.spawn(
+      [
+        node,
+        "--require",
+        "./poll-clock.cjs",
+        SCRIPT,
+        "--engine-version",
+        "9.9.9",
+      ],
+      {
+        cwd: binDir,
+        env: {
+          PATH: binDir,
+          FANOUT_READY_POLL_MS: "60000",
+          FANOUT_READY_TIMEOUT_MS: "240000",
+          ...env,
+        },
+        stdin: "ignore",
+        stdout: "pipe",
+        stderr: "pipe",
+      },
+    );
     const [exitCode, stdout, stderr] = await Promise.all([
       proc.exited,
       new Response(proc.stdout).text(),
@@ -430,12 +467,11 @@ if (JSON.parse(input).client_payload.engine_version !== "9.9.9") {
     const { reg, ghLog } = setup([{ status: 404, hasVersion: false }]);
     const res = await runCli({
       FANOUT_NPM_REGISTRY: reg.url,
-      FANOUT_READY_POLL_MS: "50",
-      FANOUT_READY_TIMEOUT_MS: "1500",
       GH_LOG: ghLog,
     });
     expect(res.exitCode, why(res)).toBe(1);
-    expect(res.stderr, why(res)).toMatch(/not ready after/);
+    expect(res.stderr, why(res)).toContain("packument HTTP 404");
+    expect(reg.hits, why(res)).toEqual(Array(4).fill("HTTP 404"));
     const dispatched = existsSync(ghLog) ? readFileSync(ghLog, "utf8") : "";
     expect(dispatched.trim(), why(res)).toBe("");
   });
@@ -444,26 +480,32 @@ if (JSON.parse(input).client_payload.engine_version !== "9.9.9") {
     const { reg, ghLog } = setup([200], [404]);
     const res = await runCli({
       FANOUT_NPM_REGISTRY: reg.url,
-      FANOUT_READY_POLL_MS: "50",
-      FANOUT_READY_TIMEOUT_MS: "1500",
       GH_LOG: ghLog,
     });
     expect(res.exitCode, why(res)).toBe(1);
-    expect(res.stdout, why(res)).toMatch(/tarball HTTP 404/);
-    expect(reg.downloads.length).toBeGreaterThan(0);
+    expect(res.stderr, why(res)).toContain("tarball HTTP 404");
+    expect(reg.downloads, why(res)).toEqual([404, 404, 404, 404]);
     expect(existsSync(ghLog), why(res)).toBe(false);
   });
 
   test("dispatch waits for both the version and its delayed tarball", async () => {
-    const { reg, ghLog } = setup([404, 404, 200], [404, 200]);
+    const { reg, ghLog } = setup(
+      [404, 404, 200],
+      [
+        404,
+        () => {
+          appendFileSync(ghLog, "tarball ready\n");
+          return new Response("mock tarball");
+        },
+      ],
+    );
     const res = await runCli({
       FANOUT_NPM_REGISTRY: reg.url,
-      FANOUT_READY_POLL_MS: "50",
-      FANOUT_READY_TIMEOUT_MS: "5000",
       GH_LOG: ghLog,
     });
     expect(res.exitCode, why(res)).toBe(0);
     const dispatched = readFileSync(ghLog, "utf8");
+    expect(dispatched.split("\n")[0], why(res)).toBe("tarball ready");
     expect(dispatched, why(res)).toContain("abogartz/ocsi-dsh");
     expect(dispatched, why(res)).toContain("abogartz/ocsi-pi");
     expect(dispatched, why(res)).toContain("abogartz/ocsi-oh-my-pi");
@@ -475,8 +517,6 @@ if (JSON.parse(input).client_payload.engine_version !== "9.9.9") {
     const { reg, ghLog } = setup([{ status: 200, hasVersion: true }]);
     const res = await runCli({
       FANOUT_NPM_REGISTRY: reg.url,
-      FANOUT_READY_POLL_MS: "50",
-      FANOUT_READY_TIMEOUT_MS: "5000",
       GH_LOG: ghLog,
     });
     expect(res.exitCode, why(res)).toBe(0);
