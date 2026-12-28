@@ -7,8 +7,8 @@ import { evidenceDir } from "../../src/core/config/paths.ts";
 import { parseLine, type Fields } from "../../src/core/logfmt/format.ts";
 import { dateStr } from "../../src/core/time.ts";
 
-export function readEvidenceLog(): Fields[] {
-  const file = join(evidenceDir(), `${dateStr()}.logfmt`);
+export function readEvidenceLog(day = dateStr()): Fields[] {
+  const file = join(evidenceDir(), `${day}.logfmt`);
   if (!existsSync(file)) return [];
   return readFileSync(file, "utf8")
     .split("\n")
