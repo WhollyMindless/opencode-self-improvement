@@ -30,6 +30,7 @@ import type {
 } from "../../src/host/lifecycle.ts";
 import type { SessionUsage } from "../../src/host/observations.ts";
 import { registerHooks } from "../../src/runtime/events.ts";
+import { checkOptions } from "../../src/runtime/options.ts";
 import {
   configureAutoCapture,
   rememberRefusal,
@@ -111,7 +112,8 @@ function cadenceFixture(
     host,
     // undefined means the key is absent, which is what production sees
     // for an unconfigured user; the parse defaults that to on at 5.
-    cadence === undefined ? {} : { captureEveryNTurns: cadence },
+    checkOptions(cadence === undefined ? {} : { captureEveryNTurns: cadence })
+      .options,
     {
       instanceDir: dir,
       gateContext: (sid) => {
@@ -282,19 +284,11 @@ test("a boolean, a word, or a fraction never turns the cadence on, and never fal
   // not buy it, and the failure must not be silent. Under default-on, an
   // explicit invalid value still goes off: a visible off like an explicit
   // 0, never a silent substitution of the default of 5.
-  const warn = spyOn(console, "warn").mockImplementation(() => {});
-  try {
-    const bad = [true, false, "abc", "", 2.5, -1, null, {}, []];
-    for (const value of bad) {
-      const f = cadenceFixture(value);
-      expect(f.capture.onTurnCapture).toBeUndefined();
-    }
-    const messages = warn.mock.calls.map(([message]) => String(message));
-    expect(messages).toHaveLength(bad.length);
-    for (const message of messages)
-      expect(message).toInclude("captureEveryNTurns");
-  } finally {
-    warn.mockRestore();
+  for (const value of [true, false, "abc", "", 2.5, -1, null, {}, []]) {
+    const f = cadenceFixture(value);
+    expect(f.capture.onTurnCapture).toBeUndefined();
+    const { warnings } = checkOptions({ captureEveryNTurns: value });
+    expect(warnings.map((w) => w.option)).toEqual(["captureEveryNTurns"]);
   }
 });
 
