@@ -21,6 +21,8 @@
 //   OSI_CHILD_SID, OSI_CHILD_EVENTS, OSI_CHILD_HOLD_MS, OSI_CHILD_REPO,
 //   OSI_CHILD_HOLD_MS=barrier waits for finish-model in OSI_CHILD_CTRL,
 //   the harness control directory with boot-/ready-/go-<sid> files.
+//   The return and expire modes coordinate a successful or timed-out
+//   idle request with a pending cadence retry.
 //   OSI_CHILD_LIMIT (captureSeatLimit; "default" omits it),
 //   OSI_CHILD_MODEL (captureModel; defaults to "fake/seat" — the shared-seat
 //   test varies it so children hold DIFFERENT model refs),
@@ -51,6 +53,7 @@ const retryChecked = Promise.withResolvers<void>();
 let requestDeadline: ReturnType<typeof holdCaptureDeadline> | undefined;
 let abortReason: string | undefined;
 let retryWithheld = false;
+let retryDispatches = 0;
 const repoDir = process.env.OSI_CHILD_REPO ?? process.cwd();
 const crashOnStart = process.env.OSI_CHILD_CRASH_ON_START === "1";
 const retries = Number(process.env.OSI_CHILD_RETRIES ?? "0");
@@ -378,6 +381,7 @@ if (released && retry) {
       retryWithheld = idleSettled && (hold !== "expire" || !passDone);
       break;
     }
+    retryDispatches++;
     await retry(sid, {
       sessionID: sid,
       messageID: `${sid}-receipt-${i}`,
@@ -428,6 +432,7 @@ console.log(
     modelReturned,
     abortReason,
     retryWithheld,
+    retryDispatches,
     passStarted,
     passDone,
     startTs,

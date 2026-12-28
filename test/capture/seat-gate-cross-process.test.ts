@@ -627,10 +627,27 @@ describe("cross-process seat gate", () => {
         modelCalls: 1,
         modelReturned: holdMs === "return",
         retryWithheld: true,
+        retryDispatches: 0,
       });
       expect(summary.abortReason).toBe(
         holdMs === "expire" ? "request_timeout" : undefined,
       );
+      // The child has exited. Include both days if the run crossed midnight.
+      const dir = join(root, "memory", "evidence");
+      const finishes = readdirSync(dir)
+        .filter((file) => file.endsWith(".logfmt"))
+        .flatMap((file) => readFileSync(join(dir, file), "utf8").split("\n"))
+        .map((line) => parseLine(line))
+        .filter(
+          (row) =>
+            row?.ev === "auto_capture_finish" && row.session === child.sid,
+        );
+      expect(finishes).toEqual([
+        expect.objectContaining({
+          trigger: "idle",
+          reason: holdMs === "expire" ? "request_timeout" : "completed",
+        }),
+      ]);
       expect(events.map((event) => event.ev)).toEqual(["start", "end"]);
     },
     45_000,
