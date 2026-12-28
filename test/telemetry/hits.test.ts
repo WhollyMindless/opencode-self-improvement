@@ -153,11 +153,11 @@ describe("the ledger line", () => {
     try {
       db.run("PRAGMA journal_mode = WAL");
       db.run("BEGIN IMMEDIATE");
-      const { result, waited, retries } = await driveLock(() =>
+      const { result, waited, timerSteps } = await driveLock(() =>
         receipt("held"),
       );
       expect(result).toEqual({ value: false });
-      expect(retries).toBeGreaterThan(0);
+      expect(timerSteps).toBeGreaterThan(0);
       expect(waited).toBe(50);
       expect((await readRides()).length).toBe(0);
     } finally {

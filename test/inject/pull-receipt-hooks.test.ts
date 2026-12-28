@@ -331,7 +331,9 @@ describe("Feature: a pull is credited by the request that carries it", () => {
       });
     const prior = await read(p, sid, "prior", recent);
     await request(p, sid, "prior", textOf(prior));
-    expect(await pullCredits()).toHaveLength(1);
+    const original = await pullCredits();
+    expect(original).toHaveLength(1);
+    expect(original[0]).toMatchObject({ sid });
     const event = await read(p, sid, "busy");
     const second = await read(p, sid, "also-busy", alternate);
     const third = await read(p, sid, "throttled", recent);
@@ -355,7 +357,7 @@ describe("Feature: a pull is credited by the request that carries it", () => {
     });
     await acquired.promise;
     try {
-      const { result, waited, retries } = await driveLock(() =>
+      const { result, waited, timerSteps } = await driveLock(() =>
         request(
           p,
           sid,
@@ -369,9 +371,10 @@ describe("Feature: a pull is credited by the request that carries it", () => {
         ),
       );
       expect(result).toEqual({ value: undefined });
-      expect(retries).toBe(1);
+      // Only the first credit can wait in the FIFO.
+      expect(timerSteps).toBe(1);
       expect(waited).toBe(50);
-      expect(await pullCredits()).toHaveLength(1);
+      expect(await pullCredits()).toEqual(original);
       const skipped = ev(readEvidenceLog(), "pull_credit_skipped");
       expect(skipped.map((line) => line.reason)).toEqual([
         "write_failed",
@@ -391,7 +394,10 @@ describe("Feature: a pull is credited by the request that carries it", () => {
     }
     const fresh = await read(p, "ses-released", "released");
     await request(p, "ses-released", "released", textOf(fresh));
-    expect(await pullCredits()).toHaveLength(2);
+    expect(await pullCredits()).toEqual([
+      original[0],
+      expect.objectContaining({ sid: "ses-released" }),
+    ]);
   });
 
   test("Scenario: a request from another session cannot settle the call", async () => {

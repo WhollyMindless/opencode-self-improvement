@@ -6,14 +6,14 @@ import { setImmediate as nextTurn } from "node:timers/promises";
 // Yield to I/O between timers so each retry sees its own scheduled instant.
 export async function driveLock<T>(
   acquire: () => Promise<T>,
-  beforeRetry?: (attempt: number) => void,
+  beforeTimer?: (attempt: number) => void,
 ) {
   const watchdog = AbortSignal.timeout(10_000);
   vi.useFakeTimers();
   try {
     const started = performance.now();
     let done = false;
-    let retries = 0;
+    let timerSteps = 0;
     const result = acquire()
       .then(
         (value) => ({ value }),
@@ -26,17 +26,17 @@ export async function driveLock<T>(
       await nextTurn();
       if (!done && watchdog.aborted)
         throw new Error(
-          `Lock did not settle after ${retries} retries at virtual ${performance.now()}ms`,
+          `Lock did not settle after ${timerSteps} timer steps at virtual ${performance.now()}ms`,
         );
       if (!done && vi.getTimerCount()) {
-        retries++;
-        beforeRetry?.(retries);
+        timerSteps++;
+        beforeTimer?.(timerSteps);
         vi.advanceTimersToNextTimer();
       }
     }
     return {
       result: await result,
-      retries,
+      timerSteps,
       waited: performance.now() - started,
     };
   } finally {
