@@ -16,7 +16,6 @@ import { clearSuperseded, markSuperseded } from "../store/files/supersede.ts";
 import { normalizeFiles } from "../store/model/memory.ts";
 import { isVisibleTo, readerFromSid } from "../store/model/visibility.ts";
 import { isActive, isInjectable } from "../store/model/predicates.ts";
-import { USER_STATED_TAG } from "../core/tags.ts";
 import { MergeReviewArgs, validated } from "./schema.ts";
 
 export const register: ToolRegister = (editor, deps) => {
@@ -25,7 +24,7 @@ export const register: ToolRegister = (editor, deps) => {
     validated(MergeReviewArgs, {
       name: "memory_merge_review",
       description:
-        "Resolve an open merge/review gate non-destructively: mark the loser as superseded_by the survivor, and clear any supersession the survivor itself carries so the canonical row stays recallable. Both rows stay active data (the loser is recoverable via memory_undo); nothing is deleted. A session may merge exactly the rows it may read: global rows are mergeable from anywhere, but a row belonging to another repository is refused in either seat. Refuses before writing when the reason or the survivor id is missing, either id names a missing or blocklisted row, the loser is already superseded or is the survivor itself, either seat names a foreign repository's row, the loser carries user-stated provenance (only the user may retire it), or the survivor's supersession was written by a row other than this review's loser (a later update's marker is never erased). A consolidation command also refuses before writing if its expected digest is missing or no longer matches the store. Later lock or I/O failures can leave partial changes; the reply names the completed retirement and failure.",
+        "Resolve an open merge/review gate non-destructively: mark the loser as superseded_by the survivor, and clear any supersession the survivor itself carries so the canonical row stays recallable. Both rows stay active data (the loser is recoverable via memory_undo); nothing is deleted. A session may merge exactly the rows it may read: global rows are mergeable from anywhere, but a row belonging to another repository is refused in either seat. Refuses before writing when the reason or the survivor id is missing, either id names a missing or blocklisted row, the loser is already superseded or is the survivor itself, either seat names a foreign repository's row, or the survivor's supersession was written by a row other than this review's loser (a later update's marker is never erased). A consolidation command also refuses before writing if its expected digest is missing or no longer matches the store. Later lock or I/O failures can leave partial changes; the reply names the completed retirement and failure.",
       async execute(args, context): Promise<{ content: string }> {
         const { sid } = toolIds(context);
         // Identity before authorization: the entry binding is only
@@ -115,20 +114,6 @@ export const register: ToolRegister = (editor, deps) => {
                 return {
                   content:
                     "merge_review blocked: the survivor belongs to another repository — this session may not promote or revive it. Nothing was done. No evidence written.",
-                };
-              }
-              // A user-stated row is the user's own claim: the agent's merge
-              // may not retire it without the user's approval — memory_update
-              // and memory_forget already refuse it, and the GATE-2 plans and
-              // value conflicts skip it. The viewer is the human path. Refuse
-              // before touching either row; consolidation commands retire
-              // through this same call, so the same guard covers them.
-              if (loserRow.tags?.includes(USER_STATED_TAG)) {
-                return {
-                  content:
-                    `merge_review blocked: loser ${args.loser} is a user-stated memory ` +
-                    `(the user stated it). Only the user may retire it — have the ` +
-                    `user edit it in the viewer. Nothing was done. No evidence written.`,
                 };
               }
               // Provenance guard: a survivor carrying a supersession

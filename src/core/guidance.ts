@@ -24,11 +24,9 @@ export const USER_GUIDED_TAG = "user-guided";
  * A row that is genuinely restatable gets the tag again from the next capture
  * pass, so dropping it costs a demotion and never a fact.
  *
- * `user-stated` is dropped here too, for the mirror reason: it is granted only
- * at the explicit `memory_remember` boundary, by the `userStated` argument
- * (`tools/remember.ts` appends it AFTER this strip), never by a raw tag or an
- * imported file. Reserving it from these paths keeps the provenance unforgeable
- * while still letting the user's own explicit request carry it.
+ * `user-stated` is dropped here too: `memory_remember` and `memory_update` add
+ * it AFTER this strip, once `userQuote` matches a message the user typed. A raw
+ * tag or an imported file never grants it.
  *
  * The viewer's edit path deliberately does NOT go through here: keeps tag
  * provenance across a typo fix, where the verdict still describes the prose, and
