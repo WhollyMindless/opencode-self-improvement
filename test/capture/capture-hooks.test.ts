@@ -17,7 +17,7 @@ import { captureHealth } from "../../src/status/metrics.ts";
 import { captureLines } from "../../src/status/report.ts";
 import { loadAll } from "../../src/store/files/load.ts";
 import { loadPlugin } from "../harness.ts";
-import { readEvidenceLog as evidence, sleep } from "../helpers/logfmt.ts";
+import { readEvidenceLog as evidence } from "../helpers/logfmt.ts";
 import { removeStore } from "../helpers/remove-store.ts";
 import { waitFor } from "../helpers/wait-for.ts";
 
@@ -55,26 +55,41 @@ describe("turn-end trigger vocabulary", () => {
     shouldCapture = false,
   ): Promise<number> {
     const loaded = await loadCapturePlugin(armed);
-    await waitFor(() => loaded.capture.events.subscribeCalls === 2);
-    loaded.capture.context.messages = [
-      { role: "user", content: "x".repeat(300) },
-    ];
-    loaded.capture.generate.response = "[]";
-    loaded.capture.events.push(event);
-    if (shouldCapture) {
-      const data = event.data as { sessionID?: string } | undefined;
-      await waitFor(() =>
-        evidence().some(
-          (line) =>
-            line.ev === "capture_lag" && line.session === data?.sessionID,
-        ),
-      );
-    } else {
-      await sleep(120);
+    try {
+      await waitFor(() => loaded.capture.events.subscribeCalls === 2);
+      loaded.capture.context.messages = [
+        { role: "user", content: "x".repeat(300) },
+      ];
+      loaded.capture.generate.response = "[]";
+      const seen = () => evidence().filter((l) => l.ev === "auto_capture_seen");
+      const before = seen().length;
+      loaded.capture.events.push(event);
+      if (shouldCapture) {
+        const data = event.data as { sessionID?: string } | undefined;
+        await waitFor(() =>
+          evidence().some(
+            (line) =>
+              line.ev === "capture_lag" && line.session === data?.sessionID,
+          ),
+        );
+      } else {
+        // The listener processes turn ends in order. A turn end without a
+        // session leaves a receipt and cannot itself start a model call.
+        loaded.capture.events.push({ type: "session.execution.succeeded" });
+        await waitFor(() => seen().length > before, {
+          message: `listener to advance past ${event.type}`,
+        });
+        expect(
+          seen()
+            .slice(before)
+            .map((l) => l.discard),
+        ).toEqual(["no_sid"]);
+        expect(loaded.capture.context.calls).toHaveLength(0);
+      }
+    } finally {
+      await loaded.cleanup();
     }
-    const calls = loaded.capture.generate.calls.length;
-    await loaded.cleanup();
-    return calls;
+    return loaded.capture.generate.calls.length;
   }
 
   test("session.execution.succeeded fires the capture model", async () => {
@@ -125,19 +140,13 @@ describe("turn-end trigger vocabulary", () => {
   });
 
   test("`session.execution.failed` does not capture (declared, not reproduced)", async () => {
-    const loaded = await loadCapturePlugin(armed);
-    await waitFor(() => loaded.capture.events.subscribeCalls === 2);
-    loaded.capture.context.messages = [
-      { role: "user", content: "x".repeat(300) },
-    ];
-    loaded.capture.events.push({
-      type: "session.execution.failed",
-      data: { sessionID: "ses-fail" },
-    });
-    await sleep(120);
-    expect(loaded.capture.generate.calls.length).toBe(0);
+    expect(
+      await modelCallsAfter({
+        type: "session.execution.failed",
+        data: { sessionID: "ses-fail" },
+      }),
+    ).toBe(0);
     expect((await loadAll()).length).toBe(0);
-    await loaded.cleanup();
   });
 });
 

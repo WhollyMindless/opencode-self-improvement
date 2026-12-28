@@ -19,6 +19,7 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   writeFileSync,
 } from "node:fs";
@@ -30,6 +31,7 @@ import {
   captureCursor,
   resetCaptureCursors,
 } from "../../src/capture/policy.ts";
+import * as gate from "../../src/capture/seat-gate.ts";
 import {
   admitCaptureSeat,
   closeAllGateDatabases,
@@ -43,7 +45,6 @@ import { evidenceDir } from "../../src/core/config/paths.ts";
 import { parseLine } from "../../src/core/logfmt/format.ts";
 import { SESSION_CAP } from "../../src/core/lru.ts";
 import { peekTurn, resetState, session } from "../../src/core/state.ts";
-import { dateStr } from "../../src/core/time.ts";
 import type { MemoryCaptureHost } from "../../src/host/capture.ts";
 import { setRepoScope } from "../../src/identity/repokey.ts";
 import { createSessionContext } from "../../src/identity/session-context.ts";
@@ -226,10 +227,13 @@ function fire(
 }
 
 function evidenceFields(): Array<Record<string, unknown>> {
-  const file = join(evidenceDir(), `${dateStr()}.logfmt`);
-  if (!existsSync(file)) return [];
-  return readFileSync(file, "utf8")
-    .split("\n")
+  // Advancing admission retries can cross UTC midnight in the fixture.
+  const dir = evidenceDir();
+  if (!existsSync(dir)) return [];
+  return readdirSync(dir)
+    .filter((name) => name.endsWith(".logfmt"))
+    .sort()
+    .flatMap((name) => readFileSync(join(dir, name), "utf8").split("\n"))
     .filter(Boolean)
     .map((l) => parseLine(l))
     .filter((f): f is Record<string, unknown> => f !== null);
@@ -352,21 +356,48 @@ describe("legitimate hold", () => {
     });
     if (holder.outcome !== "admitted") throw new Error("expected a free seat");
 
-    const pass = fire(capture, "ses-waiter");
+    const watchdog = seatWatchdog();
+    // The model can start several I/O turns after admission. Observe the
+    // gate decision itself while the original claim is still held.
+    const admit = gate.admitCaptureSeat;
+    let decided = false;
+    const admission = spyOn(gate, "admitCaptureSeat").mockImplementation(
+      (opts) =>
+        admit(opts).finally(() => {
+          decided = true;
+        }),
+    );
+    vi.useFakeTimers({ now: Date.now() });
     try {
-      // Release only once the wait is visible. Evidence written at expiry
-      // would leave this same trigger unable to reach the model.
-      const wait = await waitFor(() =>
-        evidenceOf("auto_capture_deferred").find(
+      const pass = fire(capture, "ses-waiter");
+      try {
+        await nextTurn();
+        const wait = evidenceOf("auto_capture_deferred").find(
           (f) => f.session === "ses-waiter",
-        ),
-      );
-      expect(String(wait?.wait_budget_ms)).toBe("15000");
-      expect(wait?.wait_ms).toBe(wait?.wait_budget_ms);
-      expect(seat.starts).toHaveLength(0);
+        );
+        expect(String(wait?.wait_budget_ms)).toBe("15000");
+        expect(wait?.wait_ms).toBe(wait?.wait_budget_ms);
+        // Each tick covers the longest backoff. Yield between retries so
+        // each claim observes the occupied seat before the next tick.
+        const claims = readClaims();
+        expect(claims).toHaveLength(1);
+        for (let i = 0; i < 3; i++) {
+          vi.advanceTimersByTime(250);
+          await nextTurn();
+          expect(decided).toBe(false);
+          expect(readClaims()).toEqual(claims);
+          expect(seat.starts).toHaveLength(0);
+        }
+      } finally {
+        await releaseSeatClaim(holder.claimId);
+        vi.advanceTimersByTime(250);
+        await watchdog.wait("same trigger to finish after seat release", pass);
+      }
+      expect(decided).toBe(true);
+      expect(admission).toHaveBeenCalledTimes(1);
     } finally {
-      await releaseSeatClaim(holder.claimId);
-      await pass;
+      admission.mockRestore();
+      vi.useRealTimers();
       await capture.cleanup?.();
     }
 

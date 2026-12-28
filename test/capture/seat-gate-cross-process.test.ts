@@ -51,13 +51,8 @@ const READY_BUDGET_MS = 15_000;
 const RUNNER_BUDGET_MS = 20_000;
 const CRASH_START_BOUND_MS = 30_000;
 const SIBLING_RUNNER_BUDGET_MS = 30_000;
-// The crash holder's re-fire window: the same turn-cadence path the
-// contention children run. One turn-end pass is one coin flip against the
-// gate db's read locks (busy_timeout 0, rollback journal: a reader
-// mid-sample blocks the writer's commit promotion), and a deferred pass
-// has no trigger of its own — the window is what makes the awaited
-// admission event reachable under sustained lock pressure. The cap is
-// non-binding: the deadline cuts the loop first.
+// A deferred pass has no trigger of its own. Use the same turn cadence
+// as the contention cases, bounded by the crash holder's deadline.
 const CRASH_HOLDER_RETRIES = 80;
 const CRASH_HOLDER_RETRY_GAP_MS = 300;
 const CRASH_HOLDER_DEADLINE_MS = 20_000;
@@ -113,7 +108,7 @@ function peakConcurrency(events: SeatEvent[]): number {
 
 interface ChildEnv {
   sid: string;
-  holdMs: number | "barrier" | "snapshot";
+  holdMs: number | "barrier" | "snapshot" | "return" | "expire";
   limit?: string;
   model?: string;
   timeoutMs?: number;
@@ -347,7 +342,7 @@ async function raceChildren(children: ChildHandle[], unlimited = false) {
 // Diagnostic only. Startup and preparation also contribute to this interval.
 function observedWaitMs(summary: Record<string, unknown>): number | null {
   const go = summary.goSeenTs;
-  const claim = summary.claimFirstSeenTs;
+  const claim = summary.firstClaimAt;
   if (typeof go !== "number" || typeof claim !== "number") return null;
   return claim - go;
 }
@@ -431,13 +426,9 @@ async function allSettledOrTimeout(
 
 // Diagnostics dump: one JSON line in the log, whether a test passes
 // or fails, and read-only and best-effort — a diagnostics error must
-// never fail the test. The pieces map to the three suspects: the per-
-// child claim timeline (claimFirstSeenTs/claimGoneTs/claimTransitions
-// in each summary) separates a real double admission (overlapping claim
-// intervals in the database) from a clean database with an overlapping
-// or tied event timeline; the raw-vs-parsed line counts and the skipped
-// lines catch a corrupted event line the sweep silently drops; the
-// final claims table catches a release that never ran (stranded rows).
+// never fail the test. Model-entry snapshots show which claims existed
+// when each call started. Raw and parsed counts expose corrupt event lines,
+// and the final claims table catches a release that left a stranded row.
 // Every test that spawns children carries the dump, before its assertions:
 // a bound violation without attribution material is a red run that has to
 // be reproduced to diagnose.
@@ -594,15 +585,15 @@ afterEach(async () => {
 
 describe("cross-process seat gate", () => {
   test.each([
-    { name: "during idle admission", holdMs: 400, timeoutMs: 4000 },
-    { name: "after a request timeout", holdMs: 1000, timeoutMs: 500 },
+    { name: "during idle admission", holdMs: "return" as const },
+    { name: "after a request timeout", holdMs: "expire" as const },
   ])(
     "the child withholds a duplicate retry $name",
-    async ({ holdMs, timeoutMs }) => {
+    async ({ holdMs }) => {
       const child = spawnChild(root, eventsFile, ctrlDir, {
         sid: "ses-early-retry",
         holdMs,
-        timeoutMs,
+        timeoutMs: 500,
         retries: CHILD_RETRIES,
         retryGapMs: 25,
         deadlineMs: CHILD_DEADLINE_MS,
@@ -621,10 +612,33 @@ describe("cross-process seat gate", () => {
       );
       expect(readiness[0].ready).toBe(true);
       expect(results[0].code).toBe(0);
-      expect(childSummary(results[0])).toMatchObject({
+      const summary = childSummary(results[0]);
+      expect(summary).toMatchObject({
         passDone: true,
         modelCalls: 1,
+        modelReturned: holdMs === "return",
+        retryWithheld: true,
+        retryDispatches: 0,
       });
+      expect(summary.abortReason).toBe(
+        holdMs === "expire" ? "request_timeout" : undefined,
+      );
+      // The child has exited. Include both days if the run crossed midnight.
+      const dir = join(root, "memory", "evidence");
+      const finishes = readdirSync(dir)
+        .filter((file) => file.endsWith(".logfmt"))
+        .flatMap((file) => readFileSync(join(dir, file), "utf8").split("\n"))
+        .map((line) => parseLine(line))
+        .filter(
+          (row) =>
+            row?.ev === "auto_capture_finish" && row.session === child.sid,
+        );
+      expect(finishes).toEqual([
+        expect.objectContaining({
+          trigger: "idle",
+          reason: holdMs === "expire" ? "request_timeout" : "completed",
+        }),
+      ]);
       expect(events.map((event) => event.ev)).toEqual(["start", "end"]);
     },
     45_000,
@@ -735,11 +749,8 @@ describe("cross-process seat gate", () => {
     // The holder's 250 ms request timeout sets its claim TTL to 5250 ms.
     const HOLDER_REQUEST_TIMEOUT_MS = 250;
     const TTL_MS = HOLDER_REQUEST_TIMEOUT_MS + 5_000;
-    // Both children spawn up front; only the release is sequential. The
-    // crash holder carries the re-fire window (see the constants): without
-    // it its single turn-end pass is one coin flip against the gate db's
-    // read locks, and one deferral under pressure leaves the holder with
-    // no trigger of its own — the admission event below would never fire.
+    // Start both children, then release the holder alone so the sibling
+    // cannot take the seat before the crash.
     const crasher = spawnChild(root, eventsFile, ctrlDir, {
       sid: "ses-crash-holder",
       holdMs: 1_500,
@@ -834,7 +845,7 @@ describe("cross-process seat gate", () => {
       SIBLING_RUNNER_BUDGET_MS,
     );
     // Both children in one dump: the crasher's exit and the sibling's claim
-    // timeline are the two halves of the story a timing failure here tells.
+    // snapshot are the two halves of the story a timing failure here tells.
     const crashEvents = readEvents(eventsFile);
     dumpSeatGateDiagnostics(
       children,
