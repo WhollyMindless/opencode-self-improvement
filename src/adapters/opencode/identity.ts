@@ -44,6 +44,12 @@ export function sessionModelFromRow(result: unknown) {
     : undefined;
 }
 
+/** False for a subagent's session, and when the host returned no session. */
+export function isUserSession(result: unknown): boolean {
+  const { id, parentID } = sessionRow(result);
+  return typeof id === "string" && !parentID;
+}
+
 export function sessionDirectoryFromRow(result: unknown): string | undefined {
   const row = sessionRow(result);
   const directory = fields(row.location).directory ?? row.directory;

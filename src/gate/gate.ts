@@ -1077,7 +1077,7 @@ export async function runWriteGate(
   const planningObject = candidate.status === "open";
   const behaviorGrounded = ctx.hasGateCheck || ctx.hasEngagement === true;
   // A user-stated statement is grounded by the user, not by the code: the
-  // explicit `userStated` attestation records that the user said this, and
+  // tag records that their own words were found in the conversation, and
   // empirical grounding is the right test for claims ABOUT code, not for the
   // user's own words. The memory type alone is not a user signal — an agent
   // guess filed as `preference`/`decision` still faces the grounding rule.

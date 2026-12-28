@@ -49,6 +49,12 @@ const FILES_WIRE = {
     "File paths this memory is about (repo-relative when possible). Indexed for file-keyed surfacing: a future session that touches these files surfaces the row even when the wording differs. Indexed for matching only — never shown in an injected block.",
 };
 
+const USER_QUOTE_WIRE = {
+  type: "string",
+  description:
+    'Only when the user asked for this: their own words, copied from one message they typed in this session ("remember this" is enough). A match marks the memory user-stated: it needs no code evidence and memory_forget leaves it alone. Omit it for anything you inferred.',
+};
+
 const EXPECTED_WIRE = {
   memory_remember: {
     type: "object",
@@ -93,11 +99,7 @@ const EXPECTED_WIRE = {
         description:
           "true = a statement true for the CURRENT SESSION only: no durable memory row is created — it is injected into this session's context until compaction or a server restart, and the repository evidence log retains its text. Incompatible with global. Omitted = durable, as always.",
       },
-      userStated: {
-        type: "boolean",
-        description:
-          "true = this prose relays an EXPLICIT request from the user (the user asked you to remember it), not an inference you formed. Set it only when the user actually said it. A user-stated row is saved on the first try (the grounding rule does not apply to the user's own words) and is protected: the agent's memory_update/memory_forget refuse it, and only another user-stated write may retire it. Omitted = an agent-authored claim that still faces the write gate.",
-      },
+      userQuote: USER_QUOTE_WIRE,
     },
     required: ["type", "scope", "content"],
     additionalProperties: false,
@@ -162,6 +164,7 @@ const EXPECTED_WIRE = {
         description:
           "Settled or open; omitted keeps the target row's standing (an open frontier row stays open)",
       },
+      userQuote: USER_QUOTE_WIRE,
     },
     required: ["scope", "type", "content"],
     additionalProperties: false,
