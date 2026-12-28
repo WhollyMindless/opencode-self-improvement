@@ -31,6 +31,7 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs";
+import { stopService } from "./support/server.ts";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import {
@@ -173,28 +174,7 @@ function makeServeGuest(fake: Fake, pluginPath: string): ServeGuest {
     memoryDir,
     projDir: proj,
     serveRoot,
-    async stop() {
-      child.kill(9);
-      let guard: ReturnType<typeof setTimeout> | undefined;
-      try {
-        await Promise.race([
-          child.exited,
-          new Promise<never>((_, reject) => {
-            guard = setTimeout(
-              () =>
-                reject(
-                  new Error(
-                    `opencode serve PID ${child.pid} did not exit after kill; keeping ${root}`,
-                  ),
-                ),
-              10_000,
-            );
-          }),
-        ]);
-      } finally {
-        clearTimeout(guard);
-      }
-    },
+    stop: () => stopService(child, root),
     async waitService() {
       for (let i = 0; i < 150; i++) {
         if (existsSync(pwFile)) {
