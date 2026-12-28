@@ -20,6 +20,7 @@ import {
   repoScopeFor,
   resetSessionScopes,
   resolveRepo,
+  sessionDirFirm,
   sessionScope,
   setRepoScope,
 } from "../../src/identity/repokey.ts";
@@ -27,7 +28,7 @@ import moveRecording from "../fixtures/host-session-move.json";
 import { loadPlugin } from "../harness.ts";
 import { dayFile } from "../helpers/logfmt.ts";
 import { removeStore } from "../helpers/remove-store.ts";
-import { waitFor as waitForReceipt } from "../helpers/wait-for.ts";
+import { waitFor } from "../helpers/wait-for.ts";
 
 let root: string;
 beforeEach(() => {
@@ -43,9 +44,6 @@ afterEach(() => {
   delete process.env.OPENCODE_COMMANDS_DIR;
   removeStore(root);
 });
-
-const waitFor = (condition: () => boolean, message?: string) =>
-  waitForReceipt(condition, { boundMs: 2000, message });
 
 // Plain dirs key by hash of the normalized path; the session row still
 // supplies the PATH, which the scope machinery resolves through this.
@@ -206,10 +204,9 @@ describe("serve-host replay: execution.started carries no location", () => {
         type: "session.moved",
         data: { sessionID: "ses_marker", location: { directory: sessionRepo } },
       });
-      await waitFor(
-        () => sessionScope("ses_marker")?.path === sessionRepo,
-        "identity listener to consume both repeat turns for ses_once",
-      );
+      await waitFor(() => sessionScope("ses_marker")?.path === sessionRepo, {
+        message: "identity listener to consume both repeat turns for ses_once",
+      });
       expect(
         loaded.capture.session.getCalls.filter((s) => s === "ses_once").length,
       ).toBe(1);
@@ -230,7 +227,10 @@ describe("serve-host replay: execution.started carries no location", () => {
       loaded.capture.events.push(executionStarted("ses_orphan"));
       await waitFor(
         () => loaded.capture.session.getCalls.includes("ses_orphan"),
-        "execution.started to request the missing ses_orphan row before the write",
+        {
+          message:
+            "execution.started to request the missing ses_orphan row before the write",
+        },
       );
       expect(sessionScope("ses_orphan")).toBeUndefined();
       const out = await writeOne(
@@ -239,6 +239,7 @@ describe("serve-host replay: execution.started carries no location", () => {
         `degraded fallback fact ${Date.now()}`,
       );
       expect(out.content).toContain("Remembered");
+      expect(sessionDirFirm("ses_orphan")).toBeUndefined();
       // Degraded behavior pinned: with no session identity anywhere, the write
       // lands in the MODULE scope (the documented fallback), not unscoped.
       const raw = readFileSync(dayFile(), "utf8");
