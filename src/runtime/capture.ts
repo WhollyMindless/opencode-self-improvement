@@ -398,65 +398,27 @@ export function configureAutoCapture(
     // capture instead of re-reading the whole session every time.
     const captureOnSignal = options.captureOnSignal === true;
     const captureDelta = options.captureDelta === true;
+    // `checkOptions` has already made both counts non-negative integers. An
+    // invalid value arrives here as 0, with its warning reported.
+    //
     // Turn-cadence trigger: fire a capture pass every N usage receipts
     // that are new to the session's accounting, per session. Default on at
     // 5, the cadence the knob was benchmarked at, so auto-capture is
     // observable mid-run; a headless run delivers its single turn-end
     // event only at process exit, where the pass is cut off before it
-    // finishes. An explicit 0 stays the off switch.
-    const turnCadenceRaw = options.captureEveryNTurns;
-    // A positive integer or nothing. Booleans are excluded on purpose:
-    // Number(true) is 1, the most aggressive cadence there is, and a typo
-    // must not buy it. A numeric string is accepted like every other
-    // numeric option. An explicit invalid value still fails closed to off
-    // with one warning - a visible off, like an explicit 0 - and never
-    // substitutes the default silently, the captureModel rule above:
-    // guessing what the user typed is worse than the tax it replaces.
-    const turnCadenceValue =
-      typeof turnCadenceRaw === "number" ||
-      (typeof turnCadenceRaw === "string" && turnCadenceRaw.trim() !== "")
-        ? Number(turnCadenceRaw)
-        : Number.NaN;
+    // finishes. 0 is the off switch.
     const captureEveryNTurns =
-      turnCadenceRaw === undefined
-        ? 5
-        : Number.isSafeInteger(turnCadenceValue) && turnCadenceValue > 0
-          ? turnCadenceValue
-          : 0;
-    if (
-      turnCadenceRaw !== undefined &&
-      turnCadenceRaw !== 0 &&
-      !captureEveryNTurns
-    ) {
-      console.warn(
-        "[opencode-self-improvement] captureEveryNTurns is not a positive integer. Turn-cadence capture is off.",
-      );
-    }
+      (options.captureEveryNTurns as number | undefined) ?? 5;
     const modelRef = omitted ? null : parseModelRef(captureModelOpt);
     // Cross-process seat gate: the bound on concurrent capture passes per
     // seat across EVERY process sharing this store root. Default 1 — the
     // owner's shape is three terminals on one local seat. 0 is unlimited
-    // (today's behavior, the gate never touches the database). The gate keys
+    // (the gate never touches the database), and so is an invalid value: the
+    // gate's failure mode must never be "capture stops". The gate keys
     // on the resolved model ref and applies uniformly: no endpoint is ever
-    // classified, because the plugin layer cannot see one. An explicit but
-    // INVALID value disables the gate with one startup warning rather than
-    // guessing — the gate's failure mode must never be "capture stops", so
-    // invalid means unlimited, the same direction a mechanism failure takes.
-    const seatLimitRaw = options.captureSeatLimit;
-    const seatLimitValue =
-      typeof seatLimitRaw === "number" ||
-      (typeof seatLimitRaw === "string" && seatLimitRaw.trim() !== "")
-        ? Number(seatLimitRaw)
-        : Number.NaN;
-    const seatLimitValid =
-      Number.isSafeInteger(seatLimitValue) && seatLimitValue >= 0;
+    // classified, because the plugin layer cannot see one.
     const captureSeatLimit =
-      seatLimitRaw === undefined ? 1 : seatLimitValid ? seatLimitValue : 0;
-    if (seatLimitRaw !== undefined && !seatLimitValid) {
-      console.warn(
-        "[opencode-self-improvement] captureSeatLimit is not a non-negative integer. The cross-process seat gate is off (every capture pass runs ungated).",
-      );
-    }
+      (options.captureSeatLimit as number | undefined) ?? 1;
     if (!omitted && !modelRef) {
       // Invalid explicit model: skip registering the whole subscription
       // rather than guess (and warn once, at setup).
@@ -1774,8 +1736,7 @@ export function configureAutoCapture(
       // is in flight, from any registration. A usage event delivered after
       // the pass completes is counted like any other, so at cadence 1 a
       // late event can schedule the next pass; that is the most aggressive
-      // setting this knob offers, and the reason the parse above accepts a
-      // positive integer and nothing else.
+      // setting this knob offers.
       if (captureEveryNTurns > 0) {
         const isFreshUsage = (sid: string, usage: SessionUsage): boolean => {
           const { seen } = turnCadenceEntry(sid);
