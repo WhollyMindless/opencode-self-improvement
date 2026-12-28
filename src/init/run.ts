@@ -51,7 +51,7 @@ export interface InitSummary {
   staleCommands?: number;
   /** The stamp file could not be written; init must be re-run. */
   stampError?: string;
-  /** True when a legacy store-row stamp was honoured and copied to the file. */
+  /** True when we honoured a legacy stamp, even if the copy failed. */
   stampMigrated?: boolean;
   /**
    * A honoured legacy stamp row is still active: its retirement did not

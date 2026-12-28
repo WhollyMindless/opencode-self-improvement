@@ -17,6 +17,7 @@ import {
   mkdtempSync,
   readdirSync,
   readFileSync,
+  unlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -543,6 +544,37 @@ describe("legacy init-stamp rows are inert, and a migration reports what it did"
     const row = (await loadAll()).find((m) => m.ts === ts);
     expect(row && !isActive(row)).toBe(true);
     expect(row?.superseded_by).toBe("init-stamp-file");
+  });
+
+  test("a failed stamp copy keeps the audited row for the next init", async () => {
+    const ts = await legacyStamp("Init stamp: repo=repo, head=-, scripts=2");
+    // A file in the directory slot blocks the copy even on Windows or as root.
+    writeFileSync(stampDir(), "blocked");
+    const failed = await runInit({ liveRoot: fixture });
+    expect(failed.skipped).toBe(true);
+    expect(formatInit(failed)).toContain("the migration will be retried");
+    expect(failed.stampRetireError).toBeUndefined();
+    const pending = (await loadAll()).find((m) => m.ts === ts);
+    expect(pending && isActive(pending)).toBe(true);
+    expect(pending && isInjectable(pending)).toBe(false);
+
+    unlinkSync(stampDir());
+    const retried = await runInit({ liveRoot: fixture });
+    expect(retried.skipped).toBe(true);
+    expect(retried.scripts).toEqual([]);
+    expect(retried.written).toBe(0);
+    expect(formatInit(retried)).toContain("stamp migrated from a store row");
+    const files = readdirSync(stampDir());
+    expect(files).toHaveLength(1);
+    const stamp = JSON.parse(readFileSync(join(stampDir(), files[0]), "utf8"));
+    expect(stamp.ts).toBe(ts);
+    const retired = (await loadAll()).find((m) => m.ts === ts);
+    expect(retired?.superseded_by).toBe("init-stamp-file");
+
+    const next = await runInit({ liveRoot: fixture });
+    expect(next.skipped).toBe(true);
+    expect(next.stampTs).toBe(ts);
+    expect(next.stampMigrated).toBeUndefined();
   });
 
   test("a row naming a head the audit line does not name does not suppress init", async () => {

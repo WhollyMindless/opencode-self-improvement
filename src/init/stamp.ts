@@ -179,7 +179,7 @@ export interface StampRead {
   stamp: InitStamp | null;
   /** The repository identity key the stamp file is (or would be) named for. */
   key: string;
-  /** True when a legacy store-row stamp was honoured and copied to the file. */
+  /** True when we honoured a legacy stamp. A failed copy sets stampError. */
   migrated: boolean;
   /**
    * The migration copy could not be written. The row was still
@@ -203,7 +203,7 @@ export interface StampRead {
  * caller already holds (its write target), so a normal init pays no second pair
  * of git probes; with neither, identity is resolved from `root`.
  *
- * Order: the file, then one audited legacy row (honoured once, then migrated).
+ * Read the file first, then try to migrate one audited legacy row.
  * Returns `stamp: null` when neither applies.
  */
 export async function readStamp(
@@ -220,11 +220,14 @@ export async function readStamp(
   const legacy = await legacyStampRow(scope, reader);
   if (!legacy) return { stamp: null, key, migrated: false };
   const stampError = writeStampFile(key, scope, root, legacy.head, legacy.ts);
+  // A failed copy leaves the row as the only source for the next init.
+  if (stampError !== undefined) {
+    return { stamp: legacy, key, migrated: true, stampError };
+  }
   return {
     stamp: legacy,
     key,
     migrated: true,
-    ...(stampError ? { stampError } : {}),
     ...(await retireLegacyStampRow(legacy.ts)),
   };
 }
