@@ -4,7 +4,7 @@
 // rows that land are read back from the store rather than asserted on a mock.
 // The dupe case is the point: one candidate already in the store collapses, the
 // fresh one lands tagged auto-capture.
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { appendFileSync, mkdirSync, mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -16,6 +16,7 @@ import { resetState } from "../../src/core/state.ts";
 import { dateStr } from "../../src/core/time.ts";
 import { setRepoScope } from "../../src/identity/repokey.ts";
 import { resetCaptureCooldowns, resetSessionModels } from "../../src/index.ts";
+import * as epochs from "../../src/inject/epochs.ts";
 import { loadAll } from "../../src/store/files/load.ts";
 import { isActive } from "../../src/store/model/predicates.ts";
 import { loadPlugin } from "../harness.ts";
@@ -1108,17 +1109,29 @@ describe("auto-capture end-to-end (turn end -> gate)", () => {
     await loaded.cleanup();
   });
 
-  // Fix A (FINDINGS 2026-11-08 §4b): bench run 5 lost the hint lane because
-  // the guided row was promoted 9 minutes AFTER another session froze its
-  // bytes, and the epoch only moved on a request that happened to notice.
-  // Promotion now recomputes tracked epochs: the lane-entry evidence exists
-  // WITHOUT a further request from the observer.
   test("a guided promotion does not move a frozen epoch of another session", async () => {
+    // Observe the real refresh. A scan alone could arrive too early if a
+    // future refactor stops awaiting the refresh.
+    const create = epochs.createInjectionEpochs;
+    let refreshed = false;
+    const factory = spyOn(
+      epochs,
+      "createInjectionEpochs",
+    ).mockImplementationOnce((options) => {
+      const sessions = create(options);
+      const refresh = sessions.refreshAll;
+      sessions.refreshAll = async () => {
+        const result = await refresh();
+        refreshed = result.length > 0;
+        return result;
+      };
+      return sessions;
+    });
     const loaded = await loadCapturePlugin({
       autoCapture: true,
       captureModel: "fake/model",
       captureGuidedRules: true,
-    });
+    }).finally(() => factory.mockRestore());
     // Observer session: prompts against the empty store, freezing an epoch.
     await loaded.sessionHooks!.prompt!({
       sessionID: "ses-obs",
@@ -1148,24 +1161,28 @@ describe("auto-capture end-to-end (turn end -> gate)", () => {
       type: "session.execution.succeeded",
       data: { sessionID: "ses-late" },
     });
-    // The promotion receipt precedes refreshAll. The scan for this pass
-    // follows the awaited refresh of every tracked epoch.
     await waitFor(
       () =>
+        refreshed &&
         evidence().some(
           (l) => l.ev === "auto_capture_scan" && l.session === "ses-late",
         ),
-      { message: "ses-late did not finish scanning after guided promotion" },
+      { message: "ses-late did not complete guided refresh and scan" },
     );
+    const lines = evidence();
+    const promotion = lines.findIndex(
+      (l) =>
+        l.ev === "auto_capture_promoted" &&
+        l.session === "ses-late" &&
+        String(l.guided) === "true",
+    );
+    expect(promotion).toBeGreaterThanOrEqual(0);
     expect(
-      evidence().some(
-        (l) =>
-          l.ev === "auto_capture_promoted" &&
-          l.session === "ses-late" &&
-          String(l.guided) === "true",
+      lines.findIndex(
+        (l) => l.ev === "auto_capture_scan" && l.session === "ses-late",
       ),
-    ).toBe(true);
-    const moved = evidence().find(
+    ).toBeGreaterThan(promotion);
+    const moved = lines.find(
       (l) =>
         l.ev === "epoch_recompute" &&
         l.session === "ses-obs" &&
