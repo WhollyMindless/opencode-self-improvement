@@ -13,13 +13,14 @@
 // first act and a ready marker once the capture subscription is armed, then
 // parks its first turn-end until the runner writes its release file. The
 // runner waits for the ready markers (its own budget) and releases the
-// children one at a time, so slow startup is absorbed by the ready wait and
+// children after readiness, so slow startup is absorbed by the ready wait and
 // the race always starts from a common line — and a child that never reaches
 // ready is named as such by the markers, never a silent gap.
 //
 // Usage: spawned by test/capture/seat-gate-cross-process.test.ts. Env:
 //   OSI_CHILD_SID, OSI_CHILD_EVENTS, OSI_CHILD_HOLD_MS, OSI_CHILD_REPO,
-//   OSI_CHILD_CTRL (harness control dir: boot-/ready-/go-<sid> files),
+//   OSI_CHILD_HOLD_MS=barrier waits for finish-model in OSI_CHILD_CTRL,
+//   the harness control directory with boot-/ready-/go-<sid> files.
 //   OSI_CHILD_LIMIT (captureSeatLimit; "default" omits it),
 //   OSI_CHILD_MODEL (captureModel; defaults to "fake/seat" — the shared-seat
 //   test varies it so children hold DIFFERENT model refs),
@@ -40,7 +41,7 @@ import { configureAutoCapture } from "../../src/runtime/capture.ts";
 
 const sid = process.env.OSI_CHILD_SID ?? "ses-child";
 const eventsFile = process.env.OSI_CHILD_EVENTS ?? "";
-const holdMs = Number(process.env.OSI_CHILD_HOLD_MS ?? "500");
+const hold = process.env.OSI_CHILD_HOLD_MS ?? "500";
 const repoDir = process.env.OSI_CHILD_REPO ?? process.cwd();
 const crashOnStart = process.env.OSI_CHILD_CRASH_ON_START === "1";
 const retries = Number(process.env.OSI_CHILD_RETRIES ?? "0");
@@ -253,7 +254,18 @@ const host = {
     // letting normal cleanup release the claim we meant to orphan.
     if (crashOnStart) process.kill(process.pid, "SIGKILL");
     try {
-      await new Promise((resolve) => setTimeout(resolve, holdMs));
+      if (hold === "barrier") {
+        while (!existsSync(join(ctrlDir, "finish-model"))) {
+          input.signal.throwIfAborted();
+          await new Promise((resolve) => setTimeout(resolve, 10));
+        }
+      } else if (hold === "snapshot") {
+        // This is the only writer left after the crash. Record the actual
+        // admission before returning, even if the periodic poll missed it.
+        await pollGateDb();
+      } else {
+        await new Promise((resolve) => setTimeout(resolve, Number(hold)));
+      }
       input.signal.throwIfAborted();
       modelReturned = true;
       // A zero-candidate answer: the pass runs to completion without any

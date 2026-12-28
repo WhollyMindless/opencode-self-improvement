@@ -53,7 +53,9 @@ modulo whitespace. This excludes new normalized-transcript tests in `test/host/`
 ## Intentional changes
 
 - Disposal stops new callbacks immediately, even when native hook removal is
-  asynchronous. Already-admitted work retains its original identity and sink;
+  asynchronous. The exception is the `http.request` hook, which applies
+  `generateOverrides` and `captureOptions`: it stays until running captures end.
+  Already-admitted work retains its original identity and sink;
   abandoned capture answers cannot write later.
 - Harness statistics supplement combined statistics. Existing unattributed
   records count as OpenCode. Harness attribution does not partition memories.

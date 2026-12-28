@@ -53,6 +53,7 @@ import {
   resetCaptureRefusals,
   resetTurnCadenceState,
 } from "../../src/runtime/capture.ts";
+import { checkOptions } from "../../src/runtime/options.ts";
 import { droppedEvidenceWrites } from "../../src/telemetry/record.ts";
 import { removeStore, removeWhileBusy } from "../helpers/remove-store.ts";
 import { waitFor } from "../helpers/wait-for.ts";
@@ -193,7 +194,7 @@ function arm(host: MemoryCaptureHost, options: Record<string, unknown>) {
     {},
     { instanceDir: dir, liveRoot: dir },
   );
-  return configureAutoCapture(host, options, {
+  return configureAutoCapture(host, checkOptions(options).options, {
     instanceDir: dir,
     gateContext: identity.gateContext,
     guarded: passthroughGuarded,
@@ -752,25 +753,20 @@ describe("knob parse", () => {
     // are excluded on purpose — Number(true) is 1, the most aggressive
     // limit there is, and a typo must not buy it.
     for (const bad of [true, "banana", -1, 1.5]) {
-      const warn = spyOn(console, "warn").mockImplementation(() => {});
-      try {
-        const broken = fakeSeat();
-        const captureBroken = arm(broken.host, {
-          captureModel: "fake/seat",
-          captureEveryNTurns: 1,
-          captureSeatLimit: bad,
-        });
-        await fire(captureBroken, `ses-bad-${String(bad)}`);
-        expect(broken.seat.starts.length).toBe(1);
-        const warned = warn.mock.calls
-          .map((c) => String(c[0]))
-          .some((m) => m.includes("captureSeatLimit"));
-        expect(warned).toBe(true);
-        expect(seatGateDbExists()).toBe(false);
-        await captureBroken.cleanup?.();
-      } finally {
-        warn.mockRestore();
-      }
+      const options = {
+        captureModel: "fake/seat",
+        captureEveryNTurns: 1,
+        captureSeatLimit: bad,
+      };
+      expect(checkOptions(options).warnings.map((w) => w.option)).toEqual([
+        "captureSeatLimit",
+      ]);
+      const broken = fakeSeat();
+      const captureBroken = arm(broken.host, options);
+      await fire(captureBroken, `ses-bad-${String(bad)}`);
+      expect(broken.seat.starts.length).toBe(1);
+      expect(seatGateDbExists()).toBe(false);
+      await captureBroken.cleanup?.();
     }
 
     // Default: the gate is ON at 1. A held seat produces a claim row.
