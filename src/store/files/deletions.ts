@@ -1,13 +1,44 @@
-// deletions — split from src/memory.ts. Declaration bodies are unchanged.
 import { deletionsFile } from "../../core/config/paths.ts";
 import { formatLine } from "../../core/logfmt/format.ts";
 import { appendLog } from "../../core/logfmt/publish.ts";
 import type { Memory } from "../model/memory.ts";
-import { redactSecrets } from "../secrets.ts";
+import { containsSecret, redactSecrets } from "../secrets.ts";
 
 export interface DeletedMemory {
   memory: Memory;
   reason: string;
+}
+
+// Only the store can supply restore metadata. Keep the verbatim user
+// utterance out of the audit log and omit sensitive values, never substitute
+// a redaction marker that could be mistaken for a claim or a path.
+export function deletionFields(memory: Memory) {
+  return {
+    type: memory.type,
+    scope: memory.scope,
+    content: memory.content,
+    repo: memory.repo,
+    repoPath: memory.repoPath,
+    tags: memory.tags?.length ? memory.tags.join(",") : undefined,
+    kw: memory.kw?.length ? memory.kw.join(",") : undefined,
+    files: memory.files?.length ? memory.files.join(",") : undefined,
+    issue: memory.issue,
+    status: memory.status,
+    verify:
+      memory.verify && !containsSecret(memory.verify)
+        ? memory.verify
+        : undefined,
+    ref: memory.ref && !containsSecret(memory.ref) ? memory.ref : undefined,
+    claim:
+      memory.claim && !containsSecret(memory.claim) ? memory.claim : undefined,
+    klass: memory.klass,
+  } satisfies Record<
+    Exclude<
+      keyof Memory,
+      "original" | "ts" | "index" | "file" | "superseded_by" | "reason"
+    >,
+    unknown
+  >;
 }
 
 export async function logDeletion(
@@ -20,26 +51,7 @@ export async function logDeletion(
       ts: new Date().toISOString(),
       action: "deleted",
       original_ts: memory.ts,
-      type: memory.type,
-      scope: memory.scope,
-      content: memory.content,
-      // Origin survives the delete/restore round trip: a restore-entry
-      // made from this line re-stamps what the row carried. A row with no
-      // stamp writes no stamp here — the legacy global path, unchanged.
-      repo: memory.repo,
-      repoPath: memory.repoPath,
-      // the visibility- and provenance-bearing metadata survives here
-      // too. tags carry the quarantine marker, so a restore that reads this
-      // line cannot silently release quarantine; issue, kw and files keep
-      // provenance, recall aliases and file keys alive; status keeps an open
-      // thread open. Comma-joined scalars match the memory line, and a row
-      // without them writes nothing — the legacy fallback the restore
-      // documents.
-      tags: memory.tags?.length ? memory.tags.join(",") : undefined,
-      kw: memory.kw?.length ? memory.kw.join(",") : undefined,
-      files: memory.files?.length ? memory.files.join(",") : undefined,
-      issue: memory.issue,
-      status: memory.status,
+      ...deletionFields(memory),
       reason: redactSecrets(reason),
     }),
   );

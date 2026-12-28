@@ -8,11 +8,12 @@
 // "[via import]" discount. Legacy audit lines without the metadata restore
 // exactly as before — that is the documented fallback.
 import { afterEach, beforeEach, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, readFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { deletionsFile } from "../../src/core/config/paths.ts";
 import { resetState } from "../../src/core/state.ts";
+import { selectRelevant } from "../../src/recall/relevant.ts";
 import {
   resetSessionScopes,
   resolveRepo,
@@ -98,6 +99,67 @@ async function seedQuarantinedRow(): Promise<string> {
   });
 }
 
+test.each(["timestamp", "identity", "changed content"])(
+  "restore checks audited guidance against code only for the original row (%s)",
+  async (mode) => {
+    const store = join(root, "memory");
+    mkdirSync(store, { recursive: true });
+    writeFileSync(join(store, "check.sh"), "exit 0\n");
+    writeFileSync(join(a, "pricing.ts"), "export const TAX_RATE = 0.08;");
+    const row = {
+      type: "context",
+      scope: "billing",
+      content: "The sales tax rate is 8.25%.",
+    };
+    const metadata = {
+      verify: "check.sh",
+      ref: "TAX_RATE",
+      claim: "0.0825",
+      klass: "spec" as const,
+    };
+    const ts = await appendMemory({
+      ...row,
+      ...metadata,
+      tags: ["user-guided"],
+      original: "Private quote fixture",
+    });
+    const v = await startAdminViewer();
+    expect(
+      (await post(v, "/api/delete", { ts, reason: "review" })).status,
+    ).toBe(200);
+    expect(readFileSync(deletionsFile(), "utf8")).not.toContain(
+      "Private quote fixture",
+    );
+    expect((await getData(v)).deleted?.[0]).not.toHaveProperty("verify");
+    const response = await post(v, "/api/restore-entry", {
+      ...row,
+      verify: "client.sh",
+      claim: "0.08",
+      klass: "behavior",
+      ref: "CLIENT",
+      ...(mode === "identity" ? {} : { ts }),
+      ...(mode === "changed content" ? { content: "Different guidance." } : {}),
+    });
+    expect(response.status).toBe(200);
+    const restored = (await loadAll()).filter(isActive).at(-1)!;
+    if (mode === "changed content") {
+      for (const field of Object.keys(metadata))
+        expect(restored[field as keyof Memory]).toBeUndefined();
+      return;
+    }
+    expect(restored).toMatchObject(metadata);
+    const selection = await selectRelevant(
+      "Repair deployment",
+      3,
+      [restored],
+      undefined,
+      undefined,
+      { guidedCap: 3, conflictCheck: true, repoDir: a },
+    );
+    expect(selection.block).toContain("CONFLICT (TAX_RATE)");
+  },
+);
+
 test("viewer delete audit preserves tags, keywords, issue and status", async () => {
   const ts = await seedQuarantinedRow();
   const v = await startAdminViewer();
@@ -121,6 +183,9 @@ test("memory_forget audit (logDeletion) preserves tags, keywords, issue and stat
       type: "context",
       scope: "customer",
       content: "Forgotten row.",
+      claim: "ghp_" + "x".repeat(36),
+      original: "Private quote fixture",
+      verify: "check.sh",
       issue: "SEC-05",
       tags: ["quarantine"],
       kw: ["leak"],
@@ -132,6 +197,9 @@ test("memory_forget audit (logDeletion) preserves tags, keywords, issue and stat
   );
   const audit = readFileSync(deletionsFile(), "utf8");
   expect(audit).toContain("tags=quarantine");
+  expect(audit).toContain("verify=check.sh");
+  expect(audit).not.toContain("claim=");
+  expect(audit).not.toContain("Private quote fixture");
   expect(audit).toContain("kw=leak");
   expect(audit).toContain("issue=SEC-05");
   expect(audit).toContain("status=settled");

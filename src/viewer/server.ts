@@ -31,7 +31,11 @@ import { LOCK_WRITE, withStoreLock } from "../store/lock.ts";
 import { listSnapshots, restoreSnapshot } from "../store/undo.ts";
 import { appendMemory } from "../store/files/append.ts";
 import { loadAll, memoryFiles } from "../store/files/load.ts";
-import { type MemoryStatus } from "../store/model/memory.ts";
+import {
+  type Memory,
+  type MemoryStatus,
+  normalizeConflictFields,
+} from "../store/model/memory.ts";
 import { parseLine } from "../core/logfmt/format.ts";
 import { readLines } from "../core/logfmt/read.ts";
 import { releaseQuarantinedMemory } from "./mutate.ts";
@@ -350,12 +354,32 @@ async function deletedRows(): Promise<Row[]> {
 // row's ts. The LAST matching line wins: a row edited then deleted has
 // its newest state last, and that is the state a restore re-adds. Audit lines
 // written before deletion metadata existed carry none — the documented fallback.
-async function deletionAuditFor(ts: string): Promise<DeletionMeta | undefined> {
-  let found: DeletionMeta | undefined;
+type RestoreMeta = DeletionMeta &
+  Pick<Memory, "verify" | "ref" | "claim" | "klass">;
+
+function restoreMeta(
+  f: NonNullable<ReturnType<typeof parseLine>>,
+): RestoreMeta {
+  return {
+    ...auditMeta(f),
+    ...normalizeConflictFields({ ref: f.ref, claim: f.claim, klass: f.klass }),
+    verify: typeof f.verify === "string" ? f.verify : undefined,
+  };
+}
+
+async function deletionAuditFor(
+  row: z.infer<typeof RestoreEntryBody>,
+): Promise<RestoreMeta | undefined> {
+  let found: RestoreMeta | undefined;
   for (const line of await readLines(deletionsFile())) {
     const f = parseLine(line);
-    if (!f || f.original_ts !== ts) continue;
-    found = auditMeta(f);
+    if (!f || f.original_ts !== row.ts) continue;
+    // Keep existing visibility protections on a changed replay, but never
+    // attach a different row's certificate or code claim to its new content.
+    found =
+      f.type === row.type && f.scope === row.scope && f.content === row.content
+        ? restoreMeta(f)
+        : auditMeta(f);
   }
   return found;
 }
@@ -371,13 +395,13 @@ async function deletionAuditByRow(
   type: string,
   scope: string,
   content: string,
-): Promise<DeletionMeta | undefined> {
-  let found: DeletionMeta | undefined;
+): Promise<RestoreMeta | undefined> {
+  let found: RestoreMeta | undefined;
   for (const line of await readLines(deletionsFile())) {
     const f = parseLine(line);
     if (!f || f.type !== type || f.scope !== scope || f.content !== content)
       continue;
-    found = auditMeta(f);
+    found = restoreMeta(f);
   }
   return found;
 }
@@ -658,23 +682,13 @@ async function restoreEntryRoute(
   // fallback (no metadata) survives only for rows the audit
   // does not carry at all — a legacy record, not a legacy request.
   const src =
-    (body.ts && (await deletionAuditFor(body.ts))) ||
+    (body.ts && (await deletionAuditFor(body))) ||
     (await deletionAuditByRow(body.type, body.scope, body.content));
   const t = await appendMemory({
     type: body.type,
     scope: body.scope,
     content: body.content,
-    ...(src
-      ? {
-          tags: src.tags,
-          kw: src.kw,
-          files: src.files,
-          issue: src.issue,
-          status: src.status,
-          repo: src.repo,
-          repoPath: src.repoPath,
-        }
-      : { repo: body.repo, repoPath: body.repoPath }),
+    ...(src ?? { repo: body.repo, repoPath: body.repoPath }),
   });
   return json({ restored: t });
 }
