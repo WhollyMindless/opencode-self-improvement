@@ -1,5 +1,5 @@
 // Disposal awaits admitted work; request deadlines protect against hung hosts.
-import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
+import { afterEach, beforeEach, expect, spyOn, test, vi } from "bun:test";
 import {
   existsSync,
   mkdirSync,
@@ -11,19 +11,22 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setImmediate } from "node:timers/promises";
+import * as seats from "../../src/capture/seat-gate.ts";
 import * as requests from "../../src/capture/request.ts";
 import * as logfmt from "../../src/core/logfmt/publish.ts";
 import { type Fields, parseLine } from "../../src/core/logfmt/format.ts";
 import { resetState } from "../../src/core/state.ts";
 import { evidenceDir } from "../../src/core/config/paths.ts";
 import { setRepoScope } from "../../src/identity/repokey.ts";
-import { resetCaptureCooldowns } from "../../src/index.ts";
+import {
+  resetCaptureCooldowns,
+  resetCaptureRefusals,
+} from "../../src/runtime/capture.ts";
 import { loadAll } from "../../src/store/files/load.ts";
 import { isActive } from "../../src/store/model/predicates.ts";
 import { safeErrorMessage } from "../../src/telemetry/record.ts";
 import { type LoadedPlugin, loadPlugin } from "../harness.ts";
 import { holdCaptureDeadline } from "../helpers/capture-deadline.ts";
-import { sleep } from "../helpers/logfmt.ts";
 import { removeStore } from "../helpers/remove-store.ts";
 import { waitFor } from "../helpers/wait-for.ts";
 
@@ -37,6 +40,7 @@ beforeEach(() => {
   mkdirSync(join(root, "repo"), { recursive: true });
   resetState();
   resetCaptureCooldowns();
+  resetCaptureRefusals();
   setRepoScope(null);
 });
 
@@ -45,6 +49,7 @@ afterEach(async () => {
   plugin = undefined;
   resetState();
   resetCaptureCooldowns();
+  resetCaptureRefusals();
   setRepoScope(null);
   delete process.env.OPENCODE_MEMORY_DIR;
   delete process.env.OPENCODE_COMMANDS_DIR;
@@ -250,8 +255,10 @@ test("request timeout during compaction prevents late answers reaching the write
     // Catch an attempted append even if its filesystem work is still pending.
     append.mockClear();
     park.release();
-    await sleep(100);
-    expect(answered).toBe(true);
+    await waitFor(() => answered, {
+      message: "late compaction reply to reach the adapter",
+    });
+    await setImmediate();
     expect(loaded.capture.generate.calls).toHaveLength(1);
     expect(await capturedRows()).toEqual([]);
     expect(append).not.toHaveBeenCalled();
@@ -364,24 +371,75 @@ test("request timeout during the context read prevents generation and late recei
     captureRequestTimeoutMs: 1000,
   });
   plugin = loaded;
-  loaded.capture.context.messages = thickMessages();
   const park = parked();
-  loaded.capture.context.park = park.promise;
+  let returned = false;
+  loaded.capture.context = {
+    calls: [],
+    park: park.promise,
+    get messages() {
+      returned = true;
+      return thickMessages();
+    },
+  };
   loaded.capture.generate.response = "[]";
-  await waitFor(() => loaded.capture.events.subscribeCalls === 2);
-  loaded.capture.events.push({
-    type: "session.execution.succeeded",
-    data: { sessionID: "ses-ctx-dead" },
-  });
-  await waitFor(() => loaded.capture.context.calls.length === 1);
-
-  await loaded.cleanup();
-  const mark = evidenceBytes(); // the disposal bound, in bytes
-  park.release(); // the context read resolves AFTER disposal
-  await sleep(100);
-
-  expect(loaded.capture.generate.calls.length).toBe(0);
-  expect(appendedSince(mark)).toBe("");
+  const deadline = holdCaptureDeadline(1000);
+  const admit = spyOn(seats, "admitCaptureSeat");
+  const append = spyOn(logfmt, "appendLog");
+  try {
+    await waitFor(() => loaded.capture.events.subscribeCalls === 2);
+    loaded.capture.events.push({
+      type: "session.execution.succeeded",
+      data: { sessionID: "ses-ctx-dead" },
+    });
+    await waitFor(() => loaded.capture.context.calls.length === 1, {
+      message: "context read to start",
+    });
+    let disposed = false;
+    const cleanup = Promise.resolve(loaded.cleanup()).then(() => {
+      disposed = true;
+      append.mockClear();
+      return evidenceBytes();
+    });
+    void cleanup.catch(() => {
+      disposed = true;
+    });
+    await setImmediate();
+    expect(disposed).toBe(false);
+    deadline.expire();
+    await waitFor(() => disposed, {
+      message: "cleanup after context read expiry",
+    });
+    const mark = await cleanup;
+    const lines = parseEvidence(mark.toString("utf8"));
+    expect(
+      lines.filter(
+        (l) => l.ev === "auto_capture_start" || l.ev === "auto_capture_finish",
+      ),
+    ).toEqual([]);
+    expect(
+      lines
+        .filter(
+          (l) =>
+            l.ev === "auto_capture_refused" && l.session === "ses-ctx-dead",
+        )
+        .map((l) => l.reason),
+    ).toEqual(["request_timeout"]);
+    expect(returned).toBe(false);
+    park.release();
+    await waitFor(() => returned, {
+      message: "context to return after disposal",
+    });
+    await setImmediate();
+    expect(admit).not.toHaveBeenCalled();
+    expect(loaded.capture.generate.calls.length).toBe(0);
+    expect(append).not.toHaveBeenCalled();
+    expect(appendedSince(mark)).toBe("");
+  } finally {
+    admit.mockRestore();
+    append.mockRestore();
+    deadline.restore();
+    park.release();
+  }
 });
 
 async function checkLateRejection(trigger: "compaction" | "idle", sid: string) {
@@ -461,11 +519,11 @@ async function checkLateRejection(trigger: "compaction" | "idle", sid: string) {
         .map((l) => l.reason),
     ).toEqual(["request_timeout"]);
 
-    // Keep the observation window for delayed writes. Also catch a receipt
-    // started after disposal whose file append has not completed yet.
     park.release();
-    await sleep(100);
-    expect(rejected).toBe(true);
+    await waitFor(() => rejected, {
+      message: `late ${trigger} rejection to reach the adapter`,
+    });
+    await setImmediate();
     expect(loaded.capture.generate.calls).toHaveLength(1);
     expect(await capturedRows()).toEqual([]);
     expect(append).not.toHaveBeenCalled();
@@ -546,34 +604,62 @@ test("cleanup awaits a slow unanswered capture beyond both former teardown bound
   const park = parked();
   loaded.capture.generate.park = park.promise;
   loaded.capture.generate.response = CANDIDATE;
-  await loaded.sessionHooks.compaction?.({
-    sessionID: sid,
-    system: [],
-    messages: thickMessages(),
-  });
-  await waitFor(() => loaded.capture.generate.calls.length === 1);
-  let disposed = false;
-  const cleanup = Promise.resolve(loaded.cleanup()).then(() => {
-    disposed = true;
-  });
+  const deadline = holdCaptureDeadline(10_000);
   try {
-    await sleep(1700);
-    expect(disposed).toBe(false);
+    let cleanup: Promise<void>;
+    await loaded.sessionHooks.compaction?.({
+      sessionID: sid,
+      system: [],
+      messages: thickMessages(),
+    });
+    await waitFor(() => loaded.capture.generate.calls.length === 1, {
+      message: "unanswered compaction to reach the model",
+    });
+    let disposed = false;
+    // Advance only teardown timers. Keep the original request parked and
+    // restore the real clock before allowing the gate to write.
+    vi.useFakeTimers({ now: Date.now() });
+    try {
+      cleanup = Promise.resolve(loaded.cleanup());
+      const settled = () => {
+        disposed = true;
+      };
+      void cleanup.then(settled, settled);
+      await setImmediate();
+      // Yield between the former settle and drain bounds so a chained
+      // teardown timer also gets a chance to fire.
+      for (const step of [500, 500, 500, 200]) {
+        vi.advanceTimersByTime(step);
+        await setImmediate();
+      }
+      expect(disposed).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
+    const append = spyOn(logfmt, "appendLog");
+    try {
+      park.release();
+      await cleanup;
+      const mark = evidenceBytes();
+      expect(
+        parseEvidence(mark.toString("utf8"))
+          .filter((l) => l.ev === "auto_capture_finish")
+          .map((l) => l.reason),
+      ).toEqual(["completed"]);
+      append.mockClear();
+      await setImmediate();
+      expect(append).not.toHaveBeenCalled();
+      expect(appendedSince(mark)).toBe("");
+    } finally {
+      append.mockRestore();
+    }
   } finally {
     park.release();
-    await cleanup;
+    deadline.restore();
   }
   expect((await capturedRows()).map((r) => r.content)).toEqual([
     "The nightly archive job keeps fourteen days of tarballs.",
   ]);
-  expect(
-    ownEvidenceLog()
-      .filter((l) => l.ev === "auto_capture_finish")
-      .map((l) => l.reason),
-  ).toEqual(["completed"]);
-  const mark = evidenceBytes();
-  await sleep(50);
-  expect(appendedSince(mark)).toBe("");
 });
 
 test("dispose of an idle instance completes when the store root becomes refused", async () => {
