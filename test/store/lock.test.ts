@@ -463,7 +463,7 @@ describe("broken lock database", () => {
     const file = join(root, "a.logfmt");
     mkdirSync(lockDatabaseFor(file));
     let ran = false;
-    const { result, retries } = await driveLock(() =>
+    const { result, timerSteps } = await driveLock(() =>
       withStoreLock(
         file,
         async () => {
@@ -473,7 +473,7 @@ describe("broken lock database", () => {
       ),
     );
     expect(ran).toBe(false);
-    expect(retries).toBe(0);
+    expect(timerSteps).toBe(0);
     if (!("error" in result))
       throw new Error("expected a failed database open");
     const message = result.error;
@@ -524,7 +524,7 @@ describe("broken lock database", () => {
           Date.now = () => wall() - 3000;
         },
       );
-      expect(refused.retries).toBeGreaterThan(0);
+      expect(refused.timerSteps).toBeGreaterThan(0);
       expect(refused.result).toEqual({ error: expect.stringMatching(/busy/) });
       expect(Date.now()).toBeLessThan(wall() - 2000);
       Date.now = wall;
@@ -689,9 +689,8 @@ describe.skipIf(process.platform !== "win32")(
   () => {
     test("fails fast with the real error and never runs the writer", async () => {
       // A directory we cannot create files in is NOT a contention case: there is
-      // no holder to wait for, so the failure must surface in tens of ms — not
-      // decay into the budget timeout, whose "proceed" would run the write with
-      // no lock anywhere. Emit starts too: an outer timeout can kill the worker
+      // no holder to wait for, so the failure must surface without retries or
+      // an unlocked write. Emit starts too: an outer timeout can kill the worker
       // before a phase finishes. Log phase names/durations only, never usernames
       // or temp paths.
       const startPhase = (phase: string) => {
@@ -767,7 +766,7 @@ describe.skipIf(process.platform !== "win32")(
         }
         let ran = false;
         const endLock = startPhase("lock");
-        const { result, retries } = await driveLock(() =>
+        const { result, timerSteps } = await driveLock(() =>
           withStoreLock(
             file,
             async () => {
@@ -778,7 +777,7 @@ describe.skipIf(process.platform !== "win32")(
           ),
         ).finally(endLock);
         expect(ran).toBe(false);
-        expect(retries).toBe(0);
+        expect(timerSteps).toBe(0);
         if (!("error" in result)) throw new Error("expected a denied open");
         const message = result.error;
         // SQLite flattens a refused open to its own code, so the assertion names

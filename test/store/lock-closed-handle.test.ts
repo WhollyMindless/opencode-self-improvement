@@ -122,12 +122,12 @@ describe("closed lock handle", () => {
     // repairable. Someone else holding the lock is not a broken connection:
     // waiting is the only correct answer, and waiting past the budget is a
     // refusal the caller hears — never a section that ran unlocked.
-    const file = join(tmp(), "busy.logfmt");
+    const file = join(tmp(), "contended.logfmt");
     const holder = await childHolder(file);
     const events: string[] = [];
     let ran = 0;
     try {
-      const { result, retries, waited } = await driveLock(() =>
+      const { result, timerSteps, waited } = await driveLock(() =>
         withStoreLock(
           file,
           async () => {
@@ -137,10 +137,10 @@ describe("closed lock handle", () => {
           { timeoutMs: 250, onEvent: (event) => events.push(event) },
         ),
       );
-      expect(retries).toBeGreaterThan(0);
+      expect(timerSteps).toBeGreaterThan(0);
       expect(waited).toBe(250);
       if (!("error" in result)) throw new Error("expected a lock refusal");
-      expect(result.error).toMatch(/busy/);
+      expect(result.error).toContain("memory store is busy");
       expect(result.error).not.toMatch(
         /database is not open|store lock unavailable/,
       );
@@ -211,7 +211,7 @@ describe("closed lock handle", () => {
     const holder = await childHolder(file);
     let message: string;
     try {
-      const { result, retries } = await driveLock(
+      const { result, timerSteps } = await driveLock(
         () =>
           withStoreLock(
             file,
@@ -228,7 +228,7 @@ describe("closed lock handle", () => {
           closeAllLockDatabases();
         },
       );
-      expect(retries).toBe(1);
+      expect(timerSteps).toBe(1);
       if (!("error" in result)) throw new Error("expected a failed reopen");
       message = result.error;
     } finally {
