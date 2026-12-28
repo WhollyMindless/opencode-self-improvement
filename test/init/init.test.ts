@@ -9,7 +9,6 @@ import {
   describe,
   expect,
   setSystemTime,
-  spyOn,
   test,
 } from "bun:test";
 import {
@@ -21,16 +20,16 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { snapshotDir } from "../../src/core/config/paths.ts";
 import { resetState } from "../../src/core/state.ts";
 import { runWriteGate } from "../../src/gate/gate.ts";
 import { detectScripts } from "../../src/init/detect.ts";
 import { formatInit } from "../../src/init/format.ts";
 import { type InitSummary, runInit } from "../../src/init/run.ts";
-import { stampDir } from "../../src/init/stamp.ts";
+import { stampDir, stampKey } from "../../src/init/stamp.ts";
 import { selectRelevant } from "../../src/recall/relevant.ts";
 import { appendMemory } from "../../src/store/files/append.ts";
 import { loadAll } from "../../src/store/files/load.ts";
-import * as supersede from "../../src/store/files/supersede.ts";
 import { isActive, isInjectable } from "../../src/store/model/predicates.ts";
 import { record } from "../../src/telemetry/record.ts";
 import { loadPlugin } from "../harness.ts";
@@ -537,15 +536,24 @@ describe("legacy init-stamp rows are inert, and a migration reports what it did"
     expect(stamp.head).toBe("-");
   });
 
-  // A file in the directory slot blocks mkdir even as root or on Windows,
-  // where a read-only directory mode may still allow the stamp write.
+  // A directory at the stamp file path blocks publication even
+  // as root or on Windows, where chmod may still allow a write.
+  function blockStampFile() {
+    const name = `${stampKey(fixture)}.json`;
+    mkdirSync(join(stampDir(), name), { recursive: true });
+    return name;
+  }
+
   test("a migration whose file write fails is reported, not claimed", async () => {
     await legacyStamp("Init stamp: repo=repo, head=-, scripts=2");
-    writeFileSync(stampDir(), "blocked");
+    const blocked = blockStampFile();
     const s = await runInit({ liveRoot: fixture });
     expect(s.stampError).toBeTruthy();
     expect(s.skipped).toBe(true);
-    expect(readFileSync(stampDir(), "utf8")).toBe("blocked");
+    expect(
+      readdirSync(stampDir()).filter((name) => name.endsWith(".json")),
+    ).toEqual([blocked]);
+    expect(readdirSync(join(stampDir(), blocked))).toEqual([]);
     const out = formatInit(s);
     expect(out).toInclude("stamp NOT recorded");
     expect(out).toContain("the copy to the stamp file failed");
@@ -555,38 +563,36 @@ describe("legacy init-stamp rows are inert, and a migration reports what it did"
 
   test("a retirement that does not land is reported, and the migration survives", async () => {
     const ts = await legacyStamp("Init stamp: repo=repo, head=-, scripts=2");
-    const retire = spyOn(supersede, "markSuperseded").mockRejectedValueOnce(
-      new Error("retirement write refused"),
-    );
-    try {
-      const s = await runInit({ liveRoot: fixture });
-      expect(retire).toHaveBeenCalledTimes(1);
-      expect(retire.mock.calls[0][0]).toBe(ts);
-      expect(s.stampRetireError).toContain("retirement write refused");
-      expect(s.skipped).toBe(true);
-      expect(s.stampError).toBeUndefined();
-      const files = readdirSync(stampDir());
-      expect(files).toHaveLength(1);
-      expect(
-        JSON.parse(readFileSync(join(stampDir(), files[0]), "utf8")).ts,
-      ).toBe(ts);
-      const out = formatInit(s);
-      expect(out).toContain("Already initialized");
-      expect(out).toContain("Legacy stamp row NOT retired");
-      expect(out).toContain(ts);
-    } finally {
-      retire.mockRestore();
-    }
+    // Retirement must snapshot the day file before rewriting it. Block
+    // just that directory, leaving the stamp itself writable.
+    writeFileSync(snapshotDir(), "blocked");
+    const s = await runInit({ liveRoot: fixture });
+    expect(s.stampRetireError).toContain(ts);
+    const row = (await loadAll()).find((m) => m.ts === ts);
+    expect(row && isActive(row)).toBe(true);
+    expect(s.skipped).toBe(true);
+    expect(s.stampError).toBeUndefined();
+    const files = readdirSync(stampDir());
+    expect(files).toHaveLength(1);
+    expect(
+      JSON.parse(readFileSync(join(stampDir(), files[0]), "utf8")).ts,
+    ).toBe(ts);
+    const out = formatInit(s);
+    expect(out).toContain("Already initialized");
+    expect(out).toContain("Legacy stamp row NOT retired");
+    expect(out).toContain(ts);
   });
 
   test("a stamp write failure on the run path is reported (#374 claim 6)", async () => {
-    mkdirSync(memoryDir, { recursive: true });
-    writeFileSync(stampDir(), "blocked");
+    const blocked = blockStampFile();
     const s = await runInit({ liveRoot: fixture });
     expect(s.stampError).toBeTruthy();
     expect(s.skipped).toBe(false);
     expect(s.written).toBe(2);
-    expect(readFileSync(stampDir(), "utf8")).toBe("blocked");
+    expect(
+      readdirSync(stampDir()).filter((name) => name.endsWith(".json")),
+    ).toEqual([blocked]);
+    expect(readdirSync(join(stampDir(), blocked))).toEqual([]);
     const out = formatInit(s);
     expect(out).toInclude("stamp NOT recorded");
     expect(out).toContain("init will run again");
