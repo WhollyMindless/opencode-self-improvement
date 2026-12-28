@@ -1148,14 +1148,23 @@ describe("auto-capture end-to-end (turn end -> gate)", () => {
       type: "session.execution.succeeded",
       data: { sessionID: "ses-late" },
     });
-    await waitFor(() =>
-      evidence().some((l) => l.ev === "auto_capture_promoted"),
+    // The promotion receipt precedes refreshAll. The scan for this pass
+    // follows the awaited refresh of every tracked epoch.
+    await waitFor(
+      () =>
+        evidence().some(
+          (l) => l.ev === "auto_capture_scan" && l.session === "ses-late",
+        ),
+      { message: "ses-late did not finish scanning after guided promotion" },
     );
-    // Guided promotion calls refreshAll, which recomputes every tracked epoch.
-    // Under isolation the promoted row is foreign to the observer, so its frozen
-    // bytes ride and NO epoch_recompute lands for it: the row is pulled, not
-    // pushed. Give a wrong recompute a beat to land, then assert none did.
-    await sleep(250);
+    expect(
+      evidence().some(
+        (l) =>
+          l.ev === "auto_capture_promoted" &&
+          l.session === "ses-late" &&
+          String(l.guided) === "true",
+      ),
+    ).toBe(true);
     const moved = evidence().find(
       (l) =>
         l.ev === "epoch_recompute" &&
