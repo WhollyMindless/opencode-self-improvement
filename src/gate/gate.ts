@@ -421,51 +421,38 @@ export async function runWriteGate(
     fields: Record<string, unknown> = {},
     includeContext = true,
   ) => record(ev, fields, includeContext, ctx.sessionID, evidenceContext);
-  const recBlocked = (
-    gate: number,
+  const refuse = async (
     reason: string,
     flags: string[],
-    chain?: string,
-  ) =>
-    recordWriteBlocked(
-      gate,
+    hint: string | undefined,
+  ): Promise<GateOutcome> => {
+    await recordWriteBlocked(
+      4,
       reason,
       flags,
       chain,
       ctx.sessionID,
       evidenceContext,
     );
+    return { action: "blocked", reason, chain, hint };
+  };
 
   // Size/type floor BEFORE any scanning: gate analysis regexes
   // over megabyte content backtrack super-linearly and freeze the service
   // event loop (100KB write = 6s, 2MB = never returned).
   if (typeof candidate.content !== "string") {
-    await recBlocked(
-      4,
+    return refuse(
       "invalid_content",
       [`content_type=${typeof candidate.content}`],
-      chain,
+      "content must be a string.",
     );
-    return {
-      action: "blocked",
-      reason: "invalid_content",
-      chain,
-      hint: "content must be a string.",
-    };
   }
   if (candidate.content.length > MAX_CONTENT_CHARS) {
-    await recBlocked(
-      4,
+    return refuse(
       "content_too_long",
       [`len=${candidate.content.length}`, `max=${MAX_CONTENT_CHARS}`],
-      chain,
+      `content is ${candidate.content.length} chars (max ${MAX_CONTENT_CHARS}). Distill the memory to its durable core and retry.`,
     );
-    return {
-      action: "blocked",
-      reason: "content_too_long",
-      chain,
-      hint: `content is ${candidate.content.length} chars (max ${MAX_CONTENT_CHARS}). Distill the memory to its durable core and retry.`,
-    };
   }
 
   const badMetadata: string[] = (
@@ -509,18 +496,11 @@ export async function runWriteGate(
     badMetadata.push("files");
   }
   if (badMetadata.length) {
-    await recBlocked(
-      4,
+    return refuse(
       "invalid_metadata",
       [`fields=${badMetadata.join(",")}`],
-      chain,
+      `${badMetadata.join(", ")} must not contain control characters.`,
     );
-    return {
-      action: "blocked",
-      reason: "invalid_metadata",
-      chain,
-      hint: `${badMetadata.join(", ")} must not contain control characters.`,
-    };
   }
 
   const credentialMetadata = [
@@ -533,18 +513,11 @@ export async function runWriteGate(
     containsSecret(candidate.claim) ? "claim" : undefined,
   ].filter((field): field is string => field !== undefined);
   if (credentialMetadata.length) {
-    await recBlocked(
-      4,
+    return refuse(
       "credential_in_metadata",
       credentialMetadata.map((field) => `field=${field}`),
-      chain,
+      `Credential-shaped value in ${credentialMetadata.join(", ")}; remove it and retry. Only memory content is redacted automatically.`,
     );
-    return {
-      action: "blocked",
-      reason: "credential_in_metadata",
-      chain,
-      hint: `Credential-shaped value in ${credentialMetadata.join(", ")}; remove it and retry. Only memory content is redacted automatically.`,
-    };
   }
 
   // The capture convention, enforced: a `learning`/`blocker` row must
@@ -577,13 +550,11 @@ export async function runWriteGate(
     ) &&
     !repair
   ) {
-    await recBlocked(4, "symptom_missing", [`type=${candidate.type}`], chain);
-    return {
-      action: "blocked",
-      reason: "symptom_missing",
-      chain,
-      hint: 'learning/blocker rows must open with the observable trigger: "When <symptom>: <fact>" (#419). Name the failing command, the error text, or the wrong number — the trigger clause must stay under 160 characters — or write the row as context/decision if it is not trigger-keyed.',
-    };
+    return refuse(
+      "symptom_missing",
+      [`type=${candidate.type}`],
+      'learning/blocker rows must open with the observable trigger: "When <symptom>: <fact>" (#419). Name the failing command, the error text, or the wrong number — the trigger clause must stay under 160 characters — or write the row as context/decision if it is not trigger-keyed.',
+    );
   }
 
   // Order-shape enforcement: auto-captured rows record what was
@@ -610,18 +581,11 @@ export async function runWriteGate(
   ) {
     const shape = orderShapeOf(candidate.content);
     if (shape !== null && !repair) {
-      await recBlocked(
-        4,
+      return refuse(
         "auto_capture_order",
         [`type=${candidate.type}`, `pattern=${shape}`],
-        chain,
+        "Auto-capture rows record what was observed, not what to do (#679): drop the verdict about how to fix or scope the work, and name the failing input, the error text, or the wrong number instead. If the user actually stated this rule, its guided provenance was stripped upstream (the mined text held no user turn) and cannot be re-attested at the gate — capture it in a pass that sees the user turn, or store it by hand as a preference.",
       );
-      return {
-        action: "blocked",
-        reason: "auto_capture_order",
-        chain,
-        hint: "Auto-capture rows record what was observed, not what to do (#679): drop the verdict about how to fix or scope the work, and name the failing input, the error text, or the wrong number instead. If the user actually stated this rule, its guided provenance was stripped upstream (the mined text held no user turn) and cannot be re-attested at the gate — capture it in a pass that sees the user turn, or store it by hand as a preference.",
-      };
     }
   }
 
@@ -710,8 +674,28 @@ export async function runWriteGate(
   });
 
   let supersededTs: string | undefined;
-  const driftPlan: { s: StaleRef; target: string; fields: SupersedeFields }[] =
-    [];
+  type Retirement = { ts: string; fields: SupersedeFields };
+  const retire = async (plan: Retirement[]) => {
+    // The batch fills the durable ledger before any evidence is written.
+    // A concurrent writer owns any retirement the batch skipped.
+    const { marked } = await markManySupersededReport(plan, ctx.durable);
+    const retired = new Set(marked);
+    for (const { ts, fields } of plan) {
+      if (!retired.has(ts)) continue;
+      const { superseded_by: target, ...details } = fields;
+      // Drift reports its last match. Later batches keep the first pointer set.
+      if (details.reason === "drift" || !supersededTs) supersededTs = ts;
+      await rec("superseded_by", {
+        gate: 2,
+        mem: ts,
+        target,
+        ...details,
+        chain,
+      });
+    }
+  };
+
+  const driftPlan: Retirement[] = [];
   for (const s of stale) {
     await rec("ref_stale", {
       gate: 2,
@@ -746,8 +730,7 @@ export async function runWriteGate(
     )
       continue;
     driftPlan.push({
-      s,
-      target,
+      ts: s.memory.ts,
       fields: {
         superseded_by: target,
         reason: "drift",
@@ -762,32 +745,7 @@ export async function runWriteGate(
     // it: the batch's pointer names this write's outcome, and the write leaves
     // no durable successor behind. The scan and its audit lines above stay —
     // what the run-scoped write refuses is the retirement, not the reading.
-    const { marked } = await markManySupersededReport(
-      driftPlan.map((p) => ({ ts: p.s.memory.ts, fields: p.fields })),
-      ctx.durable,
-    );
-    // the audit trail names only rows THIS call retired. A row the
-    // batch skipped (retired out of band between the scan and the publish)
-    // belongs to the other session's chain and reason; recording it here
-    // would attribute that retirement to this write — the same rule the
-    // durable ledger pins.
-    const retired = new Set(marked);
-    // Ledger BEFORE the audit lines: what is on disk now stays on disk no
-    // matter what the record loop below does.
-    for (const p of driftPlan) {
-      if (!retired.has(p.s.memory.ts)) continue;
-      supersededTs = p.s.memory.ts;
-      await rec("superseded_by", {
-        gate: 2,
-        mem: p.s.memory.ts,
-        target: p.target,
-        reason: "drift",
-        symbol: p.s.symbol,
-        from: p.s.from,
-        to: p.s.to,
-        chain,
-      });
-    }
+    await retire(driftPlan);
   }
 
   if (canon) {
@@ -832,7 +790,7 @@ export async function runWriteGate(
     // drift batch skips it: a fact that dies with its session cannot be the
     // authority that retires a row living past it.
     if (canonPlan.length > 0 && candidate.session !== true) {
-      const { marked: canonMarked } = await markManySupersededReport(
+      await retire(
         canonPlan.map((p) => ({
           ts: p.ts,
           fields: {
@@ -843,25 +801,7 @@ export async function runWriteGate(
             to: canon.entry.value,
           },
         })),
-        ctx.durable,
       );
-      // same attribution rule as the drift batch above — evidence and
-      // promoted.supersedes name only the rows this call actually retired.
-      const canonRetired = new Set(canonMarked);
-      for (const p of canonPlan) {
-        if (!canonRetired.has(p.ts)) continue;
-        if (!supersededTs) supersededTs = p.ts;
-        await rec("superseded_by", {
-          gate: 2,
-          mem: p.ts,
-          target,
-          reason: "canonical",
-          entity: canon.entry.entity,
-          from: p.from,
-          to: canon.entry.value,
-          chain,
-        });
-      }
     }
   }
 
@@ -907,9 +847,7 @@ export async function runWriteGate(
     (writeAt.ok ? (writeAt.scope?.key ?? "global") : undefined);
   // A durable user-stated write carries the user's explicit save; a
   // session-scoped one stores no row and never protects anything.
-  const statedDurable =
-    candidate.tags?.includes(USER_STATED_TAG) === true &&
-    candidate.session !== true;
+  const statedDurable = statedCandidate && candidate.session !== true;
   let exact = exactPoll.find(exactPred);
   if (statedDurable && destination !== undefined && exact) {
     // Match duplicates in the write's own destination first: a twin in
@@ -1083,12 +1021,14 @@ export async function runWriteGate(
   // guess filed as `preference`/`decision` still faces the grounding rule.
   // An empty scope is still ambiguous: that is a findability defect, not a
   // grounding one.
-  const userIntent = candidate.tags?.includes(USER_STATED_TAG) === true;
   const ambiguous =
     !ctx.trusted &&
     !canon &&
     (candidate.scope === "" ||
-      (!userIntent && !planningObject && g1.refs === 0 && !behaviorGrounded));
+      (!statedCandidate &&
+        !planningObject &&
+        g1.refs === 0 &&
+        !behaviorGrounded));
 
   let blockReason: string | undefined;
   let blockFlags: string[] = [];
@@ -1172,7 +1112,7 @@ export async function runWriteGate(
   }
 
   if (blockReason) {
-    await recBlocked(4, blockReason, blockFlags, chain);
+    const refusal = await refuse(blockReason, blockFlags, hint);
     if (blockReason === "superseded_overlap" && overlapMatch) {
       const newest = scopeMems[scopeMems.length - 1] ?? overlapMatch;
       // Advisory, not actionable: the incoming candidate was never persisted,
@@ -1188,7 +1128,7 @@ export async function runWriteGate(
         chain,
       });
     }
-    return { action: "blocked", reason: blockReason, chain, hint };
+    return refusal;
   }
 
   if (collapseMatch) {
@@ -1205,8 +1145,7 @@ export async function runWriteGate(
     // user-stated write (the collapse is skipped above, so the write lands
     // in its own destination instead).
     if (
-      candidate.tags?.includes(USER_STATED_TAG) === true &&
-      candidate.session !== true &&
+      statedDurable &&
       destination !== undefined &&
       (collapseMatch.repo ?? "global") === destination &&
       !collapseMatch.tags?.includes(USER_STATED_TAG)
@@ -1248,15 +1187,12 @@ export async function runWriteGate(
     // row at all. The two flags contradict, and guessing which one the author
     // meant is worse than asking.
     if (candidate.repo === "global") {
-      await recBlocked(4, "session_scoped_global", [], chain);
-      return {
-        action: "blocked",
-        reason: "session_scoped_global",
-        chain,
-        hint:
-          "global promises a durable row visible in every repo; a " +
+      return refuse(
+        "session_scoped_global",
+        [],
+        "global promises a durable row visible in every repo; a " +
           "session-scoped write stores nothing. Drop one of the two flags.",
-      };
+      );
     }
     // No controller to hand the fact to, or no session to hold it for: fail
     // closed. Promoting instead would be exactly the durable write the author
@@ -1266,16 +1202,13 @@ export async function runWriteGate(
         ? ctx.sessionID
         : undefined;
     if (!laneSid || !ctx.sessionFacts) {
-      await recBlocked(4, "session_lane_unavailable", [], chain);
-      return {
-        action: "blocked",
-        reason: "session_lane_unavailable",
-        chain,
-        hint:
-          "A session-scoped write needs a live session held by the injection " +
+      return refuse(
+        "session_lane_unavailable",
+        [],
+        "A session-scoped write needs a live session held by the injection " +
           "controller. Retry without the session flag to store the fact " +
           "durably.",
-      };
+      );
     }
     // The fact dies; its recording does not. This line is the durable half:
     // the incoming text, addressed by nothing, visible to memory_evidence.
@@ -1354,7 +1287,7 @@ export async function runWriteGate(
     // (the attribution rule above) — a row retired out-of-band belongs to the
     // other session's chain.
     if (conflictPlan.length > 0) {
-      const { marked } = await markManySupersededReport(
+      await retire(
         conflictPlan.map((c) => ({
           ts: c.ts,
           fields: {
@@ -1365,23 +1298,7 @@ export async function runWriteGate(
             to: c.to,
           },
         })),
-        ctx.durable,
       );
-      const retired = new Set(marked);
-      for (const c of conflictPlan) {
-        if (!retired.has(c.ts)) continue;
-        if (!supersededTs) supersededTs = c.ts;
-        await rec("superseded_by", {
-          gate: 2,
-          mem: c.ts,
-          target: ts,
-          reason: "numeric_conflict",
-          symbol: c.symbol,
-          from: c.from,
-          to: c.to,
-          chain,
-        });
-      }
     }
     await rec("write_promoted", {
       gate: 4,
