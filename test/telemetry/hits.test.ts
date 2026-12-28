@@ -5,7 +5,9 @@
 // has never seen, and the qualifier the surfaces must carry when the ledger
 // is too young to call anything "never retrieved".
 import { Database } from "bun:sqlite";
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
+import * as fs from "node:fs/promises";
+import { driveLock } from "../helpers/drive-lock.ts";
 import {
   closeSync,
   mkdirSync,
@@ -151,9 +153,12 @@ describe("the ledger line", () => {
     try {
       db.run("PRAGMA journal_mode = WAL");
       db.run("BEGIN IMMEDIATE");
-      const start = performance.now();
-      expect(await receipt("held")).toBe(false);
-      expect(performance.now() - start).toBeLessThan(1000);
+      const { result, waited, timerSteps } = await driveLock(() =>
+        receipt("held"),
+      );
+      expect(result).toEqual({ value: false });
+      expect(timerSteps).toBeGreaterThan(0);
+      expect(waited).toBe(50);
       expect((await readRides()).length).toBe(0);
     } finally {
       db.close();
@@ -639,7 +644,7 @@ describe.skipIf(process.platform !== "win32")(
       const original = "ev=padding filler=" + "x".repeat(2_100_000) + "\n";
       writeFileSync(hitsFile(), original);
       const fd = openSync(hitsFile(), "r");
-      const started = performance.now();
+      const renames = spyOn(fs, "rename");
       try {
         const now = Date.now();
         expect(
@@ -654,9 +659,12 @@ describe.skipIf(process.platform !== "win32")(
             { lockWaitMs: 50, observedAt: now },
           ),
         ).toBe(false);
-        expect(performance.now() - started).toBeLessThan(800);
+        expect(
+          renames.mock.calls.filter(([, dest]) => dest === hitsFile()),
+        ).toHaveLength(1);
         expect(ledgerText()).toBe(original);
       } finally {
+        renames.mockRestore();
         closeSync(fd);
       }
       const now = Date.now() + 10000;
