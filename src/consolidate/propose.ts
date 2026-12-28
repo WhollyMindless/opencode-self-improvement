@@ -30,6 +30,7 @@ import { createHash } from "node:crypto";
 import {
   MAX_KEYWORDS,
   type Memory,
+  normalizeFiles,
   normalizeKeywords,
 } from "../store/model/memory.ts";
 import type { UseSignal } from "../telemetry/ledger.ts";
@@ -268,13 +269,14 @@ export interface MergePlan {
   reasons: string[];
 }
 
-/** One printed resolution step. Replay and persistence use the same keyword budget. */
+/** Replay and persistence share the survivor-first keyword and file budgets. */
 export function absorbAliases(survivor: Memory, loser: Memory): Memory {
   const have = new Set(
     words(`${survivor.content} ${(survivor.kw ?? []).join(" ")}`),
   );
   return {
     ...survivor,
+    files: normalizeFiles([...(survivor.files ?? []), ...(loser.files ?? [])]),
     kw: normalizeKeywords([
       ...(survivor.kw ?? []),
       ...(loser.kw ?? []),
@@ -295,6 +297,8 @@ export function consolidationStepKey(merged: Memory, loser: Memory): string {
     m.scope,
     m.content,
     m.kw ?? [],
+    // Keep existing commands valid when neither row has file keys.
+    ...(m.files?.length ? [m.files] : []),
   ]);
   return createHash("sha256").update(JSON.stringify(seats)).digest("hex");
 }
