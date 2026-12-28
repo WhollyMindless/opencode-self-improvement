@@ -217,7 +217,7 @@ The tag claims the tracked tree already states the fact, so emptying the tree mu
 - PASS — no drop: the tag arm holds every row the no-check arm holds (203), of which 7 carry the tag — RED if any path in available.ts prevents a write
 - PASS — the scan line separates its numbers: verdicts=0 (candidates the check matched), restatements=0 (refused because of it), 0 stored rows carry the tag — RED when a refused candidate is stored (tagged > 0) or a matched candidate escaped unrefused (verdicts > restatements)
 - PASS — conservation: all 16 scripted candidates reached the store, RED with the lost prose named so the gate reason can be read off the trail
-- PASS — the baseline is the historical rule, not a stand-in: the pinned 362655c module refuses 10 of 16 captured rows, and every documented fact sits in the store on a row it refuses (the legacy tags carry those), with all 4 command-stating captured rows among the kills — RED if the vendored module drifts or a hand-written approximation creeps back
+- PASS — the pinned 362655c module refuses 10 of 16 captured rows, including all 6 documented facts and all 4 command rows
 - PASS — the bench can measure a loss: delete-original keeps 6/10 transport facts, the rest deleted before the write
 - PASS — WIN vs the original rule: tag delivers 16/16 retrievable transport facts (21 asked) at the binding budget, delete-original 9, and tag is never behind at any budget (16,16,16,16,16 vs 9,9,9,9,9) — a deleted fact cannot be retrieved
 - PASS — the demotion costs no recall: tag is at or above the no-check arm on transport facts at all 5 budgets (16,16,16,16,16 vs 16,16,16,16,16)

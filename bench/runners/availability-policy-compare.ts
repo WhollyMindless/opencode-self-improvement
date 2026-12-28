@@ -1036,9 +1036,16 @@ try {
     join(import.meta.dir, "..", "fixtures", "available-362655c.ts"),
     "utf8",
   );
+  // Only the explanatory comment header may precede the original source.
+  const source = pinned.stdout.toString();
   check(
     pinned.exitCode !== 0 ||
-      vendored.includes(pinned.stdout.toString().trimStart().slice(0, 400)),
+      (source.length > 0 &&
+        vendored.endsWith(source) &&
+        vendored
+          .slice(0, -source.length)
+          .split("\n")
+          .every((line) => !line || line.startsWith("//"))),
     `the pinned baseline is the real module${pinned.exitCode !== 0 ? " (git object unavailable here; the vendored copy is what ran)" : ""} — RED if the fixture was edited away from 362655c`,
   );
 
@@ -1114,20 +1121,17 @@ try {
     else if (histOf(row) === null) misses.push(`${id} present but not refused`);
   }
   for (const fact of DOCUMENTED) {
-    if (
-      ![...stored, ...legacyRows].some(
-        (m) =>
-          m.content.includes(fact.slice(0, 40)) &&
-          hist.check(m.content) !== null,
-      )
-    )
-      misses.push(`no refusal for documented fact "${fact}"`);
+    // A seeded copy must never stand in for the symptom-prefixed capture.
+    const row = stored.find((m) => m.content.includes(fact));
+    if (!row) misses.push(`documented fact absent from capture "${fact}"`);
+    else if (histOf(row) === null)
+      misses.push(`captured fact not refused "${fact}"`);
   }
   check(
     misses.length === 0,
     misses.length
       ? `historical baseline: ${misses.join(", ")}`
-      : `the baseline is the historical rule, not a stand-in: the pinned 362655c module refuses ${originalKills.length} of ${stored.length} captured rows, and every documented fact sits in the store on a row it refuses (the legacy tags carry those), with all ${TRANSPORT_WITH_COMMAND.length} command-stating captured rows among the kills — RED if the vendored module drifts or a hand-written approximation creeps back`,
+      : `the pinned 362655c module refuses ${originalKills.length} of ${stored.length} captured rows, including all ${DOCUMENTED.length} documented facts and all ${TRANSPORT_WITH_COMMAND.length} command rows`,
   );
   check(
     transportStored(arms["delete-original"]!) < TRANSPORT.length,
