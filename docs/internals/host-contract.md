@@ -77,6 +77,9 @@ directories are covered automatically.
 - **Shutdown:** stop admission synchronously, release registrations and join the
   cleanup promise when the host permits it. Disposal awaits every admitted pass
   and its terminal evidence; no teardown duration decides whether a row survives.
+  An admitted pass can still send its request during shutdown. The runtime passes
+  `lifecycle.dispose` a promise that settles when all passes have ended. Keep any
+  hook that changes capture requests in place until then.
   The request owns `captureRequestTimeoutMs` (default 60,000 ms, a positive integer),
   covering host lookup/transcript reads and isolated generation. Its signal reaches
   the provider API. A legacy SDK that drops the signal may continue remote work,
