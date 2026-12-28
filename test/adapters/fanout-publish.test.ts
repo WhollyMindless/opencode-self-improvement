@@ -15,7 +15,7 @@
 // CVE-2024-27980 guard), so no fake gh can execute there. The publisher
 // itself only ever runs on ubuntu-latest; the wait logic gets cross-platform
 // coverage from the unit legs below.
-import { afterAll, describe, expect, test } from "bun:test";
+import { afterAll, describe, expect, spyOn, test } from "bun:test";
 import {
   chmodSync,
   existsSync,
@@ -25,7 +25,7 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs";
-import { createServer, type Server, type Socket } from "node:net";
+import { createServer, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -128,13 +128,8 @@ function startRegistry(
 
 describe("waitForPublished", () => {
   const registries: Registry[] = [];
-  const stalled: { server: Server; sockets: Set<Socket> }[] = [];
   afterAll(() => {
     for (const r of registries) r.server.stop();
-    for (const s of stalled) {
-      for (const sock of s.sockets) sock.destroy();
-      s.server.close();
-    }
   });
 
   test("returns after one packument and one successful download", async () => {
@@ -294,39 +289,64 @@ describe("waitForPublished", () => {
     expect(reg.hits).toHaveLength(3);
   });
 
-  // Kills the mutant that drops the per-attempt AbortSignal. A registry that
-  // accepts the connection and never responds is the one case the loop's own
-  // deadline math cannot bound: without the signal the fetch hangs on
-  // undici's minutes-long defaults, so the mutant would keep this suite green.
-  // With the signal the attempt aborts at the deadline and the loop throws
-  // within bound + epsilon.
-  test("a registry that accepts but never responds still hits the bound", async () => {
+  test("the publication deadline aborts an in-flight registry request", async () => {
     const sockets = new Set<Socket>();
-    const server = createServer((sock) => {
-      sockets.add(sock);
-      sock.on("close", () => sockets.delete(sock));
-      // Deliberately never respond: the connection stays open, so the fetch
-      // is waiting on response headers, not on a refused connection.
+    const deadline = new AbortController();
+    let now = Date.now();
+    let received = false;
+    const server = createServer((socket) => {
+      sockets.add(socket);
+      socket.on("close", () => sockets.delete(socket));
+      socket.once("data", () => {
+        // Expire only once the real fetch is waiting for a response.
+        received = true;
+        now += 500;
+        deadline.abort();
+      });
     });
-    await new Promise<void>((resolve) =>
-      server.listen(0, "127.0.0.1", resolve),
-    );
+    await new Promise<void>((resolve, reject) => {
+      server.once("error", reject);
+      server.listen(0, "127.0.0.1", resolve);
+    });
     const addr = server.address();
     const port = typeof addr === "object" && addr ? addr.port : 0;
-    stalled.push({ server, sockets });
-
-    const startedAt = Date.now();
-    await expect(
-      mod.waitForPublished?.(PKG.name, "9.9.9", {
+    const clock = spyOn(Date, "now").mockImplementation(() => now);
+    const timeout = spyOn(AbortSignal, "timeout").mockReturnValue(
+      deadline.signal,
+    );
+    let watchdog: ReturnType<typeof setTimeout> | undefined;
+    try {
+      if (!mod.waitForPublished) throw new Error("Missing waitForPublished");
+      const pending = mod.waitForPublished(PKG.name, "9.9.9", {
         registry: `http://127.0.0.1:${port}`,
-        pollMs: 20,
         timeoutMs: 500,
-      }),
-    ).rejects.toThrow(/not ready after/);
-    // Bound + generous epsilon: the signal must abort the stalled fetch at
-    // the deadline, not let it run to undici's defaults.
-    expect(Date.now() - startedAt).toBeLessThan(5_000);
-  });
+      });
+      const hung = new Promise<never>((_, reject) => {
+        watchdog = setTimeout(
+          () =>
+            reject(
+              new Error(
+                received
+                  ? "Registry fetch ignored cancellation"
+                  : "Registry received no request",
+              ),
+            ),
+          10_000,
+        );
+      });
+      await expect(Promise.race([pending, hung])).rejects.toThrow(
+        /not ready after 1 attempt\(s\) and 500ms \(request timed out\)/,
+      );
+      expect(received).toBe(true);
+      expect(timeout).toHaveBeenCalledWith(500);
+    } finally {
+      clearTimeout(watchdog);
+      timeout.mockRestore();
+      clock.mockRestore();
+      for (const socket of sockets) socket.destroy();
+      server.close();
+    }
+  }, 15_000);
 });
 
 const NODE = Bun.which("node");
