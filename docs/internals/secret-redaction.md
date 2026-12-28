@@ -60,3 +60,12 @@ blocks, and high-entropy values assigned to names ending in `_KEY`, `_TOKEN`,
   its content or other retained fields into the audit. If restoration redacts
   the content, it drops the old verification and conflict fields. Snapshots
   retain the stored row as written (#292).
+
+### Possible follow-up for viewer restore
+
+If exact quotes become necessary for single-entry restore, the viewer could
+recover `original` from the existing pre-deletion snapshot without adding it
+to the deletion log (#950). This would require a reliable link to that
+snapshot and an unambiguous match to the unchanged row. A missing snapshot,
+ambiguous match or edited entry would still restore without a quote. The
+current viewer always omits the quote on single-entry restore.

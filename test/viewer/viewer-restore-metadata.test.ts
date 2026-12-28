@@ -19,6 +19,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { deletionsFile } from "../../src/core/config/paths.ts";
 import { resetState } from "../../src/core/state.ts";
+import { formatMemory } from "../../src/inject/format.ts";
 import { selectRelevant } from "../../src/recall/relevant.ts";
 import {
   resetSessionScopes,
@@ -104,6 +105,39 @@ async function seedQuarantinedRow(): Promise<string> {
     repoPath: scopeA.path,
   });
 }
+
+test("restoring a deleted entry keeps its content without replaying a user quote", async () => {
+  const row = {
+    type: "context",
+    scope: "billing",
+    content: "Invoices round half to even.",
+  };
+  const original = "Please always use bankers rounding on invoices";
+  const ts = await appendMemory({ ...row, original });
+  const [before] = await loadAll();
+  if (!before) throw new Error("Expected the seeded memory");
+  expect(formatMemory(before)).toContain(original);
+
+  const v = await startAdminViewer();
+  const deletion = await post(v, "/api/delete", { ts, reason: "review" });
+  expect(deletion.status).toBe(200);
+  const { snapshot } = await deletion.json();
+  expect(readFileSync(snapshot, "utf8")).toContain(original);
+  expect(readFileSync(deletionsFile(), "utf8")).not.toContain(original);
+  expect(await loadAll()).toHaveLength(0);
+
+  const response = await post(v, "/api/restore-entry", {
+    ...row,
+    ts,
+    original: "A quote supplied by the client",
+  });
+  expect(response.status).toBe(200);
+  const { restored } = await response.json();
+  const after = (await loadAll()).find((m) => m.ts === restored);
+  if (!after) throw new Error("Expected the restored memory");
+  expect(after.original).toBeUndefined();
+  expect(formatMemory(after)).toEndWith(row.content);
+});
 
 test.each(["timestamp", "identity", "changed content"])(
   "restore checks audited guidance against code only for the original row (%s)",
