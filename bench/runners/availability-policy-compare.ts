@@ -1109,11 +1109,12 @@ try {
     missing.length === 0,
     `conservation: all ${candidates.length} scripted candidates reached the store${missing.length ? ` — LOST: ${missing.map((m) => m.content.slice(0, 48)).join(" | ")}` : ""}, RED with the lost prose named so the gate reason can be read off the trail`,
   );
+  const missingKills = TRANSPORT_WITH_COMMAND.filter((id) => {
+    const row = exactRowFor(id);
+    return !row || histOf(row) === null;
+  });
   check(
-    TRANSPORT_WITH_COMMAND.every((id) => {
-      const row = exactRowFor(id);
-      return row !== undefined && histOf(row) !== null;
-    }) &&
+    missingKills.length === 0 &&
       DOCUMENTED.every((d) =>
         [...stored, ...legacyRows].some(
           (m) =>
@@ -1121,7 +1122,9 @@ try {
             hist.check(m.content) !== null,
         ),
       ),
-    `the baseline is the historical rule, not a stand-in: the pinned 362655c module refuses ${originalKills.length} of ${stored.length} captured rows, and every documented fact sits in the store on a row it refuses (the legacy tags carry those), with all ${TRANSPORT_WITH_COMMAND.length} command-stating captured rows among the kills — RED if the vendored module drifts or a hand-written approximation creeps back`,
+    missingKills.length
+      ? `the historical baseline is missing command rows from its refusals: ${missingKills.join(", ")}`
+      : `the baseline is the historical rule, not a stand-in: the pinned 362655c module refuses ${originalKills.length} of ${stored.length} captured rows, and every documented fact sits in the store on a row it refuses (the legacy tags carry those), with all ${TRANSPORT_WITH_COMMAND.length} command-stating captured rows among the kills — RED if the vendored module drifts or a hand-written approximation creeps back`,
   );
   check(
     transportStored(arms["delete-original"]!) < TRANSPORT.length,
