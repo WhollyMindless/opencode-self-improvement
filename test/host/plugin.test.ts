@@ -99,6 +99,96 @@ describe("plugin wiring (OpenCode V2)", () => {
     },
   );
 
+  test.each([
+    [
+      "generateOverrides",
+      { generateOverrides: { options: { temperature: 0 } } },
+      { temperature: 0 },
+    ],
+    [
+      "captureOptions",
+      { captureOptions: { "fake/model": { top_p: 0.8 } } },
+      { top_p: 0.8 },
+    ],
+  ])(
+    "a capture request sent during shutdown keeps its %s",
+    async (name, options, expected) => {
+      const hooks = new Map<string, (event: any) => Promise<void> | void>();
+      const hook = async (
+        point: string,
+        cb: (event: any) => Promise<void> | void,
+      ) => {
+        hooks.set(point, cb);
+        return {
+          dispose() {
+            hooks.delete(point);
+          },
+        };
+      };
+      const model = { providerID: "fake", id: "model" };
+      const send = Promise.withResolvers<void>();
+      let asked = false;
+      let sent: unknown;
+      const host = createOpenCodeMemoryHost({
+        options,
+        tool: { async transform() {}, hook },
+        session: {
+          hook,
+          async context() {
+            const text = "The nightly archive job keeps fourteen days. ";
+            return [{ type: "user", text: text.repeat(8) }];
+          },
+          // The host prepares the request first, then calls the hooks that
+          // are still registered.
+          async generate() {
+            asked = true;
+            await send.promise;
+            const event = {
+              kind: "generate",
+              model,
+              request: new Request("https://example.invalid", {
+                method: "POST",
+                body: "{}",
+              }),
+            };
+            await hooks.get("http.request")?.(event);
+            sent = await event.request.json();
+            return { text: "[]" };
+          },
+        },
+        event: {
+          async *subscribe() {
+            yield {
+              type: "session.execution.succeeded",
+              // Its own session: the capture cooldown outlives a test.
+              data: { sessionID: `closing-${name}` },
+            };
+          },
+        },
+        model: {
+          async default() {
+            return { data: { providerID: "fake", modelID: "model" } };
+          },
+        },
+      });
+      const runtime = await setupMemory(host, { directory: dir(), options });
+      try {
+        await waitFor(() => asked, { message: "the capture to ask the host" });
+        const closing = runtime.dispose();
+        await waitFor(() => !hooks.has("context"), {
+          message: "shutdown to remove the context hook",
+        });
+        send.resolve();
+        await closing;
+        expect(sent).toEqual(expected);
+        expect([...hooks.keys()]).toEqual([]);
+      } finally {
+        send.resolve();
+        await runtime.dispose();
+      }
+    },
+  );
+
   test("an unavailable log cannot disrupt signed requests or repeat the warning", async () => {
     const plugin = await loadPlugin(dir(), {
       generateOverrides: { options: { temperature: 0 } },
