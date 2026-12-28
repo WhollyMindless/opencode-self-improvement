@@ -55,6 +55,33 @@ function seedLegacy(fields: Record<string, unknown>) {
 const SK_TOKEN = "sk-" + "Ab1Cd2Ef3Gh4Ij5Kl6Mn7Op8Qr9St0Uv";
 
 describe("memory_export redacts stored credentials", () => {
+  test("reusing a checkout does not export the previous project's file keys", async () => {
+    const path = join(root, "checkout");
+    mkdirSync(path);
+    const key = "a1b2c3d4e5f6";
+    setRepoScope({ key, path });
+    seedLegacy({
+      content: "former project",
+      repo: "5981a5640bc3",
+      repoPath: path,
+      files: "old/private.ts",
+    });
+    seedLegacy({
+      content: "current project",
+      repo: key,
+      repoPath: path,
+      files: "new/main.ts",
+    });
+    const scoped = readFileSync((await exportMemories()).path, "utf8");
+    expect(scoped).toContain("former project");
+    expect(scoped).not.toContain("old/private.ts");
+    expect(scoped).toContain("new/main.ts");
+    setRepoScope(null);
+    expect(readFileSync((await exportMemories()).path, "utf8")).toContain(
+      "old/private.ts",
+    );
+  });
+
   test("global and unstamped rows do not export project-specific paths", async () => {
     seedLegacy({ content: "legacy note", files: "infra/Dockerfile" });
     seedLegacy({

@@ -1,5 +1,4 @@
 // import — split from src/portable.ts. Declaration bodies are unchanged.
-import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { allowOutsideStorePaths, memoryRoot } from "../core/config/paths.ts";
 import { resolveContained } from "../store/containment.ts";
@@ -8,17 +7,14 @@ import {
   quarantineCandidate,
 } from "../store/quarantine/quarantine.ts";
 import { UnresolvedWriterError } from "../store/files/append.ts";
-import {
-  normalizeDirPath,
-  type RepoScope,
-  writeTarget,
-} from "../identity/repokey.ts";
+import { writeTarget } from "../identity/repokey.ts";
 import { getCurrent } from "../core/state.ts";
 import { TYPES } from "../core/types.ts";
 import type { WriteCandidate } from "../gate/gate.ts";
 import { flattenMemoryText } from "../store/sanitize.ts";
 import { nonCaptureTags } from "../core/guidance.ts";
-import { EXPORT_VERSION, exportHeader, portableFiles } from "./export.ts";
+import { EXPORT_VERSION, exportHeader } from "./export.ts";
+import { fileOwner, portableFiles } from "./files.ts";
 
 // --- import -------------------------------------------------------------------
 
@@ -34,21 +30,6 @@ export interface ImportTally {
   unaudited: number;
   /** First audit-fault message, so the reply can name what went wrong. */
   auditError?: string;
-}
-
-// Only resolve the local checkout, never a path supplied by the file. Old
-// directory keys folded case, so require the owner's exact path for those
-// stamps and for directory keys that could collide with a legacy sibling.
-function fileOwner(scope: RepoScope) {
-  const local = normalizeDirPath(scope.path);
-  const hash = (path: string) =>
-    createHash("sha1").update(path).digest("hex").slice(0, 12);
-  const pathKey = hash(local);
-  const legacyKey = hash(local.toLowerCase());
-  return (repo: string, path?: string) =>
-    scope.key === pathKey
-      ? path === scope.path && (repo === pathKey || repo === legacyKey)
-      : repo === scope.key;
 }
 
 // A line is malformed (skipped, never gated) unless it is a JSON object with a

@@ -34,6 +34,7 @@ import { exportMemories } from "../../src/portable/export.ts";
 import { importMemories } from "../../src/portable/import.ts";
 import { appendMemory } from "../../src/store/files/append.ts";
 import { loadAll } from "../../src/store/files/load.ts";
+import { MAX_FILES } from "../../src/store/model/memory.ts";
 import { isActive } from "../../src/store/model/predicates.ts";
 import { loadPlugin } from "../harness.ts";
 import { readEvidenceLog as evidence } from "../helpers/logfmt.ts";
@@ -627,6 +628,10 @@ describe("memory_export / memory_import tools (round trip)", () => {
       undefined,
       undefined,
     ]);
+    const files = Array.from({ length: MAX_FILES + 1 }, (_, i) => "src/" + i);
+    expect(
+      await read([header, { ...row, files: ["../bad", files[0], ...files] }]),
+    ).toEqual([files.slice(0, MAX_FILES)]);
     // A different project can reuse this checkout path. Neither the literal
     // path nor a filesystem alias should rescue a mismatched project key.
     const foreign = { ...row, repo: "5981a5640bc3" };

@@ -15,11 +15,10 @@ import {
 } from "../core/config/paths.ts";
 import { resolveContained } from "../store/containment.ts";
 import { loadAll } from "../store/files/load.ts";
-import { normalizeFiles, MAX_FILE_CHARS } from "../store/model/memory.ts";
-import { flattenMemoryText } from "../store/sanitize.ts";
-import { containsSecret, redactSecrets } from "../store/secrets.ts";
+import { redactSecrets } from "../store/secrets.ts";
 import { isActive } from "../store/model/predicates.ts";
 import { isVisibleTo, readerFromSid } from "../store/model/visibility.ts";
+import { fileOwner, portableFiles } from "./files.ts";
 
 // --- export -------------------------------------------------------------------
 
@@ -33,24 +32,6 @@ import { isVisibleTo, readerFromSid } from "../store/model/visibility.ts";
 export const EXPORT_HEADER = "opencode-self-improvement";
 
 export const EXPORT_VERSION = 1;
-
-// Only project-relative lookup keys travel between machines. Apply the same
-// filter to hand-written imports and old stores. A bad key costs just that
-// key, and never becomes a new searchable "[redacted]" alias.
-export function portableFiles(value: unknown): string[] | undefined {
-  if (!Array.isArray(value)) return undefined;
-  return normalizeFiles(
-    value.filter(
-      (key) =>
-        typeof key === "string" &&
-        key.length <= MAX_FILE_CHARS &&
-        key === key.trim() &&
-        !/^[\\/~]|[:,]|(?:^|[\\/])\.\.(?:[\\/]|$)/.test(key) &&
-        flattenMemoryText(key) === key &&
-        !containsSecret(key),
-    ),
-  );
-}
 
 export interface ExportOptions {
   /** Only export rows from this exact scope. */
@@ -173,6 +154,8 @@ export async function exportMemories(
 ): Promise<ExportResult> {
   const path = await resolveExportTarget(opts.file);
   const reader = readerFromSid(opts.sessionID);
+  const ownsFiles =
+    reader.kind === "repo" ? fileOwner(reader.scope) : undefined;
   let mems = (await loadAll())
     .filter(isActive)
     .filter((m) => isVisibleTo(m, reader));
@@ -201,7 +184,12 @@ export async function exportMemories(
       status: m.status,
       tags: m.tags?.map(redactSecrets),
       kw: m.kw?.map(redactSecrets),
-      files: m.repo && m.repo !== "global" ? portableFiles(m.files) : undefined,
+      files:
+        m.repo &&
+        m.repo !== "global" &&
+        (reader.kind === "admin" || ownsFiles?.(m.repo, m.repoPath))
+          ? portableFiles(m.files)
+          : undefined,
       issue: m.issue === undefined ? m.issue : redactSecrets(m.issue),
       // Origin stamps ride along so a same-repo machine hop can retain them.
       // Import validates them against its current repo before promotion.
