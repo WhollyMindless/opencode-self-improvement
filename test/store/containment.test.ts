@@ -38,6 +38,7 @@ import {
   resolveContained,
 } from "../../src/store/containment.ts";
 import { type LoadedPlugin, loadPlugin } from "../harness.ts";
+import { canSymlinkFile } from "../helpers/can-symlink-file.ts";
 import { removeStore } from "../helpers/remove-store.ts";
 
 // The harness types tools as a loose record; this fails loudly at the call site
@@ -82,28 +83,6 @@ function makeLink(target: string, linkPath: string): void {
     symlinkSync(target, linkPath, "junction");
   }
 }
-
-// Two fixtures below build a symlink directly — a junction cannot replace them
-// (one must dangle, one must point at a FILE) — and creating a symlink needs
-// Developer Mode or admin on Windows, so on an unprivileged box the fixture's
-// own symlinkSync throws EPERM before resolveContained is ever called.
-// Skip on the machine's actual capability, probed once with the same call the
-// fixtures make — not on the platform label: GitHub's Windows runners hold the
-// privilege (test-windows runs the rest of this file green) and keep executing
-// these tests; unprivileged dev boxes stop paying a fake-red triage tax.
-const CAN_SYMLINK = (() => {
-  const probe = mkdtempSync(join(tmpdir(), "osi-symlink-cap-"));
-  try {
-    symlinkSync(join(probe, "nothing-here"), join(probe, "probe"));
-    return true;
-  } catch (err) {
-    if (err instanceof Error && "code" in err && err.code === "EPERM")
-      return false;
-    throw err;
-  } finally {
-    removeStore(probe);
-  }
-})();
 
 const outsidePayload = (marker: string) =>
   `${[
@@ -212,7 +191,7 @@ describe("resolveContained", () => {
     ).toBe(join(exportsDir(), "out.jsonl"));
   });
 
-  test.skipIf(!CAN_SYMLINK)(
+  test.skipIf(!canSymlinkFile)(
     "a dangling symlink in the path is refused, not waved through",
     async () => {
       // realAncestor() must lstat(), not stat(): stat() follows this link to
@@ -237,15 +216,13 @@ describe("resolveContained", () => {
     expect(existsSync(join(outside, "payload.jsonl"))).toBe(false);
   });
 
-  // File symlinks need elevation on Windows and a junction cannot stand in for
-  // one; the in-store case below pins the same branch on every platform.
-  test.skipIf(process.platform === "win32")(
+  test.skipIf(!canSymlinkFile)(
     "a symlink as the final component is rejected, not followed",
     async () => {
       const victim = join(root, "victim.jsonl");
       writeFileSync(victim, "do not overwrite me\n");
       mkdirSync(exportsDir(), { recursive: true });
-      makeLink(victim, join(exportsDir(), "out.jsonl"));
+      symlinkSync(victim, join(exportsDir(), "out.jsonl"));
       await expect(
         resolveContained("out.jsonl", exportsDir(), { label: "t" }),
       ).rejects.toThrow(/symbolic link/);
@@ -372,7 +349,7 @@ describe("resolveContained", () => {
     expect(readdirSync(outside)).toEqual([]);
   });
 
-  test.skipIf(!CAN_SYMLINK)(
+  test.skipIf(!canSymlinkFile)(
     "a link to another file INSIDE the root is refused, not followed",
     async () => {
       // The realpath check passes (both ends are inside); only an lstat at the

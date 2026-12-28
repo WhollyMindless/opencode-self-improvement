@@ -29,6 +29,7 @@ import {
 import { appendMemory } from "../../src/store/files/append.ts";
 import { record } from "../../src/telemetry/record.ts";
 import { type LoadedPlugin, loadPlugin } from "../harness.ts";
+import { canSymlinkFile } from "../helpers/can-symlink-file.ts";
 import { removeStore } from "../helpers/remove-store.ts";
 
 let root: string;
@@ -123,7 +124,7 @@ test("today's evidence stays readable, implicit and explicit", async () => {
   );
 });
 
-test.skipIf(process.platform === "win32")(
+test.skipIf(!canSymlinkFile)(
   "a day file symlinked out of the evidence dir is not followed",
   async () => {
     plugin = await loadPlugin(repo);
