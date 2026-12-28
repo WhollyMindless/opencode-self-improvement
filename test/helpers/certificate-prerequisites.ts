@@ -1,13 +1,9 @@
 import { spawnSync } from "node:child_process";
-import {
-  lstatSync,
-  mkdtempSync,
-  rmSync,
-  symlinkSync,
-  writeFileSync,
-} from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+
+export { canSymlinkFile as canPlaceSymlink } from "./can-symlink-file.ts";
 
 const windows = process.platform === "win32";
 
@@ -51,37 +47,10 @@ export function hasSwapperTools(): boolean {
   return result.status === 0;
 }
 
-function checkSymlink(dir: string): boolean {
-  const target = join(dir, "target");
-  const link = join(dir, "link");
-  writeFileSync(target, "x");
-  try {
-    symlinkSync(target, link);
-  } catch (error) {
-    const code = (error as NodeJS.ErrnoException).code;
-    if (
-      !windows ||
-      process.env.GITHUB_ACTIONS ||
-      (code !== "EPERM" && code !== "EACCES")
-    )
-      throw error;
-    console.warn(
-      `[certificate tests] Skipping native symlink cases (${code}).`,
-    );
-    return false;
-  }
-  if (!lstatSync(link).isSymbolicLink())
-    throw new Error("Expected a native symlink");
-  return true;
-}
-
-export const { canRunShell, canPlaceSymlink } = (() => {
+export const canRunShell = (() => {
   const dir = mkdtempSync(join(tmpdir(), "osi-cert-probe-"));
   try {
-    return {
-      canRunShell: checkShell(dir),
-      canPlaceSymlink: checkSymlink(dir),
-    };
+    return checkShell(dir);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
