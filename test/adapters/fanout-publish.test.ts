@@ -9,20 +9,17 @@
 // npm resolves the version from the packument before fetching its tarball.
 // Either can lag behind the version endpoint.
 //
-// The end-to-end legs fake `gh` on PATH, which is POSIX-only on purpose: the
-// publisher spawns `gh` via execFileSync, and Windows refuses to spawn .cmd
-// shims with an argv array (Bun >= 1.4 throws EINVAL, like Node's
-// CVE-2024-27980 guard), so no fake gh can execute there. The publisher
-// itself only ever runs on ubuntu-latest; the wait logic gets cross-platform
-// coverage from the unit legs below.
-import { afterAll, describe, expect, spyOn, test } from "bun:test";
+// The end-to-end legs run the real Node CLI against a loopback registry
+// with a private fake gh as the only program on its PATH.
+import { afterAll, beforeAll, describe, expect, spyOn, test } from "bun:test";
 import {
-  chmodSync,
+  appendFileSync,
+  copyFileSync,
   existsSync,
-  mkdirSync,
   mkdtempSync,
   readFileSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { createServer, type Socket } from "node:net";
@@ -349,103 +346,112 @@ describe("waitForPublished", () => {
   }, 15_000);
 });
 
-const NODE = Bun.which("node");
-const IS_WINDOWS = process.platform === "win32";
+const NODE = Bun.which("node") ?? "";
 
-describe.skipIf(IS_WINDOWS || !NODE)("fanout-publish CLI, end to end", () => {
-  const temps: string[] = [];
+describe.skipIf(!NODE)("fanout-publish CLI, end to end", () => {
+  let binDir: string;
+  let node: string;
   const registries: Registry[] = [];
-  afterAll(() => {
-    for (const r of registries) r.server.stop();
-    for (const t of temps) rmSync(t, { recursive: true, force: true });
+  beforeAll(() => {
+    // A version manager shim may stop working when renamed to gh.
+    const runtime = Bun.spawnSync([NODE, "-p", "process.execPath"]);
+    expect(runtime.exitCode, runtime.stderr.toString()).toBe(0);
+    node = runtime.stdout.toString().trim();
+    binDir = mkdtempSync(join(tmpdir(), "osi-fanout-"));
+    // The publisher runs "gh api ...". With Node as gh, "api" is its
+    // entry point in the private working directory. Windows needs a native
+    // executable and may deny symlinks, so copy Node once for the suite.
+    if (process.platform === "win32") {
+      copyFileSync(node, join(binDir, "gh.exe"));
+    } else {
+      symlinkSync(node, join(binDir, "gh"));
+    }
+    // Only a retry advances the virtual clock. Four polls exhaust the
+    // budget regardless of runner speed. Network I/O and Bun's hang
+    // watchdog stay on real time.
+    writeFileSync(
+      join(binDir, "poll-clock.cjs"),
+      `const poll = Number(process.env.FANOUT_READY_POLL_MS);
+let now = Date.now();
+Date.now = () => now;
+const schedule = globalThis.setTimeout;
+globalThis.setTimeout = (callback, ms, ...args) => {
+  if (ms !== poll) return schedule(callback, ms, ...args);
+  now += poll;
+  return schedule(callback, 0, ...args);
+};
+`,
+    );
+    writeFileSync(
+      join(binDir, "package.json"),
+      JSON.stringify({ type: "commonjs" }),
+    );
+    // Drain the dispatch body before exiting so the parent cannot hit EPIPE.
+    writeFileSync(
+      join(binDir, "api"),
+      `const fs = require("node:fs");
+const input = fs.readFileSync(0, "utf8");
+const args = process.argv.slice(2);
+fs.appendFileSync(process.env.GH_LOG, args.join(" ") + "\\n");
+if (JSON.parse(input).client_payload.engine_version !== "9.9.9") {
+  throw new Error("Unexpected dispatch version");
+}
+`,
+    );
+    // Use the same resolver and cwd as the publisher. Even the negative
+    // cases need to prove that an attempted dispatch would be recorded.
+    const probeLog = join(binDir, "probe.log");
+    const probe = Bun.spawnSync(
+      [
+        node,
+        "-e",
+        `require("node:child_process").execFileSync("gh", ["api", "probe"], {
+        input: JSON.stringify({client_payload: {engine_version: "9.9.9"}})
+      })`,
+      ],
+      { cwd: binDir, env: { PATH: binDir, GH_LOG: probeLog } },
+    );
+    expect(probe.exitCode, probe.stderr.toString()).toBe(0);
+    expect(readFileSync(probeLog, "utf8").trim()).toBe("probe");
   });
 
-  function setup(plan: PlanEntry[], tarballs?: number[]) {
+  afterAll(() => {
+    for (const r of registries) r.server.stop();
+    if (binDir) rmSync(binDir, { recursive: true, force: true, maxRetries: 5 });
+  });
+
+  function setup(plan: PlanEntry[], tarballs?: (number | (() => Response))[]) {
     const reg = startRegistry(plan, tarballs);
     registries.push(reg);
-    const dir = mkdtempSync(join(tmpdir(), "osi-fanout-"));
-    temps.push(dir);
-    const binDir = join(dir, "bin");
-    mkdirSync(binDir);
-    const ghLog = join(dir, "gh.log");
-    const ghPath = join(binDir, "gh");
-    // The fake logs to $GH_LOG at runtime, not to a path baked in at setup:
-    // the probes and the leg each point GH_LOG at their own log file, and
-    // the never-seen leg's "nothing was dispatched" assertion stays honest.
-    //
-    // It drains stdin before exiting because the CLI writes the dispatch
-    // body to the fake's stdin (--input -): a fake that exits without
-    // reading can lose the race against node's write under CI load (measured
-    // on ubuntu-latest: spawnSync gh EPIPE on one dispatch of three while
-    // the others succeeded). The real gh always reads the body, so the fake
-    // must too.
-    writeFileSync(
-      ghPath,
-      [
-        "#!/bin/sh",
-        "cat > /dev/null 2>/dev/null",
-        'printf \'%s\\n\' "$*" >> "$GH_LOG"',
-        "exit 0",
-        "",
-      ].join("\n"),
-    );
-    chmodSync(ghPath, 0o755);
-    // Probe the fake gh by exec'ing it directly. If this runner cannot
-    // execute the fake (noexec mount, lost +x, bad shebang), fail here with
-    // the exact errno instead of letting it surface as an opaque exit 1
-    // several assertions downstream.
-    const probeLog = join(dir, "probe.log");
-    const probe = Bun.spawnSync([ghPath], {
-      env: { GH_LOG: probeLog },
-      // stdin ignore, not inherit: the fake drains its stdin, and an
-      // inherited TTY would block the drain forever.
-      stdin: "ignore",
-      stdout: "pipe",
-      stderr: "pipe",
-    });
-    if (probe.exitCode !== 0) {
-      throw new Error(
-        `fake gh at ${ghPath} will not execute (exit ${probe.exitCode}): ${probe.stderr.toString()}`,
-      );
-    }
-    // Probe 2: does PATH resolution land on the fake and not the runner's
-    // real gh? The fake logs its argv; the real gh --version prints a banner
-    // and logs nothing. An empty log means execvp("gh") skipped the fake —
-    // which is exactly how a dispatch leg fails anonymously on a runner that
-    // ships a real gh.
-    const resolveLog = join(dir, "resolve.log");
-    const resolved = Bun.spawnSync(["gh", "--version"], {
-      env: {
-        ...process.env,
-        PATH: `${binDir}:${process.env.PATH ?? ""}`,
-        GH_LOG: resolveLog,
-      },
-      stdin: "ignore",
-      stdout: "pipe",
-      stderr: "pipe",
-    });
-    const fakeRan =
-      existsSync(resolveLog) && readFileSync(resolveLog, "utf8").trim() !== "";
-    if (!fakeRan) {
-      throw new Error(
-        `PATH resolution for "gh" did not land on the fake at ${ghPath}: exit ${resolved.exitCode}, stdout ${resolved.stdout.toString().slice(0, 200)}`,
-      );
-    }
-    console.log(`fanout CLI legs: fake bin ${binDir}, registry ${reg.url}`);
-    return { reg, ghLog, binDir };
+    return { reg, ghLog: join(binDir, `gh-${registries.length}.log`) };
   }
 
   // Bun.spawn, not Bun.spawnSync: the registry server lives in THIS process,
   // and a synchronous wait would freeze the event loop that has to answer the
   // CLI's fetches — the CLI and its registry would deadlock each other.
   async function runCli(env: Record<string, string>) {
-    const proc = Bun.spawn([NODE!, SCRIPT, "--engine-version", "9.9.9"], {
-      cwd: REPO_ROOT,
-      env: { ...process.env, ...env },
-      stdin: "ignore",
-      stdout: "pipe",
-      stderr: "pipe",
-    });
+    const proc = Bun.spawn(
+      [
+        node,
+        "--require",
+        "./poll-clock.cjs",
+        SCRIPT,
+        "--engine-version",
+        "9.9.9",
+      ],
+      {
+        cwd: binDir,
+        env: {
+          PATH: binDir,
+          FANOUT_READY_POLL_MS: "60000",
+          FANOUT_READY_TIMEOUT_MS: "240000",
+          ...env,
+        },
+        stdin: "ignore",
+        stdout: "pipe",
+        stderr: "pipe",
+      },
+    );
     const [exitCode, stdout, stderr] = await Promise.all([
       proc.exited,
       new Response(proc.stdout).text(),
@@ -462,46 +468,48 @@ describe.skipIf(IS_WINDOWS || !NODE)("fanout-publish CLI, end to end", () => {
   }
 
   test("a version the registry has never seen: exits non-zero, dispatches nothing", async () => {
-    const { reg, ghLog, binDir } = setup([{ status: 404, hasVersion: false }]);
+    const { reg, ghLog } = setup([{ status: 404, hasVersion: false }]);
     const res = await runCli({
-      PATH: `${binDir}:${process.env.PATH ?? ""}`,
       FANOUT_NPM_REGISTRY: reg.url,
-      FANOUT_READY_POLL_MS: "50",
-      FANOUT_READY_TIMEOUT_MS: "1500",
       GH_LOG: ghLog,
     });
     expect(res.exitCode, why(res)).toBe(1);
-    expect(res.stderr, why(res)).toMatch(/not ready after/);
+    expect(res.stderr, why(res)).toContain("packument HTTP 404");
+    expect(reg.hits, why(res)).toEqual(Array(4).fill("HTTP 404"));
     const dispatched = existsSync(ghLog) ? readFileSync(ghLog, "utf8") : "";
     expect(dispatched.trim(), why(res)).toBe("");
   });
 
   test("a listed version with a missing tarball exits without dispatching", async () => {
-    const { reg, ghLog, binDir } = setup([200], [404]);
+    const { reg, ghLog } = setup([200], [404]);
     const res = await runCli({
-      PATH: `${binDir}:${process.env.PATH ?? ""}`,
       FANOUT_NPM_REGISTRY: reg.url,
-      FANOUT_READY_POLL_MS: "50",
-      FANOUT_READY_TIMEOUT_MS: "1500",
       GH_LOG: ghLog,
     });
     expect(res.exitCode, why(res)).toBe(1);
-    expect(res.stdout, why(res)).toMatch(/tarball HTTP 404/);
-    expect(reg.downloads.length).toBeGreaterThan(0);
+    expect(res.stderr, why(res)).toContain("tarball HTTP 404");
+    expect(reg.downloads, why(res)).toEqual([404, 404, 404, 404]);
     expect(existsSync(ghLog), why(res)).toBe(false);
   });
 
   test("dispatch waits for both the version and its delayed tarball", async () => {
-    const { reg, ghLog, binDir } = setup([404, 404, 200], [404, 200]);
+    const { reg, ghLog } = setup(
+      [404, 404, 200],
+      [
+        404,
+        () => {
+          appendFileSync(ghLog, "tarball ready\n");
+          return new Response("mock tarball");
+        },
+      ],
+    );
     const res = await runCli({
-      PATH: `${binDir}:${process.env.PATH ?? ""}`,
       FANOUT_NPM_REGISTRY: reg.url,
-      FANOUT_READY_POLL_MS: "50",
-      FANOUT_READY_TIMEOUT_MS: "5000",
       GH_LOG: ghLog,
     });
     expect(res.exitCode, why(res)).toBe(0);
     const dispatched = readFileSync(ghLog, "utf8");
+    expect(dispatched.split("\n")[0], why(res)).toBe("tarball ready");
     expect(dispatched, why(res)).toContain("abogartz/ocsi-dsh");
     expect(dispatched, why(res)).toContain("abogartz/ocsi-pi");
     expect(dispatched, why(res)).toContain("abogartz/ocsi-oh-my-pi");
@@ -510,12 +518,9 @@ describe.skipIf(IS_WINDOWS || !NODE)("fanout-publish CLI, end to end", () => {
   });
 
   test("an already-published version dispatches on the first check", async () => {
-    const { reg, ghLog, binDir } = setup([{ status: 200, hasVersion: true }]);
+    const { reg, ghLog } = setup([{ status: 200, hasVersion: true }]);
     const res = await runCli({
-      PATH: `${binDir}:${process.env.PATH ?? ""}`,
       FANOUT_NPM_REGISTRY: reg.url,
-      FANOUT_READY_POLL_MS: "50",
-      FANOUT_READY_TIMEOUT_MS: "5000",
       GH_LOG: ghLog,
     });
     expect(res.exitCode, why(res)).toBe(0);
