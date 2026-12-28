@@ -744,9 +744,12 @@ describe("backgrounded children (file-backed stdio)", () => {
     // returns. A pipe would block that return until the writer gives up.
     for (const mode of ["direct", "render"]) {
       const name = `bg-${mode}.sh`;
+      // Bun can wait for a pipe until the deadline and still return the
+      // correct bytes. Check the descriptor while the shell owns it.
       writeCert(
         name,
         `echo premise holds
+if [ -f /dev/stdout ]; then : > "$REPO_DIR/${mode}-file"; fi
 (
   i=0
   while [ "$i" -lt 200 ]; do
@@ -764,12 +767,17 @@ exit 0`,
       );
       const done = join(repo, `${mode}-done`);
       const m = row({ verify: name });
-      const result =
+      const invoke = () =>
         mode === "direct"
           ? runCertificate(name, repo)
           : certificatesFor([m], repo).get(m)?.tags;
-      const alreadyDone = existsSync(done);
-      writeFileSync(join(repo, `${mode}-release`), "");
+      let result: ReturnType<typeof invoke>;
+      try {
+        result = invoke();
+        expect(existsSync(done)).toBe(false);
+      } finally {
+        writeFileSync(join(repo, `${mode}-release`), "");
+      }
       const watchdog = AbortSignal.timeout(5000);
       while (!existsSync(done)) {
         if (watchdog.aborted)
@@ -778,7 +786,7 @@ exit 0`,
           );
         await sleep(10);
       }
-      expect(alreadyDone).toBe(false);
+      expect(existsSync(join(repo, `${mode}-file`))).toBe(true);
       expect(existsSync(join(repo, `${mode}-stranded`))).toBe(false);
       if (mode === "direct") {
         expect(result).toEqual({
