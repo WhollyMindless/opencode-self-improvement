@@ -50,11 +50,11 @@ afterEach(() => {
 const keyOf = (d: string) => resolveRepo(d).key;
 
 // Recorded serve-mode event: identity WITHOUT any location payload.
-const executionStarted = (sid: string) => ({
-  id: "evt_rec0rded0001",
-  created: 1792879840331,
+const executionStarted = (sid: string, turn = 1) => ({
+  id: `evt_rec0rded000${turn}`,
+  created: 1792879840330 + turn,
   type: "session.execution.started",
-  durable: { aggregateID: sid, seq: 2, version: 1 },
+  durable: { aggregateID: sid, seq: turn + 1, version: 1 },
   data: { sessionID: sid },
 });
 
@@ -196,8 +196,8 @@ describe("serve-host replay: execution.started carries no location", () => {
       loaded.capture.events.push(executionStarted("ses_once"));
       await waitFor(() => repoScopeFor("ses_once")?.path === sessionRepo);
       // A second and third turn: already bound, no new lookups.
-      loaded.capture.events.push(executionStarted("ses_once"));
-      loaded.capture.events.push(executionStarted("ses_once"));
+      loaded.capture.events.push(executionStarted("ses_once", 2));
+      loaded.capture.events.push(executionStarted("ses_once", 3));
       // The same listener binds this later event directly. By then both
       // earlier turns have had their chance to start another session.get.
       loaded.capture.events.push({
