@@ -1,8 +1,8 @@
 import { expect, test } from "bun:test";
 import { resolveRepo } from "../../src/identity/repokey.ts";
 import {
-  appendMemory,
   type AppendMemoryInput,
+  appendMemory,
 } from "../../src/store/files/append.ts";
 import { loadAll } from "../../src/store/files/load.ts";
 import { loadPlugin, withTempStore } from "../harness.ts";
