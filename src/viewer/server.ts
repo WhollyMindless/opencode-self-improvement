@@ -652,17 +652,7 @@ async function restoreEntryRoute(
     type: body.type,
     scope: body.scope,
     content: body.content,
-    ...(src
-      ? {
-          tags: src.tags,
-          kw: src.kw,
-          files: src.files,
-          issue: src.issue,
-          status: src.status,
-          repo: src.repo,
-          repoPath: src.repoPath,
-        }
-      : { repo: body.repo, repoPath: body.repoPath }),
+    ...(src ?? { repo: body.repo, repoPath: body.repoPath }),
   });
   return json({ restored: t });
 }
