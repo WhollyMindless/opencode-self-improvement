@@ -36,7 +36,13 @@ import {
 import type { UseSignal } from "../telemetry/ledger.ts";
 import { cmpTs } from "../core/cmp-ts.ts";
 import { formatMemory } from "../inject/format.ts";
-import { scoreMemories, words } from "../recall/score.ts";
+import {
+  fileKeyMatches,
+  isPathLike,
+  scoreMemories,
+  words,
+} from "../recall/score.ts";
+import { recallHaystack } from "../recall/gate.ts";
 import {
   classifyPair,
   droppedChunks,
@@ -62,6 +68,8 @@ export function sameConsolidationScope(a: Memory, b: Memory): boolean {
 }
 
 export interface ReadSet {
+  /** Explicit recall requires a whole path match for a file lookup. */
+  explicit?: boolean;
   /** The terms a real read used, exactly as the ledger recorded them. */
   terms: string[];
   /** Row ids that read credited. */
@@ -327,9 +335,24 @@ function replayReads(
     const query = r.terms.join(" ");
     if (!query.trim()) continue;
     const top = scoreMemories(query, store, 3);
-    const landed = top.some((m) =>
-      replacement ? m === replacement : inCluster.has(m),
-    );
+    // The ledger stores shared terms, never the query. For a single logged
+    // path, its split tokens (src, basename) are not separate search hits.
+    const path = r.terms[0]!;
+    const fileLookup =
+      r.explicit &&
+      isPathLike(path) &&
+      r.terms.every((term) => words(path).includes(term)) &&
+      cluster.some(
+        (m) => r.rows.includes(m.ts) && fileKeyMatches(path, m.files ?? []),
+      );
+    const landed = top.some((m) => {
+      if (replacement ? m !== replacement : !inCluster.has(m)) return false;
+      return (
+        !fileLookup ||
+        fileKeyMatches(path, m.files ?? []) ||
+        recallHaystack(m).includes(path)
+      );
+    });
     if (landed) hits++;
   }
   return hits;

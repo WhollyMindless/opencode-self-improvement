@@ -153,6 +153,7 @@ describe("memory_consolidate tool", () => {
             status: "settled",
             content,
             kw: [keyword],
+            files: [`src/${keyword}.ts`],
           });
         }
         const recall = async (keyword: string) =>
@@ -181,6 +182,9 @@ describe("memory_consolidate tool", () => {
         expect(canonical.ts).toBe(commands[0]!.survivor);
         for (const { keyword } of rows) {
           expect(await recall(keyword)).toContain(canonical.content);
+          expect(await recall(`src/${keyword}.ts`)).toContain(
+            canonical.content,
+          );
         }
       } finally {
         await plugin.cleanup();
@@ -188,7 +192,7 @@ describe("memory_consolidate tool", () => {
     },
   );
 
-  test.each(["fresh", "stale"])(
+  test.each(["fresh", "stale", "full"])(
     "%s consolidation commands account for the survivor's last file slot",
     async (scenario) => {
       const plugin = await loadPlugin(root);
@@ -206,15 +210,17 @@ describe("memory_consolidate tool", () => {
         });
       const recall = (query: string) => run("memory_recall", { query });
       const path = "src/hematite.ts";
+      const full = scenario === "full";
+      const suffix = full ? " for hematite" : "";
       const now = Date.now();
       try {
         setSystemTime(now);
-        const loser = await append(B, [path]);
+        const loser = await append(B + suffix, [path]);
         setSystemTime(now + 1000);
         // Fill the keyword budget so only the file projection can change.
         const survivor = await append(
-          A,
-          Array.from({ length: 7 }, (_, i) => `src/slot${i}.ts`),
+          A + suffix,
+          Array.from({ length: full ? 8 : 7 }, (_, i) => `src/slot${i}.ts`),
           [
             "alabaster",
             "basalt",
@@ -232,11 +238,20 @@ describe("memory_consolidate tool", () => {
         const report = await run("memory_consolidate", {});
         const [command] = resolveCommands(report);
         expect(command).toMatchObject({ loser, survivor });
-        if (scenario === "fresh") {
+        if (scenario !== "stale") {
           expect(await run("memory_merge_review", command!)).toContain(
             "Resolved merge:",
           );
-          expect(await recall(path)).toContain(A);
+          const found = await recall(path);
+          if (full) {
+            expect(found).not.toContain(A);
+            expect(found).not.toContain(B);
+            expect(report).toMatch(
+              /reads  2 logged .*best member alone 1 .*merged 1/,
+            );
+            return;
+          }
+          expect(found).toContain(A);
           expect(await recall("alabaster")).toContain(A);
           expect(report).toMatch(/reads  2 logged .*merged 2/);
           return;
