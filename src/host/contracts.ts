@@ -33,5 +33,12 @@ export interface SessionDirectories {
 /** The tool/identity boundary; lifecycle and context delivery are separate. */
 export interface MemoryToolHost {
   directories: SessionDirectories;
+  /**
+   * What the user typed in this session, one entry per message. This is the
+   * only evidence that marks a memory user-stated, so leave out text an agent
+   * or a file supplied. Undefined when the host cannot tell, as in a subagent's
+   * session, whose prompt an agent wrote.
+   */
+  userMessages?(sessionID: string): Promise<readonly string[] | undefined>;
   registerTools(register: (editor: MemoryToolEditor) => void): Promise<void>;
 }

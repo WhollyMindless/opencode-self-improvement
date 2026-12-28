@@ -279,6 +279,7 @@ export async function turn(
   prompt: string,
   timeoutMs = 180_000,
   server?: string,
+  extraArgs: string[] = [],
 ): Promise<Run> {
   await fake.reset(); // per-run episode: clean counters + clean request log
   // Native spawn, not node:child_process: on Windows the resolved CLI is
@@ -294,6 +295,7 @@ export async function turn(
       "json",
       "-m",
       "fake/scripted",
+      ...extraArgs,
       prompt,
     ],
     {

@@ -1,10 +1,12 @@
 import type { MemoryToolHost } from "opencode-self-improvement/host";
 import type { PluginCtx } from "./context.ts";
 import {
+  isUserSession,
   sessionDirectoryFromMessages,
   sessionDirectoryFromRow,
   toolIdentity,
 } from "./identity.ts";
+import { decodeTranscript, withoutAttachedFiles } from "./transcript.ts";
 
 export function createOpenCodeHost(ctx: PluginCtx): MemoryToolHost {
   return {
@@ -17,6 +19,13 @@ export function createOpenCodeHost(ctx: PluginCtx): MemoryToolHost {
       async fromSession(sessionID) {
         return sessionDirectoryFromRow(await ctx.session?.get?.({ sessionID }));
       },
+    },
+    async userMessages(sessionID) {
+      if (!isUserSession(await ctx.session?.get?.({ sessionID })))
+        return undefined;
+      return decodeTranscript(await ctx.session?.context?.({ sessionID }))
+        ?.filter((message) => message.role === "user")
+        .map((message) => withoutAttachedFiles(message.text));
     },
     async registerTools(register) {
       // Read APIs at call time and retain their receiver. Hosts can attach or

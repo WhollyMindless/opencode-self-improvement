@@ -229,6 +229,7 @@ async function setupAttributedMemory(
       ownerlessWriter,
       refuseOwnerlessWrite,
       gateContext,
+      userMessages: host.tools.userMessages,
       sessions,
       noteHits,
       contradictionSurface: options.contradictionSurface !== false,

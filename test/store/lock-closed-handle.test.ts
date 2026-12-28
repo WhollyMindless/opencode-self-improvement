@@ -26,6 +26,7 @@ import {
   lockDatabaseFor,
   withStoreLock,
 } from "../../src/store/lock.ts";
+import { driveLock } from "../helpers/drive-lock.ts";
 import { childHolder } from "../helpers/hold-cross-process.ts";
 import { sleep } from "../helpers/logfmt.ts";
 import { removeStore } from "../helpers/remove-store.ts";
@@ -121,14 +122,12 @@ describe("closed lock handle", () => {
     // repairable. Someone else holding the lock is not a broken connection:
     // waiting is the only correct answer, and waiting past the budget is a
     // refusal the caller hears — never a section that ran unlocked.
-    const file = join(tmp(), "busy.logfmt");
+    const file = join(tmp(), "contended.logfmt");
     const holder = await childHolder(file);
     const events: string[] = [];
     let ran = 0;
-    const started = performance.now();
-    let result: Outcome;
     try {
-      result = await settle(
+      const { result, timerSteps, waited } = await driveLock(() =>
         withStoreLock(
           file,
           async () => {
@@ -138,19 +137,18 @@ describe("closed lock handle", () => {
           { timeoutMs: 250, onEvent: (event) => events.push(event) },
         ),
       );
+      expect(timerSteps).toBeGreaterThan(0);
+      expect(waited).toBe(250);
+      if (!("error" in result)) throw new Error("expected a lock refusal");
+      expect(result.error).toContain("memory store is busy");
+      expect(result.error).not.toMatch(
+        /database is not open|store lock unavailable/,
+      );
     } finally {
       await holder.release();
     }
-    expect(result.ok).toBe(false);
-    expect(result.message).toMatch(/busy/);
-    expect(result.message).not.toMatch(
-      /database is not open|store lock unavailable/,
-    );
     expect(ran).toBe(0);
     expect(events).toEqual(["timeout"]);
-    // The refusal came at the deadline, which is what a waited-out budget looks
-    // like; a repair or an early throw would have answered in milliseconds.
-    expect(performance.now() - started).toBeGreaterThanOrEqual(240);
     // Nothing was poisoned on the way out: the next writer takes the lock.
     expect(
       await withStoreLock(file, async () => "next", { timeoutMs: BUDGET_MS }),
@@ -211,42 +209,39 @@ describe("closed lock handle", () => {
     const dbPath = lockDatabaseFor(file);
     let ran = 0;
     const holder = await childHolder(file);
-    const started = performance.now();
-    const writer = settle(
-      withStoreLock(
-        file,
-        async () => {
-          ran++;
-          return "section-ran";
-        },
-        { timeoutMs: BUDGET_MS },
-      ),
-    );
+    let message: string;
     try {
-      expect(
-        await watch(() => heldLockDatabases().includes(dbPath), 3000),
-      ).toBe(true);
-      await sleep(30);
-      // Vandalise the lock database while the retry is in flight, then close
-      // the handle: the repair's reopen is what meets the damage.
-      writeFileSync(dbPath, "this is not a sqlite database file");
-      closeAllLockDatabases();
+      const { result, timerSteps } = await driveLock(
+        () =>
+          withStoreLock(
+            file,
+            async () => {
+              ran++;
+              return "section-ran";
+            },
+            { timeoutMs: BUDGET_MS },
+          ),
+        (attempt) => {
+          if (attempt !== 1) return;
+          // Corrupt the file only once the real holder forced a backoff.
+          writeFileSync(dbPath, "this is not a sqlite database file");
+          closeAllLockDatabases();
+        },
+      );
+      expect(timerSteps).toBe(1);
+      if (!("error" in result)) throw new Error("expected a failed reopen");
+      message = result.error;
     } finally {
       await holder.release();
     }
-    const result = await writer;
-    expect(result.ok).toBe(false);
-    expect(result.message).toMatch(
+    expect(message).toMatch(
       /not a database|corrupt|malformed|CANTOPEN|IOERR|EACCES|EPERM|EBUSY/i,
     );
     // Neither of the two refusals this loop knows how to repair: the damage was
     // reported as itself.
-    expect(result.message).not.toMatch(/busy/);
-    expect(result.message).not.toMatch(/database is not open/);
+    expect(message).not.toMatch(/busy/);
+    expect(message).not.toMatch(/database is not open/);
     expect(ran).toBe(0);
-    // A refusal, not a loop: an acquisition that reopened repeatedly would have
-    // spent the whole budget before answering.
-    expect(performance.now() - started).toBeLessThan(BUDGET_MS - 1000);
   });
 
   test("the closed-handle class stays separate from busy and stale", () => {
