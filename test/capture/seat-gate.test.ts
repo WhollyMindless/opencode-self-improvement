@@ -119,6 +119,7 @@ interface SeatCall {
 
 function fakeSeat() {
   const started = Promise.withResolvers<void>();
+  const parked = Promise.withResolvers<void>();
   const starts: SeatCall[] = [];
   const ends: SeatCall[] = [];
   const queue: Array<{ sessionID: string }> = [];
@@ -126,6 +127,7 @@ function fakeSeat() {
   let closed = false;
   const seat = {
     started: started.promise,
+    parked: parked.promise,
     starts,
     ends,
     reads: [] as string[],
@@ -168,7 +170,10 @@ function fakeSeat() {
           seat.failOnce = undefined;
           throw err;
         }
-        if (seat.park) await seat.park;
+        if (seat.park) {
+          parked.resolve();
+          await seat.park;
+        }
         input.signal.throwIfAborted();
         return "[]";
       } finally {
@@ -512,6 +517,57 @@ describe("session eviction during a model call", () => {
   }
 });
 
+// Arm once before installing fake timers. A stalled phase must reach
+// finally and restore the clock before Bun's outer test timeout.
+function seatWatchdog() {
+  const signal = AbortSignal.timeout(10_000);
+  let phase = "capture setup";
+  const timeout = new Promise<never>((_, reject) => {
+    signal.addEventListener(
+      "abort",
+      () => reject(new Error(`Timed out waiting for ${phase}`)),
+      { once: true },
+    );
+  });
+  return {
+    signal,
+    wait(label: string, ...work: (Promise<void> | undefined)[]) {
+      phase = label;
+      return Promise.race([...work, timeout]);
+    },
+  };
+}
+
+// The gate records the wait before its first backoff. Leave the clock
+// frozen through setup, then spend only the admission half of the request.
+async function deferAtSeat(
+  capture: ReturnType<typeof arm>,
+  sid: string,
+  watchdog: ReturnType<typeof seatWatchdog>,
+) {
+  let finished = false;
+  const pass = fire(capture, sid)?.finally(() => {
+    finished = true;
+  });
+  if (!pass) throw new Error(`No capture started for ${sid}`);
+  for (;;) {
+    await nextTurn();
+    const wait = evidenceOf("auto_capture_deferred").find(
+      (f) => f.session === sid,
+    );
+    if (wait) {
+      expect(String(wait.holders)).toBe("1");
+      expect(String(wait.wait_budget_ms)).toBe("300");
+      expect(finished).toBe(false);
+      vi.advanceTimersByTime(300);
+      await watchdog.wait(`${sid} to defer after 300 ms of virtual time`, pass);
+      return wait;
+    }
+    if (finished || watchdog.signal.aborted)
+      throw new Error(`${sid} never reached the occupied seat`);
+  }
+}
+
 describe("deferred-pass window", () => {
   test("a deferred pass keeps its window: the cursor advances only on completion", async () => {
     const { seat, host } = fakeSeat();
@@ -522,52 +578,58 @@ describe("deferred-pass window", () => {
       captureRequestTimeoutMs: 600,
     });
 
-    // Phase 1: an uncontended pass completes and consumes its window.
-    await fire(capture, "ses-window");
-    expect(captureCursor("ses-window").msgs).toBe(2);
-
-    // Phase 2: another session holds the seat; the window session's next
-    // pass — a window that is NOT empty, so it reaches the gate — defers.
-    // The cursor must not move: the work is delayed, not lost.
-    seat.transcript = [...TRANSCRIPT, ...WINDOW_TWO];
     const park = deferredPark();
-    seat.park = park.promise;
-    const holder = fire(capture, "ses-holder");
-    // The request timeout is 600 ms, so the holder's admission wait is up
-    // to 300 ms before it is admitted (the seat is free at that point).
-    await waitFor(() => seat.starts.some((s) => s.sid === "ses-holder"), {
-      boundMs: 5_000,
-    });
-    const deferFire = fire(capture, "ses-window");
-    if (deferFire) await deferFire;
-    expect(captureCursor("ses-window").msgs).toBe(2);
-    expect(
-      evidenceOf("auto_capture_deferred").some(
-        (f) => String(f.session) === "ses-window",
-      ),
-    ).toBe(true);
+    const watchdog = seatWatchdog();
+    vi.useFakeTimers({ now: new Date(2026, 0, 1, 12) });
+    try {
+      // Phase 1: an uncontended pass completes and consumes its window.
+      await watchdog.wait(
+        "initial window to complete",
+        fire(capture, "ses-window"),
+      );
+      expect(captureCursor("ses-window").msgs).toBe(2);
 
-    // Phase 3: the seat frees; the window session's next pass mines the
-    // window the deferred pass kept — the new messages, on top of the
-    // consumed prefix.
-    park.release();
-    await holder;
-    seat.park = undefined;
-    seat.transcript = [
-      ...seat.transcript,
-      {
-        role: "user" as const,
-        text: "Third window: the incident review now schedules the blameless postmortem within two business days of the outage.",
-      },
-      {
-        role: "assistant" as const,
-        text: "The review cadence is recorded; the postmortem is scheduled within two business days.",
-      },
-    ];
-    await fire(capture, "ses-window");
-    expect(captureCursor("ses-window").msgs).toBe(6);
-    expect(seat.starts.filter((s) => s.sid === "ses-window").length).toBe(2);
-    await capture.cleanup?.();
+      // Phase 2: another session holds the seat; the window session's next
+      // pass — a window that is NOT empty, so it reaches the gate — defers.
+      // The cursor must not move: the work is delayed, not lost.
+      seat.transcript = [...TRANSCRIPT, ...WINDOW_TWO];
+      seat.park = park.promise;
+      const holder = fire(capture, "ses-holder");
+      await watchdog.wait("ses-holder to park", seat.parked, holder);
+      expect(seat.starts.at(-1)?.sid).toBe("ses-holder");
+      await deferAtSeat(capture, "ses-window", watchdog);
+      expect(captureCursor("ses-window").msgs).toBe(2);
+      expect(seat.ends.some((call) => call.sid === "ses-holder")).toBe(false);
+
+      // Phase 3: the seat frees; the window session's next pass mines the
+      // window the deferred pass kept — the new messages, on top of the
+      // consumed prefix.
+      park.release();
+      await watchdog.wait("ses-holder to release the seat", holder);
+      seat.park = undefined;
+      seat.transcript = [
+        ...seat.transcript,
+        {
+          role: "user" as const,
+          text: "Third window: the incident review now schedules the blameless postmortem within two business days of the outage.",
+        },
+        {
+          role: "assistant" as const,
+          text: "The review cadence is recorded; the postmortem is scheduled within two business days.",
+        },
+      ];
+      await watchdog.wait(
+        "preserved window to complete after release",
+        fire(capture, "ses-window"),
+      );
+      expect(captureCursor("ses-window").msgs).toBe(6);
+      expect(seat.starts.filter((s) => s.sid === "ses-window").length).toBe(2);
+    } finally {
+      park.release();
+      vi.runOnlyPendingTimers();
+      vi.useRealTimers();
+      await capture.cleanup?.();
+    }
   });
 });
 
@@ -586,41 +648,48 @@ describe("seat keying", () => {
       captureModel: "fake/seat",
       captureEveryNTurns: 1,
     });
-    // A short request timeout so the second capture's wait budget (half of
-    // it) runs out quickly instead of the default thirty seconds.
     const captureB = arm(seatB.host, {
       captureModel: "fake/other",
       captureEveryNTurns: 1,
       captureRequestTimeoutMs: 600,
     });
 
-    const holder = fire(captureA, "ses-a");
-    await waitFor(() => seatA.seat.starts.length === 1);
+    const watchdog = seatWatchdog();
+    vi.useFakeTimers({ now: new Date(2026, 0, 1, 12) });
+    try {
+      const holder = fire(captureA, "ses-a");
+      await watchdog.wait("ses-a to park", seatA.seat.parked, holder);
+      expect(seatA.seat.starts).toHaveLength(1);
 
-    // A different model ref fires while the first is still parked: same
-    // seat, so it waits, defers, and never reaches its model.
-    await fire(captureB, "ses-b");
-    expect(seatB.seat.starts.length).toBe(0);
-    const deferred = evidenceOf("auto_capture_deferred").find(
-      (f) => String(f.session) === "ses-b",
-    );
-    expect(deferred).toBeDefined();
-    expect(String(deferred?.model)).toBe("fake/other");
-    expect(String(deferred?.trigger)).toBe("turn");
-    // One claim, constant key — the second capture never inserted a row.
-    const claims = readClaims();
-    expect(claims.length).toBe(1);
-    expect(claims[0]?.seat_key).toBe(GLOBAL_SEAT_KEY);
+      // A different model ref fires while the first is still parked: same
+      // seat, so it waits, defers, and never reaches its model.
+      const deferred = await deferAtSeat(captureB, "ses-b", watchdog);
+      expect(seatB.seat.starts).toHaveLength(0);
+      expect(seatA.seat.ends).toHaveLength(0);
+      expect(String(deferred.model)).toBe("fake/other");
+      expect(String(deferred.trigger)).toBe("turn");
+      // One claim, constant key — the second capture never inserted a row.
+      const claims = readClaims();
+      expect(claims.length).toBe(1);
+      expect(claims[0]?.seat_key).toBe(GLOBAL_SEAT_KEY);
 
-    // The seat free, the other model ref is admitted — the bound
-    // serializes, it does not exclude.
-    parkA.release();
-    await holder;
-    seatB.seat.park = undefined;
-    await fire(captureB, "ses-b");
-    expect(seatB.seat.starts.length).toBe(1);
-    await captureA.cleanup?.();
-    await captureB.cleanup?.();
+      // The seat free, the other model ref is admitted — the bound
+      // serializes, it does not exclude.
+      parkA.release();
+      await watchdog.wait("ses-a to release the seat", holder);
+      seatB.seat.park = undefined;
+      await watchdog.wait(
+        "ses-b to complete after release",
+        fire(captureB, "ses-b"),
+      );
+      expect(seatB.seat.starts.length).toBe(1);
+    } finally {
+      parkA.release();
+      vi.runOnlyPendingTimers();
+      vi.useRealTimers();
+      await captureA.cleanup?.();
+      await captureB.cleanup?.();
+    }
   });
 
   test("at limit two, one pass's release leaves the sibling claim intact", async () => {
