@@ -19,6 +19,7 @@ export interface CrossProcessHolder {
 export async function childHolder(
   file: string,
   appendLine?: string,
+  watchdog?: AbortSignal,
 ): Promise<CrossProcessHolder> {
   const proc = Bun.spawn(
     [
@@ -29,6 +30,14 @@ export async function childHolder(
     ],
     { stdout: "pipe", stderr: "pipe" },
   );
+  // The parent can be advancing fake timers while it awaits release.
+  // Keep a real kill switch through both the handshake and child exit.
+  const stop = () => proc.kill(9);
+  if (watchdog) {
+    if (watchdog.aborted) stop();
+    else watchdog.addEventListener("abort", stop, { once: true });
+    void proc.exited.then(() => watchdog.removeEventListener("abort", stop));
+  }
   const reader = proc.stdout.getReader();
   const decoder = new TextDecoder();
   let seen = "";
@@ -39,6 +48,9 @@ export async function childHolder(
   }
   if (!seen.includes("held")) {
     const err = await new Response(proc.stderr).text();
+    await proc.exited;
+    if (watchdog?.aborted)
+      throw new Error("Timed out waiting for the child to hold the lock");
     throw new Error(`child never reached the lock: ${err.trim()}`);
   }
   return {

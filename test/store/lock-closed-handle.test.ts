@@ -28,9 +28,7 @@ import {
 } from "../../src/store/lock.ts";
 import { driveLock } from "../helpers/drive-lock.ts";
 import { childHolder } from "../helpers/hold-cross-process.ts";
-import { sleep } from "../helpers/logfmt.ts";
 import { removeStore } from "../helpers/remove-store.ts";
-import { waitFor, WaitTimeout } from "../helpers/wait-for.ts";
 
 const roots: string[] = [];
 function tmp(): string {
@@ -43,47 +41,18 @@ afterEach(() => {
   for (const r of roots.splice(0)) removeStore(r);
 });
 
-// Poll with an answer rather than an exception: these tests assert on the
-// premise itself, so a repair that never happened reads as the premise that
-// failed instead of a timeout with no subject. Only the timeout is an answer:
-// a predicate that throws still propagates.
-async function watch(cond: () => boolean, ms: number): Promise<boolean> {
-  try {
-    await waitFor(cond, { boundMs: ms });
-    return true;
-  } catch (err) {
-    if (err instanceof WaitTimeout) return false;
-    throw err;
-  }
-}
-
-interface Outcome {
-  ok: boolean;
-  value?: string;
-  message?: string;
-}
-function settle(promise: Promise<string>): Promise<Outcome> {
-  return promise.then(
-    (value) => ({ ok: true, value }),
-    (err: unknown) => ({
-      ok: false,
-      message: String((err as Error).message ?? err),
-    }),
-  );
-}
-
-// The budget is far longer than any wait these tests stage, so a refusal that
-// arrives early arrives because something refused it, not because the clock ran
-// out under a loaded runner.
 const BUDGET_MS = 6000;
 
-describe("closed lock handle", () => {
-  test("a handle closed under a live retry reconnects and completes the write", async () => {
-    const file = join(tmp(), "a.logfmt");
-    const dbPath = lockDatabaseFor(file);
-    let ran = 0;
-    const holder = await childHolder(file);
-    const writer = settle(
+// Close a cached connection on a real SQLite backoff. A second backoff
+// with the rival still holding the lock proves the writer reconnected.
+async function closeDuringRetry(file: string, closes: 1 | 2) {
+  const dbPath = lockDatabaseFor(file);
+  const watchdog = AbortSignal.timeout(10_000);
+  const holder = await childHolder(file, undefined, watchdog);
+  let release: ReturnType<typeof holder.release> | undefined;
+  let ran = 0;
+  const { result, timerSteps } = await driveLock(
+    () =>
       withStoreLock(
         file,
         async () => {
@@ -92,28 +61,31 @@ describe("closed lock handle", () => {
         },
         { timeoutMs: BUDGET_MS },
       ),
+    async (step) => {
+      if (step > 2) return;
+      expect(heldLockDatabases()).toContain(dbPath);
+      if (step <= closes) {
+        closeAllLockDatabases();
+        expect(heldLockDatabases()).not.toContain(dbPath);
+      } else {
+        // Do not spend virtual retries while the real child is exiting.
+        release = holder.release();
+        await release;
+      }
+    },
+  ).finally(() => release ?? holder.release());
+  if (watchdog.aborted)
+    throw new Error(
+      "Timed out waiting for the lock holder to exit during retry",
     );
-    let closedUnderRetry = false;
-    try {
-      // The premise: this writer has a cached connection and cannot begin,
-      // because the child holds the lock. Three backoff cycles, so the retry
-      // loop is demonstrably in flight before anything is taken away.
-      expect(
-        await watch(() => heldLockDatabases().includes(dbPath), 3000),
-      ).toBe(true);
-      await sleep(30);
-      closeAllLockDatabases();
-      closedUnderRetry = !heldLockDatabases().includes(dbPath);
-      // The reconnect is observable before the rival lets go: the writer is
-      // still waiting, and what it waits on is a fresh connection.
-      expect(
-        await watch(() => heldLockDatabases().includes(dbPath), 3000),
-      ).toBe(true);
-    } finally {
-      await holder.release();
-    }
-    expect(closedUnderRetry).toBe(true);
-    expect(await writer).toEqual({ ok: true, value: "section-ran" });
+  expect(timerSteps).toBe(2);
+  return { result, ran };
+}
+
+describe("closed lock handle", () => {
+  test("a handle closed under a live retry reconnects and completes the write", async () => {
+    const { result, ran } = await closeDuringRetry(join(tmp(), "a.logfmt"), 1);
+    expect(result).toEqual({ value: "section-ran" });
     expect(ran).toBe(1);
   });
 
@@ -123,7 +95,8 @@ describe("closed lock handle", () => {
     // waiting is the only correct answer, and waiting past the budget is a
     // refusal the caller hears — never a section that ran unlocked.
     const file = join(tmp(), "contended.logfmt");
-    const holder = await childHolder(file);
+    const watchdog = AbortSignal.timeout(10_000);
+    const holder = await childHolder(file, undefined, watchdog);
     const events: string[] = [];
     let ran = 0;
     try {
@@ -147,6 +120,7 @@ describe("closed lock handle", () => {
     } finally {
       await holder.release();
     }
+    expect(watchdog.aborted, "lock holder timed out before exit").toBe(false);
     expect(ran).toBe(0);
     expect(events).toEqual(["timeout"]);
     // Nothing was poisoned on the way out: the next writer takes the lock.
@@ -161,38 +135,11 @@ describe("closed lock handle", () => {
     // the second failure is reported, code and all, rather than spending the
     // budget reopening forever.
     const file = join(tmp(), "a.logfmt");
-    const dbPath = lockDatabaseFor(file);
-    let ran = 0;
-    const holder = await childHolder(file);
-    const writer = settle(
-      withStoreLock(
-        file,
-        async () => {
-          ran++;
-          return "section-ran";
-        },
-        { timeoutMs: BUDGET_MS },
-      ),
-    );
-    let reopened = false;
-    try {
-      expect(
-        await watch(() => heldLockDatabases().includes(dbPath), 3000),
-      ).toBe(true);
-      await sleep(30);
-      closeAllLockDatabases();
-      reopened = await watch(() => heldLockDatabases().includes(dbPath), 3000);
-      // The rival still holds, so the fresh connection is idle in the same
-      // wait, and it can be taken away exactly the same way.
-      closeAllLockDatabases();
-    } finally {
-      await holder.release();
-    }
-    expect(reopened).toBe(true);
-    const result = await writer;
-    expect(result.ok).toBe(false);
-    expect(result.message).toContain("ERR_INVALID_STATE");
-    expect(result.message).toContain("store lock unavailable");
+    const { result, ran } = await closeDuringRetry(file, 2);
+    if (!("error" in result))
+      throw new Error("expected a second close to fail");
+    expect(result.error).toContain("ERR_INVALID_STATE");
+    expect(result.error).toContain("store lock unavailable");
     expect(ran).toBe(0);
     // Reported, not wedged: with the rival gone the store writes normally.
     expect(
@@ -208,7 +155,8 @@ describe("closed lock handle", () => {
     const file = join(tmp(), "a.logfmt");
     const dbPath = lockDatabaseFor(file);
     let ran = 0;
-    const holder = await childHolder(file);
+    const watchdog = AbortSignal.timeout(10_000);
+    const holder = await childHolder(file, undefined, watchdog);
     let message: string;
     try {
       const { result, timerSteps } = await driveLock(
@@ -234,6 +182,7 @@ describe("closed lock handle", () => {
     } finally {
       await holder.release();
     }
+    expect(watchdog.aborted, "lock holder timed out before exit").toBe(false);
     expect(message).toMatch(
       /not a database|corrupt|malformed|CANTOPEN|IOERR|EACCES|EPERM|EBUSY/i,
     );
