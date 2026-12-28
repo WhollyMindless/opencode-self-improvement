@@ -55,6 +55,33 @@ function seedLegacy(fields: Record<string, unknown>) {
 const SK_TOKEN = "sk-" + "Ab1Cd2Ef3Gh4Ij5Kl6Mn7Op8Qr9St0Uv";
 
 describe("memory_export redacts stored credentials", () => {
+  test("global and unstamped rows do not export project-specific paths", async () => {
+    seedLegacy({ content: "legacy note", files: "infra/Dockerfile" });
+    seedLegacy({
+      content: "global note",
+      repo: "global",
+      files: "infra/build.gradle",
+    });
+    const res = await exportMemories();
+    const rows = readFileSync(res.path, "utf8").trim().split("\n").slice(1);
+    expect(rows).toHaveLength(2);
+    for (const row of rows) expect(JSON.parse(row)).not.toHaveProperty("files");
+  });
+
+  test("omit unsafe and machine-local file keys while preserving relative keys", async () => {
+    seedLegacy({
+      content: "clean content",
+      repo: "a1b2c3d4e5f6",
+      files: `src/${SK_TOKEN}.ts,src/main.ts,C:\\Users\\alex\\notes.txt,/home/alex/file,../other/file`,
+    });
+    const res = await exportMemories();
+    const text = readFileSync(res.path, "utf8");
+    expect(text).not.toContain(SK_TOKEN);
+    expect(JSON.parse(text.trim().split("\n")[1] ?? "").files).toEqual([
+      "src/main.ts",
+    ]);
+  });
+
   test("content holding an sk- token exports [redacted], never the token", async () => {
     seedLegacy({ content: `deploy note ${SK_TOKEN} kept for rotation` });
     const res = await exportMemories({ file: "redact-content.jsonl" });

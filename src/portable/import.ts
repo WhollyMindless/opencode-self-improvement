@@ -1,5 +1,6 @@
 // import — split from src/portable.ts. Declaration bodies are unchanged.
-import { open, readFile } from "node:fs/promises";
+import { createHash } from "node:crypto";
+import { readFile } from "node:fs/promises";
 import { allowOutsideStorePaths, memoryRoot } from "../core/config/paths.ts";
 import { resolveContained } from "../store/containment.ts";
 import {
@@ -7,13 +8,17 @@ import {
   quarantineCandidate,
 } from "../store/quarantine/quarantine.ts";
 import { UnresolvedWriterError } from "../store/files/append.ts";
-import { writeTarget } from "../identity/repokey.ts";
+import {
+  normalizeDirPath,
+  type RepoScope,
+  writeTarget,
+} from "../identity/repokey.ts";
 import { getCurrent } from "../core/state.ts";
 import { TYPES } from "../core/types.ts";
 import type { WriteCandidate } from "../gate/gate.ts";
 import { flattenMemoryText } from "../store/sanitize.ts";
 import { nonCaptureTags } from "../core/guidance.ts";
-import { EXPORT_VERSION, exportHeader, stamp } from "./export.ts";
+import { EXPORT_VERSION, exportHeader, portableFiles } from "./export.ts";
 
 // --- import -------------------------------------------------------------------
 
@@ -31,11 +36,29 @@ export interface ImportTally {
   auditError?: string;
 }
 
+// Only resolve the local checkout, never a path supplied by the file. Old
+// directory keys folded case, so require the owner's exact path for those
+// stamps and for directory keys that could collide with a legacy sibling.
+function fileOwner(scope: RepoScope) {
+  const local = normalizeDirPath(scope.path);
+  const hash = (path: string) =>
+    createHash("sha1").update(path).digest("hex").slice(0, 12);
+  const pathKey = hash(local);
+  const legacyKey = hash(local.toLowerCase());
+  return (repo: string, path?: string) =>
+    scope.key === pathKey
+      ? path === scope.path && (repo === pathKey || repo === legacyKey)
+      : repo === scope.key;
+}
+
 // A line is malformed (skipped, never gated) unless it is a JSON object with a
 // known type, a non-empty scope, and non-empty content. Optional fields are
 // sanitized rather than fatal where noted. Control characters in structured
 // metadata make the row malformed; content alone may remain multiline.
-function parseRow(line: string): WriteCandidate | null {
+function parseRow(
+  line: string,
+  ownsFiles?: ReturnType<typeof fileOwner>,
+): WriteCandidate | null {
   let row: unknown;
   try {
     row = JSON.parse(line);
@@ -86,6 +109,17 @@ function parseRow(line: string): WriteCandidate | null {
   // machine. Unstamped rows stay global.
   if (typeof r.repo === "string" && r.repo) c.repo = r.repo;
   if (typeof r.repoPath === "string" && r.repoPath) c.repoPath = r.repoPath;
+  // Check the original stamp before a foreign row is restamped locally.
+  // As with kw, these keys are untrusted search hints, never guidance.
+  if (
+    Array.isArray(r.files) &&
+    c.repo &&
+    c.repo !== "global" &&
+    ownsFiles?.(c.repo, c.repoPath)
+  ) {
+    const files = portableFiles(r.files);
+    if (files) c.files = files;
+  }
   return quarantineCandidate(c);
 }
 
@@ -158,6 +192,7 @@ export async function importMemories(
   if (!writeAt.ok) throw new UnresolvedWriterError(writeAt.sid);
   const currentScope = writeAt.scope;
   let allowFrontier = false;
+  let ownsFiles: ReturnType<typeof fileOwner> | undefined;
   let first = true;
   for (const line of text.replace(/^\uFEFF/, "").split("\n")) {
     if (!line.trim()) continue;
@@ -165,11 +200,14 @@ export async function importMemories(
       first = false;
       const hdr = exportHeader(line);
       if (hdr) {
-        allowFrontier = hdr.version <= EXPORT_VERSION;
+        // Preserve the legacy frontier default. File hints require explicit v1.
+        allowFrontier = (hdr.version ?? 1) <= EXPORT_VERSION;
+        if (hdr.version === 1 && currentScope)
+          ownsFiles = fileOwner(currentScope);
         continue; // metadata line: never a memory row, never a skipped one
       }
     }
-    const c = parseRow(line);
+    const c = parseRow(line, ownsFiles);
     if (!c) {
       tally.skipped++;
       continue;
