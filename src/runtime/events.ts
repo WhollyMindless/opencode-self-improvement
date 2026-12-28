@@ -318,8 +318,8 @@ export async function registerHooks(
         event.freshPrompt = current && selected?.fresh;
         if (current && delivery?.message) {
           const message = delivery.message();
-          event.relevance = message.relevance;
-          event.confirmRelevance = message.confirmRelevance;
+          event.relevance = message?.relevance;
+          event.confirmRelevance = message?.confirmRelevance;
         } else event.relevance = current ? sessions.relevance(sid) : "";
         event.resumedFromPrompt = current && !!selected?.resumed;
         event.revalidateRelevance =

@@ -4,7 +4,7 @@
 import { callsFor } from "../capture/triggers.ts";
 import { SESSION_CAP, SessionLru } from "../core/lru.ts";
 import { authoredFor } from "../core/state.ts";
-import { isNamedSid } from "../identity/repokey.ts";
+import { isNamedSid, sessionBindingToken } from "../identity/repokey.ts";
 import {
   durableHeaders,
   isUserGuided,
@@ -1039,6 +1039,8 @@ export function createInjectionEpochs({
     digestOnly = false,
   ) => {
     const evidence = isNamedSid(sid) ? captureEvidenceContext(sid) : undefined;
+    const binding = sid ? sessionBindingToken(sid) : undefined;
+    const requestTurn = sid ? latestPrompt.get(sid) : undefined;
     const channel = includeKnowledge ? "system" : "user";
     const previousChannel = sid ? knowledgeChannels.get(sid) : undefined;
     if (sid) knowledgeChannels.set(sid, channel);
@@ -1131,6 +1133,14 @@ export function createInjectionEpochs({
     // Another request can refresh the same prompt during the status write.
     // Read the outgoing message and its receipt together at handoff.
     const message = () => {
+      // A later turn or workspace must never supply bytes to this request,
+      // even for hosts that omit promptText. A same-turn refresh is fine.
+      if (
+        sid &&
+        (latestPrompt.get(sid) !== requestTurn ||
+          sessionBindingToken(sid) !== binding)
+      )
+        return undefined;
       const snapshot = ep && sid ? epoch.get(sid) : undefined;
       return {
         relevance: snapshot?.block ?? "",

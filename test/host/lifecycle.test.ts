@@ -9,6 +9,7 @@ import type {
 import { ev, readEvidenceLog } from "../helpers/logfmt.ts";
 import { guarded } from "../../src/core/hooks.ts";
 import { createSessionContext } from "../../src/identity/session-context.ts";
+import { rememberSessionDir } from "../../src/identity/repokey.ts";
 import { createInjectionEpochs } from "../../src/inject/epochs.ts";
 import { PULL_SHIPPED } from "../../src/inject/pull.ts";
 import { appendMemory } from "../../src/store/files/append.ts";
@@ -109,6 +110,38 @@ test("a same-prompt refresh before message handoff pairs outgoing bytes with the
     utf8Bytes: String(Buffer.byteLength(event.relevance!)),
   });
 });
+
+test.each(["workspace", "turn"])(
+  "a displaced message cannot confirm another %s's block",
+  async (change) => {
+    const { h, sessions } = await setup();
+    const sid = "displaced";
+    await h.prompt({ sessionID: sid, text: FACT });
+    const deliver = sessions.deliver;
+    sessions.deliver = async (...args) => {
+      const first = await deliver(...args);
+      if (change === "workspace") {
+        const moved = join(store.root, "moved");
+        mkdirSync(moved);
+        rememberSessionDir(sid, moved);
+      } else await sessions.prompt(sid, "other turn");
+      sessions.addSessionFact(sid, "unrelated fact");
+      await deliver(...args);
+      return first;
+    };
+    const event: ContextEvent = {
+      sessionID: sid,
+      metadataTransport: true,
+      observedResults: [],
+      ...(change === "workspace" ? { promptText: FACT } : {}),
+    };
+    await h.context(event);
+    expect(sessions.relevance(sid)).toContain("unrelated fact");
+    expect(event.relevance).toBeUndefined();
+    expect(event.confirmRelevance).toBeUndefined();
+    expect(ev(readEvidenceLog(), "relevance_delivered")).toHaveLength(0);
+  },
+);
 
 test("normalized lifecycle settles each session's receipts once before delivering context", async () => {
   const { h, hits } = await setup();

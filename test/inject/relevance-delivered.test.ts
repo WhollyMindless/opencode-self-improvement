@@ -158,7 +158,7 @@ test("a message receipt accepts only its own frozen block, once per request", as
   const sessions = epochs();
   const id = await seed(ordinary);
   await sessions.prompt(sid, prompt);
-  const request = (await sessions.deliver(sid, () => {}, false)).message!();
+  const request = (await sessions.deliver(sid, () => {}, false)).message!()!;
   const block = request.relevance;
   expect(block).toContain(ordinary);
   await request.confirmRelevance("different block");
