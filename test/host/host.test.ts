@@ -212,6 +212,7 @@ describe("host compatibility adapters", () => {
   });
 
   test("the two sources are told apart — cumulative replaces, message receipts sum", () => {
+    forgetUsage("s");
     // The finding: with message-1 usage 50 answer + 20 reasoning and
     // message-2 usage 60 + 30, the old overwrite rendered 90 "session-wide"
     // although the session produced 160.
@@ -257,6 +258,7 @@ describe("host compatibility adapters", () => {
     // message receipt stands alone, not added to ghosts of the old session.
     forgetUsage("s");
     const fresh = foldUsage(msg("m3", 5, 5), "2026-11-11T00:00:04.000Z");
+    forgetUsage("s");
     expect((fresh.output ?? 0) + (fresh.reasoning ?? 0)).toBe(10);
   });
 
