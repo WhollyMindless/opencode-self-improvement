@@ -19,7 +19,8 @@
 //
 // Usage: spawned by test/capture/seat-gate-cross-process.test.ts. Env:
 //   OSI_CHILD_SID, OSI_CHILD_EVENTS, OSI_CHILD_HOLD_MS, OSI_CHILD_REPO,
-//   OSI_CHILD_CTRL (harness control dir: boot-/ready-/go-<sid> files),
+//   OSI_CHILD_HOLD_MS=barrier waits for finish-model in OSI_CHILD_CTRL,
+//   the harness control directory with boot-/ready-/go-<sid> files.
 //   OSI_CHILD_LIMIT (captureSeatLimit; "default" omits it),
 //   OSI_CHILD_MODEL (captureModel; defaults to "fake/seat" — the shared-seat
 //   test varies it so children hold DIFFERENT model refs),
@@ -258,6 +259,10 @@ const host = {
           input.signal.throwIfAborted();
           await new Promise((resolve) => setTimeout(resolve, 10));
         }
+      } else if (hold === "snapshot") {
+        // This is the only writer left after the crash. Record the actual
+        // admission before returning, even if the periodic poll missed it.
+        await pollGateDb();
       } else {
         await new Promise((resolve) => setTimeout(resolve, Number(hold)));
       }
