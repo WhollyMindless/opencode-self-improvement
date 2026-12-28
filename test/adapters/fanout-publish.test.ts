@@ -366,9 +366,9 @@ describe.skipIf(!NODE)("fanout-publish CLI, end to end", () => {
     } else {
       symlinkSync(node, join(binDir, "gh"));
     }
-    // Keep the CLI's 50 ms poll cadence. Only a retry advances the virtual
-    // clock, so four completed polls exhaust the budget regardless of runner
-    // speed. Network I/O and Bun's hang watchdog stay on real time.
+    // Only a retry advances the virtual clock. Four polls exhaust the
+    // budget regardless of runner speed. Network I/O and Bun's hang
+    // watchdog stay on real time.
     writeFileSync(
       join(binDir, "poll-clock.cjs"),
       `const poll = Number(process.env.FANOUT_READY_POLL_MS);
@@ -378,9 +378,13 @@ const schedule = globalThis.setTimeout;
 globalThis.setTimeout = (callback, ms, ...args) => {
   if (ms !== poll) return schedule(callback, ms, ...args);
   now += poll;
-  return schedule(callback, 50, ...args);
+  return schedule(callback, 0, ...args);
 };
 `,
+    );
+    writeFileSync(
+      join(binDir, "package.json"),
+      JSON.stringify({ type: "commonjs" }),
     );
     // Drain the dispatch body before exiting so the parent cannot hit EPIPE.
     writeFileSync(
