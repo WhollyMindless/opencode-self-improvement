@@ -326,6 +326,16 @@ describe("init internals", () => {
       blocked: 0,
     };
     expect(formatInit(s)).toContain("Initialized x");
+    const prior = { ...s, stampTs: "2026-01-01T00:00:00.000Z" };
+    const retry = formatInit({ ...prior, stampError: "write failed" });
+    expect(retry).toContain("/repo-init force");
+    expect(retry).not.toContain("init will run again");
+    const refused = formatInit({
+      ...prior,
+      stampRetireError: "retirement failed",
+    });
+    expect(refused).toContain("Legacy stamp row NOT retired");
+    expect(refused).not.toContain("Run init again");
     const real = await runInit({ liveRoot: fixture, force: true });
     expect(formatInit(real)).toContain("Memories: written=");
   });
@@ -616,6 +626,7 @@ describe("legacy init-stamp rows are inert, and a migration reports what it did"
     expect(s.skipped).toBe(false);
     expect(s.stampError).toBeTruthy();
     expect(formatInit(s)).toContain("the migration will be retried");
+    expect(formatInit(s)).toContain("if HEAD differs from the stored stamp");
     expect(formatInit(s)).not.toContain("init will run again");
     unlinkSync(stampDir());
     const retry = await runInit({ liveRoot: fixture });

@@ -16,7 +16,7 @@ export function formatInit(s: InitSummary): string {
   // repair's partial count: the migration is durable, the row is still there,
   // and the operator reads which half failed.
   const retireFault = s.stampRetireError
-    ? `Legacy stamp row NOT retired (${s.stampRetireError}); it stays in the store, withheld from recall. Run init again.`
+    ? `Legacy stamp row NOT retired (${s.stampRetireError}). It stays in the store, withheld from recall.`
     : "";
   // a repair that did something, or could not finish, is reported. A quiet
   // "Nothing to do." over a store that still holds a live poisoned row is the
@@ -42,8 +42,10 @@ export function formatInit(s: InitSummary): string {
   }
   const scr = s.scripts.map((r2) => `- ${r2.source}: "${r2.cmd}"`).join("\n");
   const retry = s.stampMigrationPending
-    ? "the migration will be retried"
-    : "init will run again";
+    ? "the migration will be retried. Init also runs if HEAD differs from the stored stamp."
+    : s.stampTs
+      ? "use /repo-init force to retry this run"
+      : "init will run again";
   const stamp = s.stampError
     ? `; stamp NOT recorded (${s.stampError}) — ${retry}`
     : `; stamp=${s.stampTs ?? "-"}`;

@@ -210,9 +210,8 @@ export async function runInit(args: InitArgs): Promise<InitSummary> {
   }
 
   // The stamp is bookkeeping about this run, not a claim for the model to read,
-  // so it is a file rather than a gated row. A fault is reported, never
-  // swallowed: the honest consequence is "init will run again", and saying so
-  // beats a stamp the operator believes was written.
+  // so it is a file rather than a gated row. Report a failed write even
+  // when the previous stamp can still answer the next init.
   const stampTs = new Date().toISOString();
   const stampError = writeStampFile(stampKey, scope, root, head, stampTs);
   // Force or a changed HEAD can publish a fresh stamp after the copy
