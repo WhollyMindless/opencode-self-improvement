@@ -22,7 +22,7 @@ import {
   gitRootOf,
 } from "./detect.ts";
 import { type RetagResult, retagQuarantinedRows } from "./retag.ts";
-import { readStamp, writeStampFile } from "./stamp.ts";
+import { readStamp, retireLegacyStampRow, writeStampFile } from "./stamp.ts";
 import { previousCommands } from "./package-commands.ts";
 import { markSuperseded } from "../store/files/supersede.ts";
 
@@ -51,8 +51,10 @@ export interface InitSummary {
   staleCommands?: number;
   /** The stamp file could not be written; init must be re-run. */
   stampError?: string;
-  /** True when we honoured a legacy stamp, even if the copy failed. */
+  /** True when a legacy store-row stamp was honoured and copied to the file. */
   stampMigrated?: boolean;
+  /** The audited row is still the only stamp after a failed copy. */
+  stampMigrationPending?: boolean;
   /**
    * A honoured legacy stamp row is still active: its retirement did not
    * land. The migration itself is durable; the row is inert either
@@ -105,6 +107,7 @@ export async function runInit(args: InitArgs): Promise<InitSummary> {
     stampError: migrateStampError,
     retireError,
   } = await readStamp(scope, root, stampKeyHint, args.sessionID, reader);
+  const copyFailed = migrateStampError !== undefined;
   if (prior && !force && prior.head === head) {
     await record(
       "init_skip",
@@ -138,6 +141,7 @@ export async function runInit(args: InitArgs): Promise<InitSummary> {
       blocked: 0,
       stampError: migrateStampError,
       stampMigrated: migrated || undefined,
+      stampMigrationPending: copyFailed || undefined,
       stampRetireError: retireError,
       retag,
     };
@@ -211,6 +215,12 @@ export async function runInit(args: InitArgs): Promise<InitSummary> {
   // beats a stamp the operator believes was written.
   const stampTs = new Date().toISOString();
   const stampError = writeStampFile(stampKey, scope, root, head, stampTs);
+  // Force or a changed HEAD can publish a fresh stamp after the copy
+  // failed. Future reads will use that file and never see the old row.
+  const finalRetireError =
+    copyFailed && prior && stampError === undefined
+      ? (await retireLegacyStampRow(prior.ts)).retireError
+      : retireError;
 
   await record(
     "init_complete",
@@ -226,8 +236,7 @@ export async function runInit(args: InitArgs): Promise<InitSummary> {
       stale_commands: staleCommands || undefined,
       stamp: stampError ? "-" : stampTs,
       stamp_error: stampError,
-      // A migration that copied the row but could not retire it.
-      stamp_retire_error: retireError,
+      stamp_retire_error: finalRetireError,
       migrated: migrated || undefined,
       retagged: retag.retagged || undefined,
       retag_blocked: retag.blocked || undefined,
@@ -253,7 +262,9 @@ export async function runInit(args: InitArgs): Promise<InitSummary> {
     stampTs: stampError ? (prior?.ts ?? undefined) : stampTs,
     stampError,
     stampMigrated: migrated || undefined,
-    stampRetireError: retireError,
+    stampMigrationPending:
+      (copyFailed && stampError !== undefined) || undefined,
+    stampRetireError: finalRetireError,
     skipped: false,
     written,
     collapsed,

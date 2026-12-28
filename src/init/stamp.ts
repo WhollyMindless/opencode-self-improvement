@@ -179,7 +179,7 @@ export interface StampRead {
   stamp: InitStamp | null;
   /** The repository identity key the stamp file is (or would be) named for. */
   key: string;
-  /** True when we honoured a legacy stamp. A failed copy sets stampError. */
+  /** True when a legacy store-row stamp was honoured and copied to the file. */
   migrated: boolean;
   /**
    * The migration copy could not be written. The row was still
@@ -222,7 +222,7 @@ export async function readStamp(
   const stampError = writeStampFile(key, scope, root, legacy.head, legacy.ts);
   // A failed copy leaves the row as the only source for the next init.
   if (stampError !== undefined) {
-    return { stamp: legacy, key, migrated: true, stampError };
+    return { stamp: legacy, key, migrated: false, stampError };
   }
   return {
     stamp: legacy,
@@ -244,7 +244,7 @@ export async function readStamp(
  * not land — the operator hears which half failed instead of reading a clean
  * migration.
  */
-async function retireLegacyStampRow(
+export async function retireLegacyStampRow(
   ts: string,
 ): Promise<{ retireError?: string }> {
   try {
