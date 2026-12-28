@@ -198,7 +198,11 @@ describe("re-tag repair", () => {
   test("a retry skips an incomplete quarantined copy and reuses the complete one", async () => {
     const old = "2026-11-01T10:00:00.000Z";
     const incomplete = "2026-11-01T10:00:01.000Z";
-    seedAt(old, { files: "src/pricing.ts", verify: "check.sh" });
+    seedAt(old, {
+      files: "src/pricing.ts",
+      verify: "check.sh",
+      kw: "CacheKey",
+    });
     writeFileSync(join(memoryRoot(), "check.sh"), "exit 0\n");
     seedAt(incomplete, { tags: TWIN_TAGS });
     throwOn.add(old);
@@ -212,6 +216,7 @@ describe("re-tag repair", () => {
     const copy = rows.find((r) => r.ts === successor);
     expect(copy?.files).toEqual(["src/pricing.ts"]);
     expect(copy?.verify).toBe("check.sh");
+    expect(copy?.kw).toEqual(["cachekey"]);
     expect(copy?.tags).toContain("quarantine");
     expect(rows).toHaveLength(3);
   });

@@ -19,7 +19,13 @@ import { runWriteGate, type GateContext } from "../gate/gate.ts";
 import { markSuperseded } from "../store/files/supersede.ts";
 import { normalizeVerify } from "../store/files/append.ts";
 import { loadAll } from "../store/files/load.ts";
-import type { Memory } from "../store/model/memory.ts";
+import {
+  type Memory,
+  normalizeConflictFields,
+  normalizeFiles,
+  normalizeKeywords,
+  normalizeOriginal,
+} from "../store/model/memory.ts";
 import { isActive } from "../store/model/predicates.ts";
 import { isVisibleTo } from "../store/model/visibility.ts";
 import {
@@ -142,13 +148,23 @@ export async function retagQuarantinedRows(
     );
     // Compare against what append can store, including on a retry while a
     // certificate is unavailable. Append still validates at the write boundary.
-    replacement.verify = normalizeVerify(replacement.verify);
+    const conflict = normalizeConflictFields(replacement);
+    const stored = {
+      ...replacement,
+      kw: normalizeKeywords(replacement.kw),
+      files: normalizeFiles(replacement.files),
+      verify: normalizeVerify(replacement.verify),
+      original: normalizeOriginal(replacement.original),
+      ref: conflict.ref,
+      claim: conflict.claim,
+      klass: conflict.klass,
+    };
     const outcome = await runWriteGate(replacement, {
       ...ctx,
       supersedesTs: row.ts,
       isRetagTwin: (other) =>
         isActive(other) &&
-        isDeepStrictEqual(reTagged(other, other.tags ?? []), replacement),
+        isDeepStrictEqual(reTagged(other, other.tags ?? []), stored),
       durable,
     });
     // The gate can retire stale rows even when it blocks this write.
