@@ -32,6 +32,8 @@ type ToolRecord = {
 export interface CaptureFakes {
   events: {
     subscribeCalls: number;
+    readonly waiting: number;
+    readonly ended: number;
     signals: AbortSignal[];
     push: (event: unknown) => void;
     close: () => void;
@@ -107,9 +109,18 @@ export async function loadPlugin(
   type Subscriber = { q: unknown[]; wake: (() => void) | null };
   const subs: Subscriber[] = [];
   let queueClosed = false;
+  let ended = 0;
   const capture: CaptureFakes = {
     events: {
       subscribeCalls: 0,
+      // Push wakes each subscriber synchronously. It parks again only
+      // after the consumer has handled every queued event.
+      get waiting() {
+        return subs.filter((s) => s.wake && s.q.length === 0).length;
+      },
+      get ended() {
+        return ended;
+      },
       signals: [],
       push: (event) => {
         for (const s of subs) s.q.push(event);
@@ -188,20 +199,24 @@ export async function loadPlugin(
         // [Symbol.asyncIterator] async method is dropped by Bun 1.4.3's
         // transpiler, hence generators).
         return (async function* () {
-          for (;;) {
-            if (sub.q.length) yield sub.q.shift();
-            else if (queueClosed || o?.signal?.aborted) return;
-            else {
-              await new Promise<void>((resolve) => {
-                const done = () => {
-                  sub.wake = null;
-                  o?.signal?.removeEventListener("abort", done);
-                  resolve();
-                };
-                sub.wake = done;
-                o?.signal?.addEventListener("abort", done, { once: true });
-              });
+          try {
+            for (;;) {
+              if (sub.q.length) yield sub.q.shift();
+              else if (queueClosed || o?.signal?.aborted) return;
+              else {
+                await new Promise<void>((resolve) => {
+                  const done = () => {
+                    sub.wake = null;
+                    o?.signal?.removeEventListener("abort", done);
+                    resolve();
+                  };
+                  sub.wake = done;
+                  o?.signal?.addEventListener("abort", done, { once: true });
+                });
+              }
             }
+          } finally {
+            ended++;
           }
         })();
       },
