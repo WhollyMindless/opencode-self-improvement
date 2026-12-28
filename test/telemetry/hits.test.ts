@@ -5,7 +5,15 @@
 // has never seen, and the qualifier the surfaces must carry when the ledger
 // is too young to call anything "never retrieved".
 import { Database } from "bun:sqlite";
-import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  setSystemTime,
+  spyOn,
+  test,
+} from "bun:test";
 import * as fs from "node:fs/promises";
 import { driveLock } from "../helpers/drive-lock.ts";
 import {
@@ -438,41 +446,39 @@ describe("the ring", () => {
 
 describe("use signals and the honest window", () => {
   test("a re-ingested row cannot inherit the reinforcement of the row that held its words", async () => {
-    // The ledger keys by row ts. Prune the row, write the same content again:
-    // new ts, no credit — old hits belong to the retired identity.
-    await appendMemory({
+    const fact = {
       type: "learning",
       scope: "rev",
       content: "the vault rotates on the first monday",
-    });
-    const [original] = await loadAll();
-    await recordHits("recall", "s", [original!], ["vault"]);
-    const ledger = await readLedger();
-    expect(ledger.byRow.get(original!.ts)?.count).toBe(1);
+    } as const;
+    const start = Date.UTC(2026, 0, 1, 12);
+    setSystemTime(new Date(start));
+    try {
+      await appendMemory(fact);
+      const [original] = await loadAll();
+      if (!original) throw new Error("Missing original memory");
+      await recordHits("recall", "s", [original], ["vault"]);
+      const ledger = await readLedger();
+      expect(ledger.byRow.get(original.ts)?.count).toBe(1);
 
-    // "Prune" (delete the day file) and re-capture the same fact.
-    removeStore(memoryRoot());
-    mkdirSync(memoryRoot(), { recursive: true });
-    resetLedgerCache();
-    // appendMemory stamps `ts` from the wall clock at millisecond resolution
-    // and only bumps it when that ts is ALREADY in the day file. This test
-    // deletes the store between the two writes, so nothing forces the second
-    // stamp forward: both rows land in the same millisecond whenever the prune
-    // is fast enough, and the identity difference under test becomes luck.
-    // Cross the millisecond boundary so the new ts is genuinely new.
-    const stampMs = Date.now();
-    while (Date.now() === stampMs) {
-      // spin
+      // Prune only the day file. The old identity must still have credit
+      // when we ask whether the new identity inherited it.
+      await fs.unlink(original.file);
+      resetLedgerCache();
+      setSystemTime(new Date(start + 1000));
+      await appendMemory(fact);
+      const rows = await loadAll();
+      expect(rows).toHaveLength(1);
+      const [fresh] = rows;
+      if (!fresh) throw new Error("Missing re-ingested memory");
+      expect(fresh.content).toBe(original.content);
+      expect(fresh.ts).not.toBe(original.ts);
+      const signals = await useSignals();
+      expect(signals.get(original.ts)?.count).toBe(1);
+      expect(signals.get(fresh.ts)).toBeUndefined();
+    } finally {
+      setSystemTime();
     }
-    await appendMemory({
-      type: "learning",
-      scope: "rev",
-      content: "the vault rotates on the first monday",
-    });
-    const [fresh] = await loadAll();
-    expect(fresh!.ts).not.toBe(original!.ts);
-    const signals = await useSignals();
-    expect(signals.get(fresh!.ts)).toBeUndefined(); // credit denied to the new identity
   });
 
   test("neverRetrieved covers no-use AND stale-use; usedRecently counts the other side", async () => {
