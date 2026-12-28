@@ -47,13 +47,12 @@ test.each([
       );
       const rows = await loadAll();
       expect(rows).toHaveLength(2);
-      expect(rows.find((m) => m.ts === survivor)).toMatchObject({ content });
-      expect(
-        rows.find((m) => m.ts === survivor)!.superseded_by,
-      ).toBeUndefined();
-      expect(rows.find((m) => m.ts === target)!.superseded_by).toBe(
-        reason ? undefined : survivor,
-      );
+      const kept = rows.find((m) => m.ts === survivor);
+      const prior = rows.find((m) => m.ts === target);
+      expect(kept).toMatchObject({ content });
+      expect(kept?.superseded_by).toBeUndefined();
+      expect(prior).toBeDefined();
+      expect(prior?.superseded_by).toBe(reason ? undefined : survivor);
       if (reason) {
         expect(reply.content).toContain(
           `was NOT retired — the survivor does not carry what this update asked for (${reason.replace("REPO", key)}), and the fold would drop it. Both stay active.`,
