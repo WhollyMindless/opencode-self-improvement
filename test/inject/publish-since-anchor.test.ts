@@ -6,14 +6,8 @@
 // preserved. POSIX renames never fail on reader contention, hence the
 // Windows gate; the red leg is windows-latest CI.
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import {
-  closeSync,
-  existsSync,
-  mkdtempSync,
-  openSync,
-  readFileSync,
-  writeFileSync,
-} from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { withBlockedRename } from "../helpers/blocked-rename.ts";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileIdentity, writeAtomic } from "../../src/core/logfmt/publish.ts";
@@ -25,14 +19,11 @@ describe.skipIf(skip)(
   "anchored publish under Windows reader contention",
   () => {
     let root: string;
-    let holds: number[] = [];
 
     beforeEach(() => {
       root = mkdtempSync(join(tmpdir(), "osi-since-"));
     });
     afterEach(() => {
-      for (const fd of holds) closeSync(fd);
-      holds = [];
       removeStore(root);
     });
 
@@ -41,33 +32,15 @@ describe.skipIf(skip)(
       writeFileSync(file, "ts=2026-01-01T00:00:00.000Z a=1\n");
       const since = await fileIdentity(file);
 
-      // A reader handle blocks the destination's replacement but not appends —
-      // the exact Windows state the retry window exists for.
-      holds.push(openSync(file, "r"));
-      const ours = writeAtomic(
+      await withBlockedRename(
         file,
-        "ts=2026-01-01T00:00:00.000Z a=2\n",
-        since,
+        async () => {
+          await expect(
+            writeAtomic(file, "ts=2026-01-01T00:00:00.000Z a=2\n", since),
+          ).rejects.toThrow();
+        },
+        { append: "ts=2026-01-01T00:00:00.100Z foreign=1\n" },
       );
-      // Attach the outcome handler NOW. The correct behaviour is to reject
-      // during the waits below, and an awaited-later rejection is an unhandled
-      // one: Bun tears the fixture down mid-test and the leak lands on the
-      // next test's shared state.
-      const settled = ours.then(
-        () => ({ ok: true as const }),
-        () => ({ ok: false as const }),
-      );
-
-      // The first rename fails on the handle; append out of band inside the
-      // window so the identity check on the next pass sees a moved file.
-      await new Promise((r) => setTimeout(r, 150));
-      writeFileSync(file, "ts=2026-01-01T00:00:00.100Z foreign=1\n", {
-        flag: "a",
-      });
-      await new Promise((r) => setTimeout(r, 100));
-      closeSync(holds.pop()!);
-
-      expect((await settled).ok).toBe(false);
       const text = readFileSync(file, "utf8");
       expect(text).toInclude("foreign=1"); // the retry must NOT bury the append
       expect(text).not.toInclude("a=2"); // and our stale copy must not land
@@ -78,19 +51,11 @@ describe.skipIf(skip)(
       const file = join(root, "2026-01-02.logfmt");
       writeFileSync(file, "ts=2026-01-02T00:00:00.000Z a=1\n");
       const since = await fileIdentity(file);
-      holds.push(openSync(file, "r"));
-      const ours = writeAtomic(
+      await withBlockedRename(
         file,
-        "ts=2026-01-02T00:00:00.000Z a=2\n",
-        since,
+        () => writeAtomic(file, "ts=2026-01-02T00:00:00.000Z a=2\n", since),
+        { blockRetry: true },
       );
-      const settled = ours.then(
-        () => ({ ok: true as const }),
-        () => ({ ok: false as const }),
-      );
-      await new Promise((r) => setTimeout(r, 150));
-      closeSync(holds.pop()!); // the blocker was a bare reader: retry lands
-      expect((await settled).ok).toBe(true);
       expect(readFileSync(file, "utf8")).toInclude("a=2");
     });
   },
