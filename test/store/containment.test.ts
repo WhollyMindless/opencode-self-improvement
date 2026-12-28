@@ -12,7 +12,7 @@
 //
 // Hermetic: temp OPENCODE_MEMORY_DIR / OPENCODE_COMMANDS_DIR, no network, no
 // real home directory is written to (every `~` probe is asserted ABSENT).
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import {
   chmodSync,
   existsSync,
@@ -20,11 +20,12 @@ import {
   mkdtempSync,
   readdirSync,
   readFileSync,
-  rmSync,
+  type Stats,
   statSync,
   symlinkSync,
   writeFileSync,
 } from "node:fs";
+import * as fs from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { exportsDir, memoryRoot } from "../../src/core/config/paths.ts";
@@ -38,6 +39,7 @@ import {
   resolveContained,
 } from "../../src/store/containment.ts";
 import { type LoadedPlugin, loadPlugin } from "../harness.ts";
+import { canSymlinkFile } from "../helpers/can-symlink-file.ts";
 import { removeStore } from "../helpers/remove-store.ts";
 
 // The harness types tools as a loose record; this fails loudly at the call site
@@ -82,28 +84,6 @@ function makeLink(target: string, linkPath: string): void {
     symlinkSync(target, linkPath, "junction");
   }
 }
-
-// Two fixtures below build a symlink directly — a junction cannot replace them
-// (one must dangle, one must point at a FILE) — and creating a symlink needs
-// Developer Mode or admin on Windows, so on an unprivileged box the fixture's
-// own symlinkSync throws EPERM before resolveContained is ever called.
-// Skip on the machine's actual capability, probed once with the same call the
-// fixtures make — not on the platform label: GitHub's Windows runners hold the
-// privilege (test-windows runs the rest of this file green) and keep executing
-// these tests; unprivileged dev boxes stop paying a fake-red triage tax.
-const CAN_SYMLINK = (() => {
-  const probe = mkdtempSync(join(tmpdir(), "osi-symlink-cap-"));
-  try {
-    symlinkSync(join(probe, "nothing-here"), join(probe, "probe"));
-    return true;
-  } catch (err) {
-    if (err instanceof Error && "code" in err && err.code === "EPERM")
-      return false;
-    throw err;
-  } finally {
-    removeStore(probe);
-  }
-})();
 
 const outsidePayload = (marker: string) =>
   `${[
@@ -212,7 +192,7 @@ describe("resolveContained", () => {
     ).toBe(join(exportsDir(), "out.jsonl"));
   });
 
-  test.skipIf(!CAN_SYMLINK)(
+  test.skipIf(!canSymlinkFile)(
     "a dangling symlink in the path is refused, not waved through",
     async () => {
       // realAncestor() must lstat(), not stat(): stat() follows this link to
@@ -237,15 +217,13 @@ describe("resolveContained", () => {
     expect(existsSync(join(outside, "payload.jsonl"))).toBe(false);
   });
 
-  // File symlinks need elevation on Windows and a junction cannot stand in for
-  // one; the in-store case below pins the same branch on every platform.
-  test.skipIf(process.platform === "win32")(
+  test.skipIf(!canSymlinkFile)(
     "a symlink as the final component is rejected, not followed",
     async () => {
       const victim = join(root, "victim.jsonl");
       writeFileSync(victim, "do not overwrite me\n");
       mkdirSync(exportsDir(), { recursive: true });
-      makeLink(victim, join(exportsDir(), "out.jsonl"));
+      symlinkSync(victim, join(exportsDir(), "out.jsonl"));
       await expect(
         resolveContained("out.jsonl", exportsDir(), { label: "t" }),
       ).rejects.toThrow(/symbolic link/);
@@ -294,29 +272,46 @@ describe("resolveContained", () => {
     );
   });
 
-  // Which traversal failures a platform reports at all is OS behavior, not
-  // ours: Windows turns ENOTDIR/ELOOP into ENOENT, so the path simply looks
-  // absent and containment has nothing to wrap.
-  test.skipIf(process.platform === "win32")(
-    "raw filesystem errors never reach the caller",
-    async () => {
-      // ENOTDIR and ELOOP used to surface as Bun's own text — errno plus the full
-      // resolved path — straight into a model-facing tool result.
-      writeFileSync(join(memoryRoot(), "status.json"), "{}\n");
-      symlinkSync(join(memoryRoot(), "loop-a"), join(memoryRoot(), "loop-b"));
-      symlinkSync(join(memoryRoot(), "loop-b"), join(memoryRoot(), "loop-a"));
-      for (const p of [
-        join(memoryRoot(), "status.json", "x.jsonl"), // ENOTDIR
-        join(memoryRoot(), "loop-a", "x.jsonl"), // ELOOP
-      ]) {
-        expect(
-          await refusal(() =>
-            resolveContained(p, memoryRoot(), { label: "t" }),
-          ),
-        ).toBe("t could not be resolved");
+  test("raw filesystem errors never reach the caller", async () => {
+    // Windows can report ENOENT for both fixtures, which legitimately
+    // describes a missing path. Supply the two traversal errors at lstat
+    // there and keep the native filesystem cases on POSIX.
+    if (process.platform === "win32") {
+      const target = join(memoryRoot(), "x.jsonl");
+      const files: { lstat(path: string): Promise<Stats> } = fs;
+      const original = files.lstat;
+      for (const code of ["ENOTDIR", "ELOOP"]) {
+        let hits = 0;
+        const probe = spyOn(files, "lstat").mockImplementation(async (path) => {
+          if (path !== target) return original(path);
+          hits++;
+          throw Object.assign(new Error(`${code}: ${target}`), { code });
+        });
+        try {
+          expect(
+            await refusal(() =>
+              resolveContained(target, memoryRoot(), { label: "t" }),
+            ),
+          ).toBe("t could not be resolved");
+          expect(hits).toBe(1);
+        } finally {
+          probe.mockRestore();
+        }
       }
-    },
-  );
+      return;
+    }
+    writeFileSync(join(memoryRoot(), "status.json"), "{}\n");
+    symlinkSync(join(memoryRoot(), "loop-a"), join(memoryRoot(), "loop-b"));
+    symlinkSync(join(memoryRoot(), "loop-b"), join(memoryRoot(), "loop-a"));
+    for (const p of [
+      join(memoryRoot(), "status.json", "x.jsonl"), // ENOTDIR
+      join(memoryRoot(), "loop-a", "x.jsonl"), // ELOOP
+    ]) {
+      expect(
+        await refusal(() => resolveContained(p, memoryRoot(), { label: "t" })),
+      ).toBe("t could not be resolved");
+    }
+  });
 
   test("the root itself is not a destination", async () => {
     // Accepting `.` would create a REGULAR FILE named `exports` on a fresh
@@ -372,7 +367,7 @@ describe("resolveContained", () => {
     expect(readdirSync(outside)).toEqual([]);
   });
 
-  test.skipIf(!CAN_SYMLINK)(
+  test.skipIf(!canSymlinkFile)(
     "a link to another file INSIDE the root is refused, not followed",
     async () => {
       // The realpath check passes (both ends are inside); only an lstat at the

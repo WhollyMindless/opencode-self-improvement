@@ -74,16 +74,6 @@ const goSeenFile = ctrlDir ? join(ctrlDir, `go-seen-${sid}`) : "";
 // 20000 ms) and killed, after ready (15000 ms) and with margin.
 const GO_WAIT_CAP_MS = 45_000;
 
-// The claim-release anomaly bound for the pre-cleanup settle: the pass's
-// epilogue releases the seat claim within the product's 500 ms release-retry
-// budget plus its terminal-receipt write, and the poller's next 25 ms sample
-// is the observable proof it landed. The bound is generous over that window
-// and an anomaly detector, never a failure: on expiry the child names it and
-// proceeds to cleanup — a stranded claim expires on its own TTL, the same
-// recovery a crash gets. It also stays below the runner's kill-and-report
-// budget so an anomalous child still exits with its summary inside it.
-const CLAIM_GONE_BOUND_MS = 2_000;
-
 let modelCalls = 0;
 let idleSettled = false;
 let passDone = false;
@@ -128,7 +118,7 @@ async function waitForGo(): Promise<boolean> {
 }
 
 // Diagnostics state, riding in the summary JSON: warnings captured from the
-// production path, and a claim-table timeline read from the gate database.
+// production path, and the claims visible on entry to the model.
 // Both are best-effort — nothing here may throw into the pass under test.
 const warns: string[] = [];
 const origWarn = console.warn.bind(console);
@@ -161,21 +151,13 @@ interface ClaimRow {
 const gateDbPath = process.env.OPENCODE_MEMORY_DIR
   ? join(process.env.OPENCODE_MEMORY_DIR, ".capture-gate.sqlite")
   : "";
-const ownPid = process.pid;
-const claimTransitions: Array<{ ts: number; pids: number[] }> = [];
 let claimSnapshotAtAdmission: ClaimRow[] | null = null;
 let firstClaimAt: number | undefined;
-let claimFirstSeenTs: number | null = null;
-let claimGoneTs: number | null = null;
-let polling = false;
 
-// The claim-table timeline, one read-only sample every 25 ms: when this
-// process's claim first appears (admission, to poll granularity) and first
-// disappears (release, to poll granularity), plus the full claim set at each
-// change. Read-only opens never create the file and never write; a poll that
-// meets a lock or a missing file is skipped — the diagnostics must never
-// change the behavior under test.
-async function pollGateDb(): Promise<void> {
+// A waiting child's diagnostic SELECT can block a sibling's release in
+// SQLite's rollback journal. Sample only inside our own admitted call,
+// then close the reader before returning control to the release path.
+function snapshotAdmission(): void {
   if (!gateDbPath || !existsSync(gateDbPath)) return;
   try {
     const db = new DatabaseSync(gateDbPath, { readOnly: true });
@@ -189,27 +171,13 @@ async function pollGateDb(): Promise<void> {
     } finally {
       db.close();
     }
-    const ts = Date.now();
-    const pids = rows.map((r) => r.holder_pid).sort((a, b) => a - b);
-    const last = claimTransitions[claimTransitions.length - 1];
-    if (!last || last.pids.join(",") !== pids.join(",")) {
-      claimTransitions.push({ ts, pids });
-    }
-    const ownClaim = rows.find((row) => row.holder_pid === ownPid);
-    if (ownClaim) {
-      claimGoneTs = null;
-      if (claimFirstSeenTs === null) {
-        claimFirstSeenTs = ts;
-        claimSnapshotAtAdmission = rows;
-        firstClaimAt = ownClaim.acquired_at;
-      }
-    } else if (claimFirstSeenTs !== null && claimGoneTs === null) {
-      // First successful read without our claim after seeing it: the release
-      // ran somewhere between the previous poll and this one.
-      claimGoneTs = ts;
-    }
+    claimSnapshotAtAdmission = rows;
+    firstClaimAt = rows.find(
+      (row) => row.holder_pid === process.pid,
+    )?.acquired_at;
   } catch {
-    // A locked or missing file mid-poll: skip this sample.
+    // The crash-recovery test requires the snapshot. Other cases report it
+    // as diagnostic information when available.
   }
 }
 
@@ -271,6 +239,7 @@ const host = {
     // Crash before yielding. A timer can lose to the request deadline,
     // letting normal cleanup release the claim we meant to orphan.
     if (crashOnStart) process.kill(process.pid, "SIGKILL");
+    if (hold === "snapshot" || hold === "barrier") snapshotAdmission();
     try {
       if (retryProbe) {
         if (hold === "expire") {
@@ -284,11 +253,7 @@ const host = {
           input.signal.throwIfAborted();
           await new Promise((resolve) => setTimeout(resolve, 10));
         }
-      } else if (hold === "snapshot") {
-        // This is the only writer left after the crash. Record the actual
-        // admission before returning, even if the periodic poll missed it.
-        await pollGateDb();
-      } else {
+      } else if (hold !== "snapshot") {
         await new Promise((resolve) => setTimeout(resolve, Number(hold)));
       }
       input.signal.throwIfAborted();
@@ -326,20 +291,6 @@ if (startupDelayMs > 0) {
   await new Promise((resolve) => setTimeout(resolve, startupDelayMs));
 }
 bootTs = writeMarker(bootFile);
-
-// Start the claim-table poller before admission can happen, so the first
-// sample window covers the pass's whole claim lifetime.
-polling = true;
-const poller = (async () => {
-  try {
-    while (polling) {
-      await pollGateDb();
-      await new Promise((resolve) => setTimeout(resolve, 25));
-    }
-  } catch {
-    // Diagnostics must never crash the child.
-  }
-})();
 
 const capture = configureAutoCapture(host as never, options, {
   instanceDir: repoDir,
@@ -401,28 +352,9 @@ if (released && (!retry || passStarted)) {
     await new Promise((resolve) => setTimeout(resolve, 25));
   }
 }
-// The settle is condition-driven, not a timer: by the time the loop above
-// exits the pass's epilogue may still be releasing the seat and writing its
-// terminal receipt. Cleanup must not race it. The poller's claimGoneTs is the observable
-// proof the release reached the database. When no claim was ever observed
-// (a child the runner never released, or a poller that skipped every
-// sample) there is no epilogue to wait for and the settle is a no-op.
-if (claimFirstSeenTs !== null) {
-  const goneBound = Date.now() + CLAIM_GONE_BOUND_MS;
-  while (claimGoneTs === null && Date.now() < goneBound) {
-    await new Promise((resolve) => setTimeout(resolve, 25));
-  }
-  if (claimGoneTs === null) {
-    console.warn(
-      `[seat-gate-child] anomaly: the seat claim was not observed released within ${CLAIM_GONE_BOUND_MS}ms of the pass completing (pid=${process.pid}, sid=${sid}) — proceeding to cleanup; the claim will expire on its own TTL`,
-    );
-  }
-}
+// The model's end event can precede the release. Join the tracked pass
+// through cleanup before the parent checks the final claims.
 await capture.cleanup?.();
-
-// Stop the poller and let its last in-flight sample land before the summary.
-polling = false;
-await poller;
 
 console.log(
   JSON.stringify({
@@ -440,11 +372,8 @@ console.log(
     bootTs,
     readyTs,
     goSeenTs,
-    claimFirstSeenTs,
-    claimGoneTs,
     claimSnapshotAtAdmission,
     firstClaimAt,
-    claimTransitions,
     warns,
   }),
 );

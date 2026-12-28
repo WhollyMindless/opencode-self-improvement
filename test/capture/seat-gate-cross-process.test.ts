@@ -51,13 +51,8 @@ const READY_BUDGET_MS = 15_000;
 const RUNNER_BUDGET_MS = 20_000;
 const CRASH_START_BOUND_MS = 30_000;
 const SIBLING_RUNNER_BUDGET_MS = 30_000;
-// The crash holder's re-fire window: the same turn-cadence path the
-// contention children run. One turn-end pass is one coin flip against the
-// gate db's read locks (busy_timeout 0, rollback journal: a reader
-// mid-sample blocks the writer's commit promotion), and a deferred pass
-// has no trigger of its own — the window is what makes the awaited
-// admission event reachable under sustained lock pressure. The cap is
-// non-binding: the deadline cuts the loop first.
+// A deferred pass has no trigger of its own. Use the same turn cadence
+// as the contention cases, bounded by the crash holder's deadline.
 const CRASH_HOLDER_RETRIES = 80;
 const CRASH_HOLDER_RETRY_GAP_MS = 300;
 const CRASH_HOLDER_DEADLINE_MS = 20_000;
@@ -347,7 +342,7 @@ async function raceChildren(children: ChildHandle[], unlimited = false) {
 // Diagnostic only. Startup and preparation also contribute to this interval.
 function observedWaitMs(summary: Record<string, unknown>): number | null {
   const go = summary.goSeenTs;
-  const claim = summary.claimFirstSeenTs;
+  const claim = summary.firstClaimAt;
   if (typeof go !== "number" || typeof claim !== "number") return null;
   return claim - go;
 }
@@ -431,13 +426,9 @@ async function allSettledOrTimeout(
 
 // Diagnostics dump: one JSON line in the log, whether a test passes
 // or fails, and read-only and best-effort — a diagnostics error must
-// never fail the test. The pieces map to the three suspects: the per-
-// child claim timeline (claimFirstSeenTs/claimGoneTs/claimTransitions
-// in each summary) separates a real double admission (overlapping claim
-// intervals in the database) from a clean database with an overlapping
-// or tied event timeline; the raw-vs-parsed line counts and the skipped
-// lines catch a corrupted event line the sweep silently drops; the
-// final claims table catches a release that never ran (stranded rows).
+// never fail the test. Model-entry snapshots show which claims existed
+// when each call started. Raw and parsed counts expose corrupt event lines,
+// and the final claims table catches a release that left a stranded row.
 // Every test that spawns children carries the dump, before its assertions:
 // a bound violation without attribution material is a red run that has to
 // be reproduced to diagnose.
@@ -758,11 +749,8 @@ describe("cross-process seat gate", () => {
     // The holder's 250 ms request timeout sets its claim TTL to 5250 ms.
     const HOLDER_REQUEST_TIMEOUT_MS = 250;
     const TTL_MS = HOLDER_REQUEST_TIMEOUT_MS + 5_000;
-    // Both children spawn up front; only the release is sequential. The
-    // crash holder carries the re-fire window (see the constants): without
-    // it its single turn-end pass is one coin flip against the gate db's
-    // read locks, and one deferral under pressure leaves the holder with
-    // no trigger of its own — the admission event below would never fire.
+    // Start both children, then release the holder alone so the sibling
+    // cannot take the seat before the crash.
     const crasher = spawnChild(root, eventsFile, ctrlDir, {
       sid: "ses-crash-holder",
       holdMs: 1_500,
@@ -857,7 +845,7 @@ describe("cross-process seat gate", () => {
       SIBLING_RUNNER_BUDGET_MS,
     );
     // Both children in one dump: the crasher's exit and the sibling's claim
-    // timeline are the two halves of the story a timing failure here tells.
+    // snapshot are the two halves of the story a timing failure here tells.
     const crashEvents = readEvents(eventsFile);
     dumpSeatGateDiagnostics(
       children,
