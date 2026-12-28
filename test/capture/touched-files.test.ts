@@ -90,6 +90,17 @@ test("credential-shaped paths are omitted, safe paths kept", async () => {
   expect(touchedFiles("s1")).toEqual(["django/a.py"]);
 });
 
+test("comma paths never spend a file slot or split into unrelated keys", async () => {
+  await call("r", "read", { filePath: "src/first.ts" });
+  for (let i = 0; i < MAX_FILES - 1; i++)
+    await call(`w${i}`, "write", { filePath: `src/other${i}.ts` });
+  await call("e", "edit", { filePath: "src/order,archive.ts" });
+  const files = touchedFiles("s1");
+  expect(files).toHaveLength(MAX_FILES);
+  expect(files).toContain("src/first.ts");
+  expect(files).not.toContain("src/order,archive.ts");
+});
+
 test("an idle session has no file keys", () => {
   expect(touchedFiles("never-seen")).toEqual([]);
 });
