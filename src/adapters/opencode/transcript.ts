@@ -29,6 +29,15 @@ function timestampOf(m: Record<string, any>): number | undefined {
   return Number.isFinite(ms) ? ms : undefined;
 }
 
+/**
+ * `opencode run --file` appends each file to the user's message inside
+ * `<file name="…">` tags. Cut through the last closing tag: a file can contain
+ * one of its own.
+ */
+export function withoutAttachedFiles(text: string): string {
+  return text.replace(/<file name=[\s\S]*<\/file>/, "");
+}
+
 /** Decode recorded and legacy OpenCode shapes without collapsing cursor positions. */
 export function decodeTranscript(raw: unknown): CaptureTranscript | undefined {
   if (!Array.isArray(raw)) return undefined;
