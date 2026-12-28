@@ -29,6 +29,7 @@ import { loadAll, memoryFiles } from "../store/files/load.ts";
 import { snapshotFiles } from "../store/files/snapshots.ts";
 import { markSuperseded } from "../store/files/supersede.ts";
 import { type Memory } from "../store/model/memory.ts";
+import type { EditFields } from "../store/model/rewrite.ts";
 import { releaseQuarantine } from "../store/quarantine/release.ts";
 import { assertViewerWriteAllowed } from "./rejections.ts";
 
@@ -105,7 +106,7 @@ export async function editMemory(input: EditInput): Promise<MutationResult> {
     status: target.status,
     repo: target.repo ?? "global",
     repoPath: target.repo ? target.repoPath : undefined,
-  });
+  } satisfies EditFields);
   const retired: string[] = [];
   try {
     await markSuperseded(

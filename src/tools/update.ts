@@ -14,6 +14,7 @@ import { markSuperseded } from "../store/files/supersede.ts";
 import { resolveMemoryTarget } from "../store/files/target.ts";
 import { withStoreBatch } from "../store/lock.ts";
 import type { Memory } from "../store/model/memory.ts";
+import type { EditFields } from "../store/model/rewrite.ts";
 import { isActive } from "../store/model/predicates.ts";
 import { isVisibleTo, readerFromSid } from "../store/model/visibility.ts";
 import { redactSecrets } from "../store/secrets.ts";
@@ -222,7 +223,7 @@ export const register: ToolRegister = (editor, deps) => {
                   status: requested.status,
                   repo: requested.repo,
                   repoPath: target.repo ? target.repoPath : undefined,
-                },
+                } satisfies EditFields,
                 {
                   ...updateGate,
                   reader,
