@@ -15,6 +15,7 @@ export function attributedHost(host: MemoryHost): MemoryHost {
       get directories() {
         return host.tools.directories;
       },
+      userMessages: async (sid) => host.tools.userMessages?.(sid),
       registerTools: (register) =>
         host.tools.registerTools((editor) =>
           register({

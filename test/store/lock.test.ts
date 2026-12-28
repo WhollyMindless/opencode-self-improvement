@@ -17,6 +17,7 @@ import {
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { driveLock } from "../helpers/drive-lock.ts";
 import { appendLog } from "../../src/core/logfmt/publish.ts";
 import {
   closeAllLockDatabases,
@@ -461,22 +462,21 @@ describe("broken lock database", () => {
     const root = tmp();
     const file = join(root, "a.logfmt");
     mkdirSync(lockDatabaseFor(file));
-    const started = Date.now();
     let ran = false;
-    let message = "";
-    try {
-      await withStoreLock(
+    const { result, timerSteps } = await driveLock(() =>
+      withStoreLock(
         file,
         async () => {
           ran = true;
         },
         { timeoutMs: 5000, onTimeout: "proceed" },
-      );
-    } catch (e) {
-      message = String((e as Error).message ?? e);
-    }
+      ),
+    );
     expect(ran).toBe(false);
-    expect(Date.now() - started).toBeLessThan(1000);
+    expect(timerSteps).toBe(0);
+    if (!("error" in result))
+      throw new Error("expected a failed database open");
+    const message = result.error;
     expect(message).toMatch(/cannot open|CANTOPEN|IOERR|directory/i);
     expect(message).not.toMatch(/busy/);
   });
@@ -515,24 +515,28 @@ describe("broken lock database", () => {
       timeoutMs: 50,
       onEvent: (event: string) => events.push(event),
     };
-    let jump: ReturnType<typeof setTimeout> | undefined;
     try {
       db.run("PRAGMA journal_mode = WAL");
       db.run("BEGIN IMMEDIATE");
-      jump = setTimeout(() => {
-        Date.now = () => wall() - 3000;
-      }, 5);
-      const start = performance.now();
-      await expect(withStoreLock(file, write, opts)).rejects.toThrow(/busy/);
+      const refused = await driveLock(
+        () => withStoreLock(file, write, opts),
+        () => {
+          Date.now = () => wall() - 3000;
+        },
+      );
+      expect(refused.timerSteps).toBeGreaterThan(0);
+      expect(refused.result).toEqual({ error: expect.stringMatching(/busy/) });
       expect(Date.now()).toBeLessThan(wall() - 2000);
-      expect(performance.now() - start).toBeLessThan(1000);
+      Date.now = wall;
+      expect(refused.waited).toBe(opts.timeoutMs);
       expect(runs).toBe(0);
-      expect(
-        await withStoreLock(file, write, { ...opts, onTimeout: "proceed" }),
-      ).toBe(1);
+      const allowed = await driveLock(() =>
+        withStoreLock(file, write, { ...opts, onTimeout: "proceed" }),
+      );
+      expect(allowed.result).toEqual({ value: 1 });
+      expect(allowed.waited).toBe(opts.timeoutMs);
       expect(events).toEqual(["timeout", "timeout"]);
     } finally {
-      clearTimeout(jump);
       Date.now = wall;
       db.close();
     }
@@ -685,9 +689,8 @@ describe.skipIf(process.platform !== "win32")(
   () => {
     test("fails fast with the real error and never runs the writer", async () => {
       // A directory we cannot create files in is NOT a contention case: there is
-      // no holder to wait for, so the failure must surface in tens of ms — not
-      // decay into the budget timeout, whose "proceed" would run the write with
-      // no lock anywhere. Emit starts too: an outer timeout can kill the worker
+      // no holder to wait for, so the failure must surface without retries or
+      // an unlocked write. Emit starts too: an outer timeout can kill the worker
       // before a phase finishes. Log phase names/durations only, never usernames
       // or temp paths.
       const startPhase = (phase: string) => {
@@ -763,29 +766,20 @@ describe.skipIf(process.platform !== "win32")(
         }
         let ran = false;
         const endLock = startPhase("lock");
-        const t0 = Date.now();
-        let lockMs = 0;
-        let failed = false;
-        let message = "";
-        try {
-          await withStoreLock(
+        const { result, timerSteps } = await driveLock(() =>
+          withStoreLock(
             file,
             async () => {
               ran = true;
               await Bun.write(file, "x");
             },
             { timeoutMs: 5000 },
-          );
-        } catch (e) {
-          failed = true;
-          message = String((e as Error).message ?? e);
-        } finally {
-          lockMs = Date.now() - t0;
-          endLock();
-        }
+          ),
+        ).finally(endLock);
         expect(ran).toBe(false);
-        expect(failed).toBe(true);
-        expect(lockMs).toBeLessThan(2000);
+        expect(timerSteps).toBe(0);
+        if (!("error" in result)) throw new Error("expected a denied open");
+        const message = result.error;
         // SQLite flattens a refused open to its own code, so the assertion names
         // both the flattening and the errno it replaced. The path is in the
         // message either way: see lockDatabase.
@@ -796,7 +790,7 @@ describe.skipIf(process.platform !== "win32")(
         measure("acl-restore", () => icacls(["/remove:d", me]));
       }
       // The outer budget includes whoami and ACL setup/cleanup subprocesses on
-      // shared Windows runners. The lock itself must still fail within 2s above.
+      // shared Windows runners. The denied open must schedule no retries.
     }, 30_000);
   },
 );
