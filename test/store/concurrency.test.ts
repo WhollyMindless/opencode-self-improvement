@@ -39,6 +39,7 @@ const record = evidence.record;
 const pendingEvidence = new Set<Promise<void>>();
 let evidenceErrors: unknown[];
 let restoreEvidence = () => {};
+let stopRewrites: (() => Promise<void>) | undefined;
 
 // A starved Windows worker can spend >5s inside one fs burst (green runs
 // measured supersede racing at 5.5s, lifecycle hooks past 8s), and Bun
@@ -70,6 +71,8 @@ beforeEach(() => {
 }, 30_000);
 
 afterEach(async () => {
+  // Bun can start teardown while a timed-out test still owns the store.
+  await stopRewrites?.();
   while (pendingEvidence.size) await Promise.all(pendingEvidence);
   restoreEvidence();
   delete process.env.OPENCODE_MEMORY_DIR;
@@ -132,9 +135,7 @@ describe("supersede racing appends", () => {
       .map((ts, i) => `${ts}|seed row ${i} ${"x".repeat(40)}`)
       .sort();
     const writeAtomic = publish.writeAtomic;
-    const observe = async () => {
-      const lines = await rawLines();
-      reads++;
+    const checkRows = (lines: string[]) => {
       const observed = lines
         .map((line) => {
           const row = parseLine(line);
@@ -160,35 +161,48 @@ describe("supersede racing appends", () => {
           writing = false;
         });
         const reader = (async () => {
-          for (let i = 0; writing || i < 2; i++) await observe();
+          for (let i = 0; writing || i < 2; i++) {
+            checkRows(await rawLines());
+            reads++;
+          }
         })();
         for (const result of await Promise.allSettled([writer, reader]))
           if (result.status === "rejected") throw result.reason;
       },
     );
     const successor = "2026-01-02T00:00:00.000Z";
-    try {
+    let stopped = false;
+    const rewrites = (async () => {
       // One writer avoids spending the last writer's lock budget waiting
       // for 299 earlier rewrites. The previous test races multiple writers.
       for (const ts of seeded) {
+        if (stopped) return;
         const marked = await markSuperseded(ts, {
           superseded_by: successor,
           reason: "drift",
         });
         expect(marked).toBe(true);
       }
+      const final = await rawLines();
+      checkRows(final);
+      expect(
+        final.every((line) => parseLine(line)?.superseded_by === successor),
+      ).toBe(true);
+    })();
+    stopRewrites = async () => {
+      stopped = true;
+      await Promise.allSettled([rewrites]);
+    };
+    try {
+      await rewrites;
     } finally {
       spy.mockRestore();
+      stopRewrites = undefined;
     }
     expect(publications).toBe(seeded.length);
     expect(reads).toBeGreaterThanOrEqual(2 * seeded.length);
     expect(incompleteReads).toBe(0);
     expect(observedPartial).toBe(0);
-    const final = await rawLines();
-    expect(final).toHaveLength(seeded.length);
-    expect(
-      final.every((line) => parseLine(line)?.superseded_by === successor),
-    ).toBe(true);
   }, 30_000);
 });
 
