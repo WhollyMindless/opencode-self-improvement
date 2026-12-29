@@ -361,18 +361,20 @@ describe("release under a real lock", () => {
         ttlMs: 65_000,
         waitBudgetMs: 0,
       };
-      const warm = await admitCaptureSeat(request);
-      if (warm.outcome !== "admitted") throw new Error(warm.outcome);
-      const holder = new DatabaseSync(gateDbPath());
-      holder.exec("BEGIN IMMEDIATE");
-      const warn = spyOn(console, "warn").mockImplementation(() => {});
-      try {
-        const { result } = await driveLock(async () => {
-          const start = performance.now();
+      // Start the virtual clock before admission so even the stored expiry
+      // is independent of how long the runner takes to reach release.
+      const { result } = await driveLock(async () => {
+        const warm = await admitCaptureSeat(request);
+        if (warm.outcome !== "admitted") throw new Error(warm.outcome);
+        const holder = new DatabaseSync(gateDbPath());
+        const warn = spyOn(console, "warn").mockImplementation(() => {});
+        try {
+          holder.exec("BEGIN IMMEDIATE");
+          const start = Date.now();
           const timers = spyOn(globalThis, "setTimeout");
           try {
             await releaseSeatClaim(warm);
-            expect(performance.now() - start).toBe(500);
+            expect(Date.now() - start).toBe(500);
             expect(readClaims().map((c) => c.claim_id)).toEqual([warm.claimId]);
             // Keep the writer through another retry. Only the background
             // timer should remain, and it must allow the process to exit.
@@ -401,14 +403,15 @@ describe("release under a real lock", () => {
             expect(readClaims()).toEqual([]);
             expect((await admitCaptureSeat(request)).outcome).toBe("admitted");
           }
-        });
-        expect(result).toEqual({ value: undefined });
-        expect(warn.mock.calls).toHaveLength(1);
-        expect(String(warn.mock.calls[0]?.[0])).toContain("release delayed");
-      } finally {
-        warn.mockRestore();
-        if (holder.isOpen) holder.close();
-      }
+
+          expect(warn.mock.calls).toHaveLength(1);
+          expect(String(warn.mock.calls[0]?.[0])).toContain("release delayed");
+        } finally {
+          warn.mockRestore();
+          if (holder.isOpen) holder.close();
+        }
+      });
+      expect(result).toEqual({ value: undefined });
     });
   }
 
