@@ -171,9 +171,8 @@ describe("the row an update replaces is retired BY the update", () => {
         return record(...args);
       },
     );
-    let out: { content: string };
-    try {
-      out = await pa.tools.memory_update.execute(
+    const update = () =>
+      pa.tools.memory_update.execute(
         {
           type: "context",
           scope: "planning",
@@ -183,13 +182,99 @@ describe("the row an update replaces is retired BY the update", () => {
         },
         ctx("ses-race"),
       );
+    let out: { content: string };
+    try {
+      out = await update();
     } finally {
       spy.mockRestore();
     }
     expect(fired).toBe(true);
     expect(out.content).toMatch(/PARTIAL/);
     expect(out.content).toMatch(/IS on disk/);
-    expect(out.content).not.toMatch(/Nothing was written/);
+    expect(out.content).not.toMatch(
+      /Nothing was written|memory_undo|reports the duplicate/,
+    );
+    expect(out.content).toContain(`did not retire ${T}`);
+    expect(out.content).toContain("memory_recall");
+    const rows = await active();
+    expect(rows).toHaveLength(2);
+    const replacement = rows.find((m) => m.content.endsWith("every morning"));
+    if (!replacement)
+      throw new Error("Missing replacement after concurrent edit");
+    expect(out.content).toContain(replacement.ts);
+    expect((await loadAll()).find((m) => m.ts === T)?.superseded_by).toBe(D);
+    // The named row points elsewhere. Retrying cannot find our replacement.
+    expect((await update()).content).toContain("no active context row");
+    expect((await active()).map((m) => m.ts).sort()).toEqual(
+      [D, replacement.ts].sort(),
+    );
+  });
+
+  test("a failed conflict retirement can leave a stale value beside the replacement", async () => {
+    const pa = await plugin(a);
+    const fields = {
+      type: "context",
+      scope: "site-config",
+      status: "settled",
+      ...stampOf(a),
+    } as const;
+    const original = await appendMemory({
+      ...fields,
+      content: "The fallback VAT rate is configured at checkout.",
+    });
+    const rate = (bps: number) =>
+      `This site's fallback VAT rate is ${bps} basis points (VAT_BPS).`;
+    const stale = await appendMemory({ ...fields, content: rate(2150) });
+    await pa["tool.execute.after"](
+      {
+        tool: "read",
+        sessionID: "ses-vat",
+        callID: "read",
+        args: { filePath: "pricing.ts" },
+      },
+      { output: "export const VAT_BPS = 1900;", metadata: {} },
+    );
+    const memory = await import("../../src/store/files/supersede.ts");
+    const mark = memory.markManySupersededReport;
+    const spy = spyOn(memory, "markManySupersededReport").mockImplementation(
+      async (entries, durable) => {
+        if (
+          entries.some(
+            (e) => e.ts === stale && e.fields.reason === "numeric_conflict",
+          )
+        )
+          throw new Error("conflict file busy");
+        return mark(entries, durable);
+      },
+    );
+    try {
+      const out = await pa.tools.memory_update.execute(
+        {
+          type: "context",
+          scope: fields.scope,
+          query: original,
+          content: rate(1900),
+        },
+        ctx("ses-vat"),
+      );
+      expect(out.content).toContain("conflict file busy");
+      expect(out.content).toContain(`retired ${original}`);
+      expect(out.content).toContain("Conflicting rows may still be active");
+      expect(out.content).toContain("memory_recall");
+      expect(out.content).not.toContain("No retry is needed");
+      expect((await active()).map((m) => m.content).sort()).toEqual([
+        rate(1900),
+        rate(2150),
+      ]);
+      const recall = await pa.tools.memory_recall.execute(
+        { scope: fields.scope, type: fields.type },
+        ctx("ses-vat"),
+      );
+      expect(recall.content).toContain("1900");
+      expect(recall.content).toContain("2150");
+    } finally {
+      spy.mockRestore();
+    }
   });
 
   test("a messageless or non-Error audit fault cannot report a clean Updated", async () => {
@@ -440,7 +525,7 @@ describe("the successor verdict tells the truth about content and metadata", () 
     expect(rows[0].ts).toBe(B);
   });
 
-  test("a retry converges to one active row after the supersede step throws", async () => {
+  test("only the targeted retry retires the original after both audit and retirement fail", async () => {
     const pa = await plugin(a);
     const T = await appendMemory({
       type: "context",
@@ -450,7 +535,13 @@ describe("the successor verdict tells the truth about content and metadata", () 
       ...stampOf(a),
     });
     const memory = await import("../../src/store/files/supersede.ts");
-    const mark = memory.markSuperseded;
+    const record = evidence.record;
+    const audit = spyOn(evidence, "record").mockImplementation(
+      async (...args: Parameters<typeof record>) => {
+        if (args[0] === "write_promoted") throw new Error("audit unavailable");
+        return record(...args);
+      },
+    );
     const spy = spyOn(memory, "markSuperseded").mockImplementationOnce(() => {
       throw new Error("simulated retirement fault");
     });
@@ -468,9 +559,33 @@ describe("the successor verdict tells the truth about content and metadata", () 
       );
     } finally {
       spy.mockRestore();
+      audit.mockRestore();
     }
     expect(first.content).toMatch(/PARTIAL/);
-    expect(first.content).toMatch(/merge or force/);
+    expect(first.content).toContain("audit unavailable");
+    expect(first.content).not.toContain("No retry is needed");
+    expect(first.content).toContain(`query="${T}"`);
+    expect(first.content).toContain(
+      "original row is still active in the store",
+    );
+    expect(first.content).toContain("If you cannot confirm this, stop");
+    expect(first.content).not.toContain("the ID can match another row");
+    expect(first.content).toContain(`Retiring ${T} failed`);
+    expect(first.content).toContain("memory_recall");
+    expect(first.content).not.toMatch(/memory_undo|reports the duplicate/);
+    expect(await active()).toHaveLength(2);
+    // Without the original ID the newest row is now the replacement.
+    const untargeted = await pa.tools.memory_update.execute(
+      {
+        type: "context",
+        scope: "h2",
+        content: "Certificate rotation is automated by certbot",
+        status: "open",
+      },
+      ctx("ses-h2"),
+    );
+    expect(untargeted.content).toContain("Duplicate");
+    expect(await active()).toHaveLength(2);
     const retry = await pa.tools.memory_update.execute(
       {
         type: "context",

@@ -56,4 +56,12 @@ A full timestamp by itself selects only that row ID. To update a memory that men
 
 Naming a row that an earlier update already superseded reports the duplicate when the live successor already holds exactly that content. When only the metadata you named differs, the update runs against the successor instead of dead-ending.
 
-If a failure happens after the new row is already durable, the reply says `PARTIAL`. The message names what failed, the replacement stands on disk, and `memory_undo` (merge or force) brings the old row back.
+## Recovering from a partial update
+
+Read the `PARTIAL` reply before retrying. If the replacement is on disk and the old row was retired, the correction was saved. A missing `write_promoted` entry can also mean the gate failed while retiring other conflicting rows. Check for stale values even when the named row was retired.
+
+Use `memory_recall` with the same scope and type. Omit the search query to avoid grouping similar results and raise `limit` if needed. Check any other retirements listed in the reply, even if no replacement was written. `memory_evidence` can help trace events, but its history may be incomplete. Recall omits full IDs, retired rows and quarantined rows. To verify a row, check its `ts` and `superseded_by` in the store against the IDs in the reply.
+
+If you cannot confirm that the original row is still active, stop and check which value is current. If the original is active and you still want the correction, retry with the original ID as `query`. This can finish the retirement. Omitting `query` can select the replacement instead.
+
+To correct the text again, verify the current row and pass its exact ID or a unique substring of its text to `memory_update`. Use `memory_undo` only for file snapshot recovery. Merging can leave the correction active, and forcing a snapshot taken between the append and retirement can make both versions active. A restore can also affect unrelated rows in the same file.

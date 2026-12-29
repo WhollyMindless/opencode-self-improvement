@@ -79,6 +79,16 @@ describe("capture-time file keys (turn end -> gate -> stored row)", () => {
       },
       { title: "edit", output: "ok", metadata: { exitCode: 0 } },
     );
+    // A comma in a single filename must not create two unrelated keys on disk.
+    await loaded["tool.execute.after"](
+      {
+        tool: "read",
+        sessionID: SID,
+        callID: "C4",
+        args: { filePath: "src/order,archive.ts" },
+      },
+      { title: "read", output: "content", metadata: {} },
+    );
     loaded.capture.context.messages = [
       { role: "user", content: "x".repeat(300) },
     ];
