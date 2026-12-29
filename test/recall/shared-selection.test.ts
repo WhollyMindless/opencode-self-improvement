@@ -17,6 +17,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { memoryRoot } from "../../src/core/config/paths.ts";
+import { addBlock, removeBlock } from "../../src/store/blocklist.ts";
 import { editMemory } from "../../src/viewer/mutate.ts";
 import { disputedSpecRefs } from "../../src/recall/conflicts.ts";
 import { loadPlugin } from "../harness.ts";
@@ -309,6 +310,11 @@ describe("one shared model-facing selection path", () => {
     expect(disputed({})).toBe(true);
     expect(disputed({ claim: undefined })).toBe(true);
     expect(
+      disputedSpecRefs([{ ...live, claim: "800 bps" }, next], repo, [
+        prior,
+      ]).has(live.ref),
+    ).toBe(true);
+    expect(
       disputedSpecRefs([live, { ...next, repo: "global" }], repo, [prior]).has(
         live.ref,
       ),
@@ -426,6 +432,11 @@ describe("one shared model-facing selection path", () => {
         else expect(next?.scope).toBe("vat");
         if (kind === "legacy") expect(next?.repo).toBe("global");
         expect(next?.klass).toBeUndefined();
+        if (kind === "keyword") {
+          await addBlock(current, "temporarily withhold predecessor");
+          expect(await delivered()).toContain("fix fallbackVatBps to 800");
+          expect(await removeBlock(current)).toBe(true);
+        }
         for (const text of [
           await delivered(),
           await recallOutput(),

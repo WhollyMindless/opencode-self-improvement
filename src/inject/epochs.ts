@@ -580,7 +580,11 @@ export function createInjectionEpochs({
     const evidenceContext = captureEvidenceContext(sid);
     const { mems, store, reader, blocked } =
       rows ?? (await loadInjectionRows(sid));
-    const version = await storeVersion(mems);
+    const version = await storeVersion(
+      mems,
+      sid,
+      contradictionSurface && reader.kind === "repo" ? store : undefined,
+    );
     if (obsolete()) return;
     const cached = epoch.get(sid);
     const factsGen = sessionFacts.get(sid)?.gen ?? 0;
