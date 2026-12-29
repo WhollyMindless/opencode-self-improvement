@@ -353,7 +353,7 @@ describe("release under a real lock", () => {
     }
   });
 
-  for (const end of ["unlock", "close", "expiry"] as const) {
+  for (const end of ["unlock", "close", "reopen", "error", "expiry"] as const) {
     test(`a busy release returns before background cleanup ends at ${end}`, async () => {
       const request = {
         seatKey: "global",
@@ -389,22 +389,38 @@ describe("release under a real lock", () => {
           }
           if (end === "expiry") vi.advanceTimersByTime(request.ttlMs);
           holder.exec("COMMIT");
+          if (end === "error") holder.exec("DROP TABLE capture_claims");
           holder.close();
-          if (end === "close") {
+          if (end === "close" || end === "reopen") {
             closeAllGateDatabases();
-            rmSync(join(root, "memory"), { recursive: true });
+            if (end === "close")
+              rmSync(join(root, "memory"), { recursive: true });
+            else
+              expect((await admitCaptureSeat(request)).outcome).toBe(
+                "deferred",
+              );
           }
-          vi.advanceTimersToNextTimer();
+          if (end === "unlock") {
+            // Let a real waiter compete against the delayed release using
+            // the default virtual budget, without skipping ahead to cleanup.
+            const next = await admitCaptureSeat({
+              ...request,
+              waitBudgetMs: 30_000,
+            });
+            if (next.outcome !== "admitted") throw new Error(next.outcome);
+            expect(readClaims().map((c) => c.claim_id)).toEqual([next.claimId]);
+            await releaseSeatClaim(next);
+          } else {
+            vi.advanceTimersToNextTimer();
+          }
           expect(vi.getTimerCount()).toBe(0);
           if (end === "close")
             expect(existsSync(join(root, "memory"))).toBe(false);
-          if (end === "expiry") expect(readClaims()).toHaveLength(1);
-          if (end === "unlock") {
-            expect(readClaims()).toEqual([]);
-            expect((await admitCaptureSeat(request)).outcome).toBe("admitted");
-          }
-
-          expect(warn.mock.calls).toHaveLength(1);
+          if (end === "expiry" || end === "reopen")
+            expect(readClaims()).toHaveLength(1);
+          if (end === "error")
+            expect(String(warn.mock.calls[1]?.[0])).toContain("release failed");
+          expect(warn.mock.calls).toHaveLength(end === "error" ? 2 : 1);
           expect(String(warn.mock.calls[0]?.[0])).toContain("release delayed");
         } finally {
           warn.mockRestore();
