@@ -58,6 +58,22 @@ describe("mergeGuidedCandidates", () => {
     scope: "billing",
     content: "Checkout applies a sales tax rate of 8.25 percent.",
   };
+  test("verbatim and supported specs do not acquire a duplicate fallback", () => {
+    const quote = "LABEL must be 83.";
+    for (const claim of [undefined, "83"]) {
+      const row = {
+        ...base,
+        content: quote,
+        klass: "spec" as const,
+        ref: "LABEL",
+        claim,
+      };
+      expect(mergeGuidedCandidates([quote], [row], quote)).toEqual([
+        { ...row, guided: true, original: quote },
+      ]);
+    }
+  });
+
   test("a model phrasing with the same number gains the quote and the flag", () => {
     const quote = "the correct sales tax rate is 8.25% (0.0825)";
     const out = mergeGuidedCandidates([quote], [{ ...base }]);

@@ -1033,7 +1033,10 @@ export function configureAutoCapture(
         const split = splitTranscript(msgs);
         const partitioned = split.work.length >= 200;
         const work = partitioned ? split.work : transcript;
-        const userProse = partitioned ? split.user : "";
+        // The structured user-only block marks each turn with "user:".
+        // Keep that boundary for numbers so 83 and 123 cannot become 83 123.
+        const numericText = redactSecrets(split.user);
+        const userProse = partitioned ? numericText : "";
         // The user's turns, decoded from the message array rather than read back
         // out of rendered text. Everything that vouches for "these
         // are the user's own words" goes through this.
@@ -1089,7 +1092,7 @@ export function configureAutoCapture(
         const capturePrompt = buildCapturePrompt(
           redactSecrets(work).slice(-7000),
           captureMax,
-          redactSecrets(userProse).slice(-1500),
+          userProse.slice(-1500),
           knownRows,
           citable.failures,
           citable.findings,
@@ -1232,7 +1235,11 @@ export function configureAutoCapture(
           } else {
             const quotes = findGuidedQuotes(ruleUserText);
             const checked = validateGuidedQuotes(candidates, ruleUserText);
-            candidates = mergeGuidedCandidates(quotes, checked.kept);
+            candidates = mergeGuidedCandidates(
+              quotes,
+              checked.kept,
+              ruleUserText,
+            );
             await recordBestEffort(
               "auto_capture_rules",
               {
@@ -1278,6 +1285,7 @@ export function configureAutoCapture(
           candidates,
           ledgerText(session(sid).calls),
           ruleUserText,
+          numericText,
         );
         if (echoes)
           await recordBestEffort(

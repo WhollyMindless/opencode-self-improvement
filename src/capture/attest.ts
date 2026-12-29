@@ -205,6 +205,25 @@ export function guidedAttestation(
   return { attested: false };
 }
 
+// Use the same decision before consuming a quote and at write time.
+// An incomplete spec can still stand as the exact user sentence alone.
+export function specEvidence(
+  c: CaptureCandidate,
+  userText: string,
+  quote?: string,
+): "supported" | "verbatim" | "unsupported" {
+  if (c.klass !== "spec") return "supported";
+  if (!c.ref || !c.claim)
+    return quote === c.content &&
+      userText.split(/(?<=[.!?])\s+|\n/).some((s) => s.trim() === quote)
+      ? "verbatim"
+      : "unsupported";
+  return userSpecified(c.ref, c.claim, userText) &&
+    (!quote || userSpecified(c.ref, c.claim, quote))
+    ? "supported"
+    : "unsupported";
+}
+
 /**
  * Clears the guided standing of every candidate the ledger cannot corroborate.
  * The verbatim quote goes with it: injection renders it as "user said", which is
@@ -219,27 +238,20 @@ export function withholdUngroundedGuidance(
   candidates: CaptureCandidate[],
   ledger: string,
   userText: string,
+  numericText = userText,
 ): number {
   let withheld = 0;
   for (const c of candidates) {
-    const unsupported =
-      c.klass === "spec" &&
-      (!c.ref ||
-        !c.claim ||
-        !c.guided ||
-        !userSpecified(c.ref, c.claim, userText) ||
-        (c.original && !userSpecified(c.ref, c.claim, c.original)));
-    if (!unsupported && guidedAttestation(c, ledger, userText).attested)
+    const evidence =
+      c.klass === "spec" && !c.guided
+        ? "unsupported"
+        : specEvidence(c, userText, c.original);
+    if (
+      evidence === "supported" &&
+      guidedAttestation(c, ledger, numericText).attested
+    )
       continue;
-    // A verbatim rule still stands on its own even when the model
-    // attached an unsupported classification to it.
-    const verbatim =
-      unsupported &&
-      (!c.ref || !c.claim) &&
-      c.guided &&
-      c.original === c.content &&
-      userText.split(/(?<=[.!?])\s+|\n/).some((s) => s.trim() === c.original);
-    if (!verbatim) {
+    if (evidence !== "verbatim") {
       c.guided = false;
       c.original = undefined;
     }

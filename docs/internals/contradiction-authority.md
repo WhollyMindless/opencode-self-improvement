@@ -59,10 +59,14 @@ unclassified guidance, even when the comparison fields are missing.
 For example, a quote saying `83` cannot support a proposed `47`. An explicit
 percentage can match its decimal equivalent. A missing value removes the
 priority, quote and comparison fields. With `captureGuidedRules` enabled,
-that rewrite leaves the original rule available for verbatim capture.
+a rewrite that fails the numeric or specification check leaves the
+original rule available for verbatim capture. Separate user turns cannot
+supply digits of a single number.
 
 This checks numeric evidence only. A matching number could refer to
-another setting or use different units. An extra line number or a
+another setting or use different units. Even a correct claim loses priority
+if the model adds an old value the user never mentioned, as in a rewrite
+of `LABEL must be 47` to `LABEL must be 47, not 83`. An extra line number or a
 changed spelling like `v1.4.4` to `1.4.4` can cost a row its priority. The
 ordinary code check can then refuse the row if it contradicts the tree.
 Matching a number alone cannot establish a specification. The authority

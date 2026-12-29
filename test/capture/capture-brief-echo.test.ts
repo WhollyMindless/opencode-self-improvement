@@ -32,6 +32,7 @@ async function capture(
   response: unknown,
   sid: string,
   captureGuidedRules = false,
+  followUp = "Yes. Make the change and re-run the test until it passes.",
 ): Promise<Awaited<ReturnType<typeof loadPlugin>>> {
   const loaded = await loadPlugin(repo, {
     autoCapture: true,
@@ -66,7 +67,7 @@ async function capture(
     },
     {
       role: "user",
-      content: "Yes. Make the change and re-run the test until it passes.",
+      content: followUp,
     },
     {
       role: "assistant",
@@ -242,7 +243,16 @@ describe("hint-channel entry in a real capture pass", () => {
       const rows = await loadAll();
       // The demoted inference contradicts the tree, so the normal check refuses it.
       if (supported) expect(rows[0]).toMatchObject({ klass, claim, original });
-      else expect(rows).toHaveLength(0);
+      else {
+        expect(rows).toHaveLength(0);
+        const events = readEvidenceLog();
+        expect(
+          events.find((e) => e.ev === "auto_capture_brief_echo"),
+        ).toMatchObject({ withheld: "1" });
+        expect(
+          events.find((e) => e.ev === "auto_capture_contradiction"),
+        ).toMatchObject({ reason: "claim_contradicts_tree" });
+      }
       const sessionID = "other";
       await plugin.sessionHooks.prompt({
         sessionID,
@@ -260,16 +270,81 @@ describe("hint-channel entry in a real capture pass", () => {
   );
 
   test.each([
-    {},
-    { klass: "behavior", ref: "LABEL", claim: "47" },
-    { klass: "spec", ref: "LABEL", claim: "47" },
-    { klass: "spec", ref: "LABEL", claim: "83" },
-  ])(
-    "a bad rewrite leaves the verbatim guided rule available (%j)",
-    async (metadata) => {
+    ["83", true],
+    ["83123", false],
+  ] as const)(
+    "numbers from separate turns stay separate (%s)",
+    async (claim, supported) => {
+      const repo = join(fixture.root, "repo-turns");
+      mkdirSync(repo);
+      plugin = await capture(
+        repo,
+        "Please investigate dispatch. LABEL must be 83",
+        [
+          {
+            type: "context",
+            scope: "dispatch",
+            guided: true,
+            klass: "behavior",
+            ref: "LABEL",
+            claim,
+            content: `The outbound LABEL for dispatch is ${claim}.`,
+          },
+        ],
+        "turns",
+        false,
+        "123 requests failed. Please verify the repair.",
+      );
+      const row = (await loadAll()).find((r) => r.scope === "dispatch");
+      expect(row?.tags?.includes("user-guided")).toBe(supported);
+    },
+  );
+
+  test("an unsupported old value also costs a valid correction its priority", async () => {
+    const repo = join(fixture.root, "repo-old");
+    mkdirSync(repo);
+    const original = "LABEL must be 47.";
+    plugin = await capture(
+      repo,
+      original + " Please verify the repair.",
+      [
+        {
+          type: "context",
+          scope: "dispatch",
+          guided: true,
+          klass: "spec",
+          ref: "LABEL",
+          claim: "47",
+          original,
+          content: "The LABEL constant must be 47, not 83.",
+        },
+      ],
+      "old-value",
+    );
+    const row = (await loadAll()).find((r) => r.scope === "dispatch");
+    expect(row?.tags).toEqual(["auto-capture"]);
+    expect([row?.original, row?.klass, row?.ref, row?.claim]).toEqual([
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+    ]);
+  });
+
+  const wrong = { klass: "spec", ref: "LABEL", claim: "47" };
+  test.each([
+    ["LABEL must be 83.", {}],
+    ["LABEL must be 83.", { ...wrong, klass: "behavior" }],
+    ["LABEL must be 83.", wrong],
+    ["LABEL must be 83.", { ...wrong, claim: "83" }],
+    ["LABEL must be 83, not 47.", wrong],
+    ["LABEL must be 83, and the budget is 47.", wrong],
+    ["LABEL must be 47 for outbound dispatch.", wrong],
+  ] as const)(
+    "a bad rewrite leaves the verbatim guided rule available (%s, %j)",
+    async (original, metadata) => {
       const repo = join(fixture.root, "repo-rule");
       mkdirSync(repo);
-      const original = "LABEL must be 83.";
       plugin = await capture(
         repo,
         original + " Please investigate the dispatch contract.",
