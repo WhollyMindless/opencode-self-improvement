@@ -106,6 +106,52 @@ describe("hint-channel entry in a real capture pass", () => {
     ).toMatchObject({ withheld: "1", session: "attest-echo" });
   });
 
+  test.each([
+    ["The warehouse rejected the outbound label.", false],
+    ["LABEL must be 83.", false],
+    ["LABEL must be 83. Keep 47 retries.", false],
+    ["Do not set LABEL to 47.", false],
+    ["LABEL must be 147.", false],
+    ["LABEL must be 47.", true],
+    ["LABEL is 47, change LABEL to 83.", false],
+    ["LABEL is 47. No, LABEL must be 83.", false],
+    ["Test output:\n```\nLABEL=47\n```", false],
+    ["Use Bun, not npm. LABEL must be 47.", true],
+    ["LABEL must be 47. Run checks, but skip deployment.", true],
+  ] as const)(
+    "only user evidence can grant a specification (%s)",
+    async (original, supported) => {
+      const repo = join(fixture.root, "repo-label");
+      mkdirSync(repo);
+      plugin = await capture(
+        repo,
+        original + " Please investigate and verify the dispatch contract.",
+        [
+          {
+            type: "context",
+            scope: "dispatch",
+            content: "The LABEL constant must be 47 for outbound dispatch.",
+            guided: true,
+            original,
+            ref: "LABEL",
+            claim: "47",
+            klass: "spec",
+            kw: ["outbound label"],
+          },
+        ],
+        "spec-source",
+      );
+      const row = (await loadAll()).find((r) => r.scope === "dispatch");
+      expect(row?.content).toContain("47");
+      expect(row?.tags?.includes("user-guided")).toBe(supported);
+      expect([row?.original, row?.ref, row?.claim, row?.klass]).toEqual(
+        supported
+          ? [original, "LABEL", "47", "spec"]
+          : [undefined, undefined, undefined, undefined],
+      );
+    },
+  );
+
   test("a value stated in the brief keeps the grant and the verbatim quote", async () => {
     const repo = join(fixture.root, "repo-value");
     mkdirSync(repo);

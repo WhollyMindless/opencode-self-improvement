@@ -38,6 +38,7 @@
 // can grant the tag again. A wrong grant costs every later session and puts an
 // unchecked sentence in the lane this store has measured being obeyed over the
 // code.
+import { userSpecified } from "./spec-source.ts";
 import type { CaptureCandidate } from "./prompt.ts";
 
 /** One ledger entry, as the session state records it. */
@@ -152,13 +153,30 @@ export function guidedAttestation(
 export function withholdUngroundedGuidance(
   candidates: CaptureCandidate[],
   ledger: string,
+  userText: string,
 ): number {
   let withheld = 0;
   for (const c of candidates) {
-    if (c.guided !== true) continue;
-    if (guidedAttestation(c, ledger).attested) continue;
-    c.guided = false;
-    c.original = undefined;
+    const unsupported =
+      c.klass === "spec" &&
+      (!c.ref ||
+        !c.claim ||
+        !c.guided ||
+        !userSpecified(c.ref, c.claim, userText) ||
+        (c.original && !userSpecified(c.ref, c.claim, c.original)));
+    if (!unsupported && guidedAttestation(c, ledger).attested) continue;
+    // A verbatim rule still stands on its own even when the model
+    // attached an unsupported classification to it.
+    const verbatim =
+      unsupported &&
+      (!c.ref || !c.claim) &&
+      c.guided &&
+      c.original === c.content &&
+      userText.split(/(?<=[.!?])\s+|\n/).some((s) => s.trim() === c.original);
+    if (!verbatim) {
+      c.guided = false;
+      c.original = undefined;
+    }
     c.ref = undefined;
     c.claim = undefined;
     c.klass = undefined;

@@ -116,7 +116,11 @@ describe("ledger attestation", () => {
       guided: true,
       original: "The sales tax rate is 8.25 percent.",
     };
-    const rows = withholdUngroundedGuidance([refused, kept], "bun test");
+    const rows = withholdUngroundedGuidance(
+      [refused, kept],
+      "bun test",
+      kept.original,
+    );
     expect(rows).toBe(1);
     expect(refused.guided).toBe(false);
     expect(refused.original).toBeUndefined();
@@ -129,11 +133,45 @@ describe("ledger attestation", () => {
     expect(kept.guided).toBe(true);
     expect(kept.original).toBe("The sales tax rate is 8.25 percent.");
   });
+  test("a verbatim rule survives without the model's incomplete spec", () => {
+    const original = "LABEL must be 83.";
+    const rule = {
+      type: "context",
+      scope: "run",
+      content: original,
+      original,
+      guided: true,
+      klass: "spec" as const,
+      ref: "LABEL",
+    };
+    expect(withholdUngroundedGuidance([rule], "", original)).toBe(1);
+    expect(rule.klass).toBeUndefined();
+    expect(rule.ref).toBeUndefined();
+    expect(rule.guided).toBe(true);
+    expect(rule.original).toBe(original);
+  });
+  test("a substring cannot turn a prohibition into guidance", () => {
+    const original = "set MAX_RETRIES to 47.";
+    const rule = {
+      type: "context",
+      scope: "run",
+      content: original,
+      original,
+      guided: true,
+      klass: "spec" as const,
+      ref: "MAX_RETRIES",
+      claim: "47",
+    };
+    withholdUngroundedGuidance([rule], "", "Do not " + original);
+    expect(rule.guided).toBe(false);
+    expect(rule.original).toBeUndefined();
+  });
   test("junk input yields no refusals", () => {
-    expect(withholdUngroundedGuidance([], "")).toBe(0);
+    expect(withholdUngroundedGuidance([], "", "")).toBe(0);
     expect(
       withholdUngroundedGuidance(
         [{ type: "context", scope: "a", content: "x", kw: [null as never] }],
+        "",
         "",
       ),
     ).toBe(0);
