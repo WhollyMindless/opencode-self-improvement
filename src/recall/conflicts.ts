@@ -41,7 +41,12 @@ const SKIP_DIRS = new Set([
   ".opencode",
 ]);
 
-function walk(dir: string, depth: number, out: string[]): void {
+function walk(
+  dir: string,
+  depth: number,
+  out: string[],
+  includeSrcRoot = false,
+): void {
   if (depth > SCAN_DEPTH || out.length > MAX_FILES) return;
   let entries: Dirent[];
   try {
@@ -56,8 +61,14 @@ function walk(dir: string, depth: number, out: string[]): void {
   )) {
     if (out.length > MAX_FILES) return;
     if (e.isDirectory()) {
-      if (!SKIP_DIRS.has(e.name) && !e.name.startsWith("."))
-        walk(join(dir, e.name), depth + 1, out);
+      if (!SKIP_DIRS.has(e.name) && !e.name.startsWith(".")) {
+        // A combined scan must reach every file the src-first scan sees.
+        walk(
+          join(dir, e.name),
+          includeSrcRoot && e.name.toLowerCase() === "src" ? 0 : depth + 1,
+          out,
+        );
+      }
     } else if (e.isFile()) {
       const dot = e.name.lastIndexOf(".");
       if (dot >= 0 && EXTENSIONS.has(e.name.slice(dot)))
@@ -164,10 +175,16 @@ function readBounded(file: string): string | undefined {
  * a behavior implemented as computed logic is deliberately not guessed: the
  * caller keeps the plain row and its verify-against-code caveat instead.
  */
-export function findConstant(dir: string, ref: string): CodeFact | null {
+export function findConstant(
+  dir: string,
+  ref: string,
+  scan: "prefer-src" | "repository" = "prefer-src",
+): CodeFact | null {
   const files: string[] = [];
-  walk(join(dir, "src"), 0, files);
-  if (!files.length) walk(dir, 0, files);
+  // Automatic retirement needs to see competing declarations outside
+  // src/ too. Keep the same bounded walk and default for existing callers.
+  if (scan === "prefer-src") walk(join(dir, "src"), 0, files);
+  if (!files.length) walk(dir, 0, files, scan === "repository");
   if (files.length > MAX_FILES) return null;
   let fact: CodeFact | null = null;
   for (const f of files) {
