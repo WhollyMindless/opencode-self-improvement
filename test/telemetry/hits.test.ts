@@ -15,6 +15,7 @@ import {
   test,
 } from "bun:test";
 import * as fs from "node:fs/promises";
+import { withBlockedRename } from "../helpers/blocked-rename.ts";
 import { driveLock } from "../helpers/drive-lock.ts";
 import {
   closeSync,
@@ -695,23 +696,16 @@ describe.skipIf(process.platform !== "win32")(
       );
       writeFileSync(hitsFile(), filler.join("\n") + "\n");
       expect(filler.join("\n").length).toBeGreaterThan(2_000_000); // the rotation must actually trigger
-      const fd = openSync(hitsFile(), "r"); // blocks the destination's replacement, not appends
-      let released = false;
-      const release = () => {
-        if (!released) (released = true), closeSync(fd);
-      };
-      setTimeout(release, 400);
-      // Red pre-fix: the refusal is swallowed and recordHits reports false while
-      // the ledger stays over the cap. Green anchored: retry, halve, land.
-      expect(
-        await recordHits(
-          "inject",
-          "ses-rot",
-          [row("2026-01-01T00:00:00.000Z")],
-          ["keep"],
-        ),
-      ).toBe(true);
-      release();
+      await withBlockedRename(hitsFile(), async () => {
+        expect(
+          await recordHits(
+            "inject",
+            "ses-rot",
+            [row("2026-01-01T00:00:00.000Z")],
+            ["keep"],
+          ),
+        ).toBe(true);
+      });
       const lines = ledgerText().trim().split("\n");
       expect(lines.length).toBeLessThan(filler.length + 1); // the halving happened
       expect(lines[lines.length - 1]).toInclude("keep"); // and the newest line rides the halved file
