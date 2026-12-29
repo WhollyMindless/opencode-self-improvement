@@ -344,7 +344,7 @@ function replayReads(
             if (!fileMatch(lookup, [file]).rank) return false;
             // Only the stored key retains camelCase boundaries. The first
             // ledger term is already lowercase, but its segments are separate.
-            const parts = new Set([...words(path), ...words(file)]);
+            const parts = new Set([path, ...words(path), ...words(file)]);
             return r.terms.every((term) => parts.has(term));
           }),
       );

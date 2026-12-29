@@ -45,9 +45,15 @@ export function fileQuery(query: string, rows: readonly Memory[]) {
   } else {
     for (const [match, , quoted] of trimmed.matchAll(PATH)) {
       const raw = quoted ?? match;
-      const tokens = literal.has(normalize(raw))
-        ? [raw]
-        : (raw.match(REFERENCE) ?? []);
+      // Keep the path intact when the checkout prefix differs. Splitting a
+      // quoted directory or route group can turn a fragment into a false hit.
+      const grouped = /[\\/]\([^()\\/]+\)[\\/]/.test(raw);
+      const spaced =
+        quoted && /\s/.test(raw) && /^(?:file:\/\/|[a-z]:)?[\\/]/i.test(raw);
+      const tokens =
+        grouped || spaced || literal.has(normalize(raw))
+          ? [raw]
+          : (raw.match(REFERENCE) ?? []);
       for (const token of tokens) {
         let path = normalize(token);
         const sole = match === trimmed && tokens.length === 1;

@@ -184,6 +184,22 @@ describe("the ledger line", () => {
     expect(ledger.byRow.get("2026-01-01T00:00:00.000Z")?.terms).toHaveLength(8);
   });
 
+  test("a shared file key never includes a private checkout prefix or prompt", () => {
+    const m = {
+      ...row("2026-01-01T00:00:00.000Z"),
+      files: ["src\\buildBox.ts"],
+    };
+    expect(sharedTerms("src/buildBox.ts", m)).toEqual(["src/buildbox.ts"]);
+    for (const query of [
+      "C:/private/src/buildBox.ts",
+      "private prompt src/buildBox.ts",
+    ]) {
+      const terms = sharedTerms(query, m);
+      expect(terms).toContain("build");
+      expect(terms.join(" ")).not.toContain("private");
+    }
+  });
+
   test("terms can only ever be words the row itself contains", () => {
     // The privacy guarantee: the ledger stores no prompt text. What it
     // stores is the INTERSECTION of query words and the row's own vocabulary,

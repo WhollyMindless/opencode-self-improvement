@@ -59,6 +59,7 @@ test("a stopword needs a qualified path to match a file", async () => {
 test("registered recall recognizes paths in commands, links and diagnostics", async () => {
   for (const query of [
     "run `bun test src/pricing.ts`",
+    'run "bun test src/pricing.ts"',
     "fix it (see src/pricing.ts).",
     "[src/pricing.ts](src/pricing.ts)",
     "src/pricing.ts#L42",
@@ -350,6 +351,42 @@ test("deduplication still prefers the newest copy for the same file", async () =
   expect(result).toContain("secondary");
   expect(result).not.toContain("primary");
 });
+
+test("short dotted identifiers in prose stay searchable as a single concept", async () => {
+  const hit = "db.ts controls database initialization";
+  const result = await recallRows(
+    [{ content: hit }, { content: "mydb.ts controls migrations" }],
+    "db.ts",
+  );
+  expect(result).toContain(hit);
+  expect(result).not.toContain("mydb.ts");
+});
+
+test.each([
+  [
+    "/repo/app/(group)/page.tsx",
+    "app/(group)/page.tsx",
+    "app/(other)/page.tsx",
+  ],
+  [
+    'read "C:/repo/work tree/src/pricing.ts"',
+    "work tree/src/pricing.ts",
+    "tree/src/pricing.ts",
+  ],
+])(
+  "a qualified suffix retains the entire path in %s",
+  async (query, key, other) => {
+    const result = await recallRows(
+      [
+        { files: [key], content },
+        { files: [other], content: "decoy row" },
+      ],
+      query,
+    );
+    expect(result).toContain(content);
+    expect(result).not.toContain("decoy row");
+  },
+);
 
 test("a dotted term does not raise the prose gate or count twice", async () => {
   const limit = "CI memory limit is 4GB";

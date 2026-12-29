@@ -21,6 +21,7 @@ import {
   isRelevanceModifier,
   LONG_QUERY_TOKENS,
   proseQuery,
+  queryIdentifiers,
   QUERY_STOPWORDS,
   words,
 } from "./score.ts";
@@ -78,9 +79,16 @@ export function queryConcepts(query: string): string[] {
 
 function literalConcepts(query: string): string[] {
   const out: string[] = [];
-  for (const w of query.toLowerCase().split(WORD))
-    if (w.length > 2 && !QUERY_STOPWORDS.has(w) && !out.includes(w))
-      out.push(w);
+  for (const id of queryIdentifiers(query.toLowerCase())) {
+    const pieces = id.split(WORD);
+    // db.ts has no word above the length floor. Keep its whole token
+    // without giving Node.js a second vote for the same concept.
+    if (id.includes(".") && !pieces.some((w) => w.length > 2))
+      pieces.push(...words(id));
+    for (const w of pieces)
+      if (w.length > 2 && !QUERY_STOPWORDS.has(w) && !out.includes(w))
+        out.push(w);
+  }
   return out;
 }
 
