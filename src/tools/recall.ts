@@ -79,14 +79,20 @@ export const register: ToolRegister = (editor, deps) => {
           const aliases = exactAliasMatches(args.query, concepts, results);
           const hits = results
             .map((m) => {
-              const { rank, token, exactName, absolute } = allowFile
+              const { rank, names, exactName, absolute } = allowFile
                 ? fileMatch(files, m.files)
-                : { rank: 0, token: "", exactName: false, absolute: false };
-              if (rank) filePriority.set(m, rank);
+                : { rank: 0, names: [], exactName: false, absolute: false };
+              // A bare query can't distinguish a root file from its absolute
+              // path. Let recency decide near-copy clashes for that pair.
+              if (
+                rank &&
+                !(rank === 1 && absolute && !files.whole.includes("/"))
+              )
+                filePriority.set(m, rank);
               return {
                 m,
                 rank,
-                token,
+                names,
                 exactName,
                 absolute,
                 score: Math.max(

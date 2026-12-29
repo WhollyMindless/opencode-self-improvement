@@ -310,6 +310,44 @@ describe("file-keyed surfacing", () => {
     }
   });
 
+  test("C++ stays searchable as a prose identifier", () => {
+    const answer = { ...fileRow([]), content: "Build with C++" };
+    expect(scoreMemories("C++", [answer], 1)).toEqual([answer]);
+  });
+
+  test("absolute corrections keep their slot in either file order", () => {
+    const bare = fileRow(["index.ts"]);
+    const paths = ["apps/web/index.ts", "C:/repo/index.ts"];
+    for (const files of [paths, [...paths].reverse()]) {
+      const newer = {
+        ...fileRow(files),
+        content: "fix deployment",
+        ts: "2026-02-01T00:00:00.000Z",
+      };
+      expect(scoreMemories("fix index.ts", [bare, newer], 1)).toEqual([newer]);
+    }
+  });
+
+  test("two-file rows compete on the shared name in either order", () => {
+    for (const names of [
+      ["index.ts", "other.ts"],
+      ["other.ts", "index.ts"],
+    ]) {
+      const nested = { ...fileRow(["src/index.ts"]), content: "index details" };
+      const exact = fileRow(names);
+      expect(scoreMemories("other.ts index.ts", [nested, exact], 1)).toEqual([
+        exact,
+      ]);
+      const pair = fileRow(names.map((name) => "src/" + name));
+      for (const name of names) {
+        const bare = fileRow([name]);
+        expect(scoreMemories("other.ts index.ts", [pair, bare], 1)).toEqual([
+          bare,
+        ]);
+      }
+    }
+  });
+
   test("an absolute-path correction keeps its place in a short window", () => {
     for (const key of ["C:/repo/index.ts", "/repo/index.ts"]) {
       const correction = {

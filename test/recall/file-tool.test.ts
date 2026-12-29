@@ -293,10 +293,14 @@ test("a mixed prompt keeps the qualified copy when both names are exact", async 
   expect(result).not.toContain("secondary");
 });
 
-test("mixed filename prompts keep newer corrections with absolute paths", async () => {
+test("bare and mixed filename prompts keep newer corrections with absolute paths", async () => {
   const stem =
     "database migration timeout retry uses advisory locks during overnight maintenance";
-  for (const query of ["fix index.ts", "database migration timeout index.ts"]) {
+  for (const query of [
+    "index.ts",
+    "fix index.ts",
+    "database migration timeout index.ts",
+  ]) {
     const result = await recallRows(
       [
         { files: ["index.ts"], content: `${stem} primary` },

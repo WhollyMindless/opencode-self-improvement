@@ -79,6 +79,7 @@ export function fileMatch(
   let exactName = false;
   let absolute = false;
   const tokens: string[] = [];
+  const names: string[] = [];
   let exact = "";
   let multiple = false;
   for (const file of files ?? []) {
@@ -89,6 +90,7 @@ export function fileMatch(
         rank: 4,
         token: query.trimmed,
         tokens: [query.trimmed],
+        names,
         absolute: false,
         multiple: false,
         exactName: false,
@@ -104,15 +106,21 @@ export function fileMatch(
         exact = key;
       }
       const literalName = strength === 1 && key === path;
-      if (strength > rank || (strength === rank && literalName && !exactName)) {
+      if (strength < rank) continue;
+      if (strength > rank || (literalName && !exactName)) {
         rank = strength;
         token = raw;
         exactName = literalName;
-        absolute = /^(?:[a-z]:)?\//.test(key);
+        absolute = false;
+        names.length = 0;
+      }
+      if (strength === 1 && literalName === exactName) {
+        absolute ||= /^(?:[a-z]:)?\//.test(key);
+        names.push(raw);
       }
     }
   }
-  return { rank, token, tokens, multiple, exactName, absolute };
+  return { rank, token, tokens, names, multiple, exactName, absolute };
 }
 
 // Only exchange slots for the same filename. A global boost would move
@@ -120,7 +128,7 @@ export function fileMatch(
 export function preferExactNames<
   T extends {
     rank: number;
-    token: string;
+    names: string[];
     exactName: boolean;
     absolute: boolean;
     score: number;
@@ -138,13 +146,21 @@ export function preferExactNames<
     if (hit.rank !== 1 || hit.absolute) continue;
     // In prose a bare name only breaks ties. In a short lookup it takes
     // priority over nested relative paths even if they match the verb.
-    const group = longQuery(hit.token)
-      ? `${hit.score}:${hit.token}`
-      : `*:${hit.token}`;
-    if (!groups.has(group)) groups.set(group, []);
-    groups.get(group)!.push(i);
+    for (const name of new Set(hit.names)) {
+      const group = longQuery(name) ? `${hit.score}:${name}` : `*:${name}`;
+      if (!groups.has(group)) groups.set(group, []);
+      groups.get(group)!.push(i);
+    }
   }
-  for (const slots of groups.values()) {
+  // A multi-file row can compete under either name. Resolve overlaps in
+  // stable name order, and exchange each slot at most once.
+  const used = new Set<number>();
+  for (const key of [...groups.keys()].sort()) {
+    const slots = groups.get(key)!.filter((i) => !used.has(i));
+    const first = slots.findIndex((i) => !ranked[i].exactName);
+    if (first < 0 || !slots.slice(first + 1).some((i) => ranked[i].exactName))
+      continue;
+    for (const i of slots) used.add(i);
     const matches = slots.map((i) => ranked[i]);
     let next = 0;
     for (const exact of [true, false])
