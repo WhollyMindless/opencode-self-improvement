@@ -17,10 +17,8 @@
 // So the tag is earned by CHECKABILITY, not by attribution. A guided row keeps
 // it when it carries a handle a later session can verify outside the prose:
 //
-//   - a value. A number, in the user's own words or in the declared claim. The
-//     contradiction surface already code-checks these against the tree, and a
-//     rate, a limit or a requirement is the kind of thing only the user can
-//     supply.
+//   - a value. For unclassified guidance, numbers in the distilled prose
+//     and claim must also occur in the user's words.
 //   - a name the session used. One of the candidate's declared retrieval
 //     keywords appears in the tool ledger, so the convention was exercised, not
 //     merely asserted. "we use bun here" is confirmable by a `bun` command;
@@ -38,6 +36,7 @@
 // can grant the tag again. A wrong grant costs every later session and puts an
 // unchecked sentence in the lane this store has measured being obeyed over the
 // code.
+import { claimKey } from "../core/claim-key.ts";
 import { userSpecified } from "./spec-source.ts";
 import type { CaptureCandidate } from "./prompt.ts";
 
@@ -68,9 +67,37 @@ export function ledgerText(calls: readonly LedgerEntry[]): string {
   return parts.join(" ");
 }
 
-/** A stated number: the user supplied a value, which is checkable by definition. */
+/** Cheap screen for a possible number, including digits in names. */
 export function statesValue(text: string): boolean {
   return /\d/.test(text);
+}
+
+// Compare numeric literals, including signs and percent markers. Only an explicit
+// percentage can cross spellings (e.g. 2.5 percent and 0.025).
+function values(text: string): Set<string> {
+  const result = new Set<string>();
+  for (const [raw] of text.matchAll(
+    /(?<![\w.])[+-]?\$?(?:(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?|\.\d+)(?:e[+-]?\d+)?(?:\s*%|\s+percent\b)?/gi,
+  )) {
+    result.add(raw.replace(/\s*(?:%|percent)$/i, "%"));
+  }
+  return result;
+}
+
+function includesValues(source: Set<string>, proposed: Set<string>): boolean {
+  for (const value of proposed) {
+    if (source.has(value)) continue;
+    const key = claimKey(value, false);
+    if (
+      ![...source].some(
+        (v) =>
+          (v.endsWith("%") || value.endsWith("%")) &&
+          claimKey(v, false) === key,
+      )
+    )
+      return false;
+  }
+  return true;
 }
 
 // Word-boundary test on a haystack with no `\b`: `_` is a word character here
@@ -120,14 +147,29 @@ export type AttestVerdict =
 export function guidedAttestation(
   candidate: CaptureCandidate,
   ledger: string,
+  userText = "",
 ): AttestVerdict {
   if (candidate.guided !== true) return { attested: true, via: "undecidable" };
-  // A value is a NUMBER. `claim` is contractually the user's value, but it
-  // arrives from the model, so it earns the grant only by stating a figure the
-  // contradiction surface can actually compare — prose in that field is the same
-  // unchecked sentence as prose anywhere else.
-  const words = `${candidate.claim ?? ""} ${candidate.original ?? ""} ${candidate.content}`;
-  if (statesValue(words)) return { attested: true, via: "value" };
+  const proposed = `${candidate.claim ?? ""} ${candidate.content}`;
+  if (!candidate.klass && statesValue(proposed)) {
+    const numbers = values(proposed);
+    if (numbers.size) {
+      // A tool hit cannot supply a missing user value. Check the whole
+      // turn too, since a substring quote can cut a larger number short.
+      if (
+        !includesValues(values(userText), numbers) ||
+        (candidate.original &&
+          !includesValues(values(candidate.original), numbers))
+      )
+        return { attested: false };
+      return { attested: true, via: "value" };
+    }
+  }
+  if (
+    statesValue(candidate.original ?? "") ||
+    (candidate.klass && statesValue(proposed))
+  )
+    return { attested: true, via: "value" };
   if (!candidate.kw || !candidate.kw.length)
     return { attested: true, via: "undecidable" };
   // No ledger means no window into what the session did, not a session that did
@@ -164,7 +206,8 @@ export function withholdUngroundedGuidance(
         !c.guided ||
         !userSpecified(c.ref, c.claim, userText) ||
         (c.original && !userSpecified(c.ref, c.claim, c.original)));
-    if (!unsupported && guidedAttestation(c, ledger).attested) continue;
+    if (!unsupported && guidedAttestation(c, ledger, userText).attested)
+      continue;
     // A verbatim rule still stands on its own even when the model
     // attached an unsupported classification to it.
     const verbatim =

@@ -152,6 +152,60 @@ describe("hint-channel entry in a real capture pass", () => {
     },
   );
 
+  test.each([
+    ["The warehouse rejected the outbound label.", true, false],
+    ["LABEL must be 83.", true, false],
+    ["LABEL must be 83.", false, false],
+    ["LABEL must be 47.", true, true],
+    ["LABEL must be 47.", false, true],
+  ] as const)(
+    "unclassified guidance in another session (%s, comparison fields %s)",
+    async (original, fields, supported) => {
+      const repo = join(fixture.root, "repo-dispatch");
+      mkdirSync(repo);
+      const content = "The LABEL constant must be 47 for outbound dispatch.";
+      plugin = await capture(
+        repo,
+        original + " Please investigate and verify the dispatch contract.",
+        [
+          {
+            type: "context",
+            scope: "dispatch",
+            content,
+            guided: true,
+            original,
+            ...(fields ? { ref: "LABEL", claim: "47" } : {}),
+            kw: ["outbound label"],
+          },
+        ],
+        "unclassified",
+      );
+      const row = (await loadAll()).find((r) => r.scope === "dispatch");
+      expect(row?.content).toBe(content);
+      expect(row?.tags?.includes("user-guided")).toBe(supported);
+      expect([row?.original, row?.ref, row?.claim, row?.klass]).toEqual([
+        supported ? original : undefined,
+        supported && fields ? "LABEL" : undefined,
+        supported && fields ? "47" : undefined,
+        undefined,
+      ]);
+
+      const sessionID = "reader";
+      await plugin.sessionHooks.prompt({
+        sessionID,
+        prompt: { text: "Repair the deployment manifest" },
+      });
+      const frame = {
+        sessionID,
+        system: [] as Array<{ type: string; text: string }>,
+      };
+      await plugin.sessionHooks.context(frame);
+      expect(frame.system.some((part) => part.text.includes(content))).toBe(
+        supported,
+      );
+    },
+  );
+
   test("a value stated in the brief keeps the grant and the verbatim quote", async () => {
     const repo = join(fixture.root, "repo-value");
     mkdirSync(repo);

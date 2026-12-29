@@ -64,7 +64,11 @@ describe("ledger attestation", () => {
       ),
     ).toEqual({ attested: true, via: "ledger" });
     expect(
-      guidedAttestation({ ...base, guided: true, claim: "8.25" }, ""),
+      guidedAttestation(
+        { ...base, guided: true, claim: "8.25" },
+        "",
+        "The rate is 8.25.",
+      ),
     ).toEqual({ attested: true, via: "value" });
     expect(guidedAttestation({ ...base, guided: true }, "bun test")).toEqual({
       attested: true,
@@ -77,6 +81,59 @@ describe("ledger attestation", () => {
       attested: true,
       via: "undecidable",
     });
+  });
+  test.each([
+    ["47", "147", false],
+    ["47", "-47", false],
+    ["47", "47.5", false],
+    ["47", "47%", false],
+    ["47", "47,000", false],
+    ["47", "v47", false],
+    ["47", "47", true],
+    ["0.025", "2.5 percent", true],
+    ["2.5%", "0.025", true],
+    ["9007199254740993", "9007199254740992", false],
+  ] as const)(
+    "check the whole claim %s against %s even with a ledger hit",
+    (claim, stated, supported) => {
+      const candidate = {
+        type: "context",
+        scope: "run",
+        content: "Use bun for builds.",
+        guided: true,
+        claim,
+        kw: ["bun"],
+      };
+      expect(
+        guidedAttestation(candidate, "bun test", `The limit is ${stated}.`)
+          .attested,
+      ).toBe(supported);
+    },
+  );
+  test("a real quote cannot vouch for extra numbers or a partial literal", () => {
+    const row = {
+      type: "context",
+      scope: "run",
+      content: "Set the limit to 47.",
+      guided: true,
+      original: "47",
+      claim: "47",
+    };
+    expect(guidedAttestation(row, "", "Use 147.").attested).toBe(false);
+    expect(
+      guidedAttestation(
+        { ...row, original: "Use 83." },
+        "",
+        "Use 83. Keep 47 retries.",
+      ).attested,
+    ).toBe(false);
+    expect(
+      guidedAttestation({ ...row, content: "Use 47 and 83." }, "", "Use 47.")
+        .attested,
+    ).toBe(false);
+    expect(
+      guidedAttestation({ ...row, original: undefined }, "", "").attested,
+    ).toBe(false);
   });
   test("a guided row naming nothing the session used is refused", () => {
     expect(
