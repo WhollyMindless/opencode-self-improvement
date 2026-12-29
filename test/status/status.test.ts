@@ -12,7 +12,7 @@ import {
   rmdirSync,
   writeFileSync,
 } from "node:fs";
-import { readdir } from "node:fs/promises";
+import { readdir, utimes } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { evidenceDir, memoryRoot } from "../../src/core/config/paths.ts";
@@ -67,6 +67,7 @@ import { hitsFile, recordOutcome } from "../../src/telemetry/ledger.ts";
 import { recordBestEffort } from "../../src/telemetry/record.ts";
 import { loadPlugin } from "../harness.ts";
 import { removeStore } from "../helpers/remove-store.ts";
+import { waitFor } from "../helpers/wait-for.ts";
 
 let root: string;
 
@@ -322,16 +323,23 @@ describe("status files", () => {
   });
 
   test("LRU cap prunes the oldest per-session files", async () => {
+    // Seed the oldest three out of filename and insertion order. The
+    // newest write is always newer than every staged file at prune time.
+    const oldest = [12, 7, 24];
     for (let i = 0; i < 35; i++) {
-      await writeStatus(payload({ sessionID: `ses_${i}` }));
-      await Bun.sleep(2); // distinct mtimes so the prune order is deterministic
+      const sessionID = `ses_${i}`;
+      await writeStatus(payload({ sessionID }));
+      const rank = oldest.indexOf(i);
+      const mtime = new Date(Date.UTC(2020, 0, 1, 0, rank < 0 ? i + 3 : rank));
+      await utimes(sessionStatusFile(sessionID), mtime, mtime);
     }
     const files = (await readdir(statusDir())).filter((n) =>
       n.endsWith(".json"),
     );
     expect(files.length).toBe(32);
     expect(await readStatus("ses_34")).not.toBeNull(); // newest survives
-    expect(await readStatus("ses_0")).toBeNull(); // oldest pruned
+    expect(await readStatus("ses_0")).not.toBeNull();
+    for (const i of oldest) expect(await readStatus(`ses_${i}`)).toBeNull();
   });
 });
 
@@ -2826,24 +2834,49 @@ describe("memory_status tool + epoch wiring", () => {
 
   test("a non-assistant message.updated is ignored", async () => {
     const p = await loadPlugin(process.cwd());
-    await appendMemory({
-      type: "pattern",
-      scope: "build",
-      content: "run bun test from the repo root to execute the suite",
-      status: "settled",
-    });
-    await p.sessionHooks["prompt"]!({
-      sessionID: "ses_u",
-      prompt: { text: "how do I run bun test" },
-    });
-    p.capture.events.push({
-      type: "message.updated",
-      properties: { info: { id: "msg_u", role: "user", sessionID: "ses_u" } },
-    });
-    await Bun.sleep(60);
-    const s = await readStatus("ses_u");
-    expect(s?.measured ?? null).toBeNull();
-    await p.cleanup();
+    try {
+      await appendMemory({
+        type: "pattern",
+        scope: "build",
+        content: "run bun test from the repo root to execute the suite",
+        status: "settled",
+      });
+      for (const sessionID of ["ses_u", "ses_control"]) {
+        await p.sessionHooks.prompt!({
+          sessionID,
+          prompt: { text: "how do I run bun test" },
+        });
+      }
+      // Both messages carry valid usage. The listener awaits each flush,
+      // so a later assistant receipt proves it processed the user message.
+      for (const [sessionID, role] of [
+        ["ses_u", "user"],
+        ["ses_control", "assistant"],
+      ]) {
+        p.capture.events.push({
+          type: "message.updated",
+          properties: {
+            info: {
+              id: `msg_${role}`,
+              role,
+              sessionID,
+              tokens: { input: 505 },
+            },
+          },
+        });
+      }
+      await waitFor(
+        async () => (await readStatus("ses_control"))?.measured?.input === 505,
+        {
+          message: "assistant usage after the ses_u user message",
+        },
+      );
+      const status = await readStatus("ses_u");
+      expect(status?.sessionID).toBe("ses_u");
+      expect(status?.measured ?? null).toBeNull();
+    } finally {
+      await p.cleanup();
+    }
   });
 
   test("/memory-report command installs beside /repo-init", async () => {

@@ -9,15 +9,13 @@
 //   - the single-row wrapper keeping markSuperseded's exact boolean contract.
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import {
-  closeSync,
   existsSync,
   mkdtempSync,
-  openSync,
   readdirSync,
   readFileSync,
   writeFileSync,
 } from "node:fs";
-import { appendFile } from "node:fs/promises";
+import { withBlockedRename } from "../helpers/blocked-rename.ts";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { formatLine } from "../../src/core/logfmt/format.ts";
@@ -217,19 +215,6 @@ describe("markManySuperseded (batch supersession)", () => {
 describe.skipIf(process.platform !== "win32")(
   "batch publish under Windows reader contention",
   () => {
-    function held(file: string): { release: () => void } {
-      const fd = openSync(file, "r"); // node shares read/write but NOT delete: rename is blocked
-      let closed = false;
-      return {
-        release: () => {
-          if (!closed) {
-            closed = true;
-            closeSync(fd);
-          }
-        },
-      };
-    }
-
     test("a batch publish survives a reader holding the destination: retry, not a lost retirement", async () => {
       const ts = await appendMemory({
         type: "learning",
@@ -237,16 +222,12 @@ describe.skipIf(process.platform !== "win32")(
         content: "a row retired during reader contention here",
       });
       const file = dayFile();
-      const h = held(file);
-      setTimeout(h.release, 400); // the anchored retry window reopens the rename before it closes
-      // Red pre-fix: writeAtomic with no anchor does ONE rename, hits the
-      // refusal, and throws the retirement away - the exact deadline-shape
-      //fixed for stampRow, in the batch that bypassed it.
-      expect(await markManySuperseded(batch([ts]))).toBe(1);
+      await withBlockedRename(file, async () => {
+        expect(await markManySuperseded(batch([ts]))).toBe(1);
+      });
       expect((await loadAll()).find((m) => m.ts === ts)!.superseded_by).toBe(
         "batch",
       );
-      h.release();
     });
 
     test("an append landing mid-window aborts the batch publish; the append survives and a retry lands", async () => {
@@ -256,27 +237,21 @@ describe.skipIf(process.platform !== "win32")(
         content: "a row whose batch races a degraded writer here",
       });
       const file = dayFile();
-      const h = held(file);
-      setTimeout(h.release, 1500); // never reached: the staleness check fires first
       const stray = "2020-06-01T00:00:00.000Z";
-      const publish = markManySuperseded(batch([ts])).then(
-        () => "ok",
-        () => "failed",
+      const append =
+        formatLine({
+          ts: stray,
+          type: "learning",
+          scope: "batch",
+          content: "degraded mid-window append here",
+        }) + "\n";
+      await withBlockedRename(
+        file,
+        async () => {
+          await expect(markManySuperseded(batch([ts]))).rejects.toThrow();
+        },
+        { append },
       );
-      // Simulate an out-of-band/legacy writer bypassing the lock. Current
-      // LOCK_WRITE callers fail closed, but this defense must still hold.
-      await Bun.sleep(60).then(() =>
-        appendFile(
-          file,
-          formatLine({
-            ts: stray,
-            type: "learning",
-            scope: "batch",
-            content: "degraded mid-window append here",
-          }) + "\n",
-        ),
-      );
-      expect(await publish).toBe("failed"); // the destination grew past the anchor
       const rows = await loadAll();
       expect(rows.find((m) => m.ts === stray)!.content).toInclude("degraded"); // append intact
       expect(rows.find((m) => m.ts === ts)!.superseded_by).toBeUndefined(); // nothing half-published
@@ -284,7 +259,6 @@ describe.skipIf(process.platform !== "win32")(
       // survivor stays.
       expect(await markManySuperseded(batch([ts]))).toBe(1);
       expect((await loadAll()).find((m) => m.ts === stray)).toBeDefined();
-      h.release();
     });
   },
 );

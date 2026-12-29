@@ -14,17 +14,21 @@
 // that fails is a completion receipt, not the start receipt — the shape a
 // permission change, a full disk or a swapped symlink produces after the
 // plugin is already running.
-import { afterEach, beforeEach, expect, test } from "bun:test";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync } from "node:fs";
+import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
+import { chmodSync, mkdirSync, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { resetState } from "../../src/core/state.ts";
-import { setRepoScope } from "../../src/identity/repokey.ts";
-import { resetCaptureCooldowns } from "../../src/index.ts";
 import { evidenceDir } from "../../src/core/config/paths.ts";
-import { dateStr } from "../../src/core/time.ts";
+import { resetState } from "../../src/core/state.ts";
+import * as time from "../../src/core/time.ts";
+import { setRepoScope } from "../../src/identity/repokey.ts";
+import {
+  resetCaptureCooldowns,
+  resetCaptureRefusals,
+} from "../../src/runtime/capture.ts";
+import * as evidence from "../../src/telemetry/record.ts";
 import { type LoadedPlugin, loadPlugin } from "../harness.ts";
-import { sleep } from "../helpers/logfmt.ts";
+import { readEvidenceLog } from "../helpers/logfmt.ts";
 import { removeStore } from "../helpers/remove-store.ts";
 import { waitFor } from "../helpers/wait-for.ts";
 
@@ -38,6 +42,7 @@ beforeEach(() => {
   mkdirSync(join(root, "repo"), { recursive: true });
   resetState();
   resetCaptureCooldowns();
+  resetCaptureRefusals();
   setRepoScope(null);
 });
 
@@ -46,24 +51,12 @@ afterEach(async () => {
   plugin = undefined;
   resetState();
   resetCaptureCooldowns();
+  resetCaptureRefusals();
   setRepoScope(null);
   delete process.env.OPENCODE_MEMORY_DIR;
   delete process.env.OPENCODE_COMMANDS_DIR;
   removeStore(root);
 });
-
-/** True when the condition holds before the budget runs out, without throwing. */
-async function settles(
-  cond: () => boolean,
-  timeoutMs = 3000,
-): Promise<boolean> {
-  const start = Date.now();
-  while (!cond()) {
-    if (Date.now() - start > timeoutMs) return false;
-    await sleep(5);
-  }
-  return true;
-}
 
 // A context thick enough to mine (>=200 chars), so a pass reaches the model
 // instead of skipping on a thin transcript, and a `[]` answer so it completes
@@ -90,74 +83,127 @@ function turnEnd(sessionID: string): unknown {
   return { type: "session.execution.succeeded", data: { sessionID } };
 }
 
-/** The day file, once the plugin's own first line has created it. */
-async function dayFile(): Promise<string> {
-  const file = join(evidenceDir(), `${dateStr()}.logfmt`);
-  await waitFor(() => existsSync(file), { boundMs: 3000 });
-  return file;
-}
-
-test("a turn after an unwritable evidence log still dispatches its capture", async () => {
+test.each([
+  [
+    "a turn after an unwritable evidence log still dispatches its capture",
+    "completed",
+  ],
+  [
+    "a failing capture-failure receipt does not end the subscription",
+    "model_unavailable",
+  ],
+] as const)("%s", async (_, reason) => {
   const loaded = await loadPlugin(root, {
     autoCapture: true,
     captureModel: "fake/model",
   });
   plugin = loaded;
-  loaded.capture.context.messages = thickMessages();
-  loaded.capture.generate.response = "[]";
-  await waitFor(() => loaded.capture.events.subscribeCalls === 2);
-  const file = await dayFile();
+  const { events, context, generate } = loaded.capture;
+  context.messages = thickMessages();
+  generate.response = "[]";
+  const drained = (turn: string) =>
+    waitFor(() => events.waiting === 2, {
+      message: `both listeners waiting after ${turn}`,
+    });
+  await drained("subscription");
 
-  // Baseline: a healthy pass, so the second turn is compared against a
-  // subscription that was demonstrably running.
-  loaded.capture.events.push(turnEnd("ses-before"));
-  await waitFor(() => loaded.capture.generate.calls.length === 1);
-
-  // The log breaks mid-session. This pass reaches the model and then fails on
-  // its completion receipt, so it is the turn that carries the failure.
-  chmodSync(file, 0o400);
+  // Keep the same day file across UTC midnight without freezing the watchdog.
+  const day = new Date();
+  const format = time.dateStr;
+  const file = join(evidenceDir(), `${format(day)}.logfmt`);
+  const date = spyOn(time, "dateStr").mockImplementation((d = day) =>
+    format(d),
+  );
+  const gate = Promise.withResolvers<void>();
+  const sid = "ses-broken";
+  const receipts: {
+    event: string;
+    reason: unknown;
+    increment: number;
+    lastEvent?: string;
+    error?: string;
+  }[] = [];
+  const write = evidence.recordBestEffort;
+  const observer = spyOn(evidence, "recordBestEffort").mockImplementation(
+    async (...args: Parameters<typeof write>) => {
+      const [event, fields] = args;
+      if (
+        fields?.session !== sid ||
+        (event !== "auto_capture_finish" && event !== "auto_capture_refused")
+      )
+        return write(...args);
+      const before = evidence.droppedEvidenceWrites()?.dropped ?? 0;
+      await write(...args);
+      const lost = evidence.droppedEvidenceWrites();
+      receipts.push({
+        event,
+        reason: fields.reason,
+        increment: (lost?.dropped ?? 0) - before,
+        lastEvent: lost?.lastEvent,
+        error: lost?.lastError,
+      });
+    },
+  );
+  let readOnly = false;
   try {
-    loaded.capture.events.push(turnEnd("ses-broken"));
-    await waitFor(() => loaded.capture.generate.calls.length === 2);
-    // The contract: the failed receipt ends that turn, not the subscription.
-    // A later turn is the only observation that separates the two.
-    loaded.capture.events.push(turnEnd("ses-after"));
-    expect(
-      await settles(() => loaded.capture.generate.calls.length === 3),
-    ).toBe(true);
+    events.push(turnEnd("ses-before"));
+    await drained("ses-before");
+    expect(generate.calls).toHaveLength(1);
+    expect(readEvidenceLog()).toContainEqual(
+      expect.objectContaining({
+        ev: "auto_capture_finish",
+        session: "ses-before",
+        reason: "completed",
+      }),
+    );
+
+    generate.park = gate.promise;
+    if (reason === "model_unavailable")
+      generate.throws = new Error("capture model unavailable");
+    events.push(turnEnd(sid));
+    await waitFor(() => generate.calls.length === 2, {
+      message: "second model call parked",
+    });
+    expect(readEvidenceLog()).toContainEqual(
+      expect.objectContaining({
+        ev: "auto_capture_start",
+        sid,
+      }),
+    );
+    chmodSync(file, 0o400);
+    readOnly = true;
+    gate.resolve();
+    await drained(sid);
+    const expected =
+      reason === "completed"
+        ? ["auto_capture_finish"]
+        : ["auto_capture_refused", "auto_capture_finish"];
+    expect(receipts).toEqual(
+      expected.map((event) => ({
+        event,
+        reason,
+        increment: 1,
+        lastEvent: event,
+        error: expect.stringMatching(/EACCES|EPERM/),
+      })),
+    );
+    expect(generate.calls).toHaveLength(2);
+
+    // The channel remains broken while the same subscription handles a new turn.
+    generate.throws = undefined;
+    generate.park = undefined;
+    const beforeNext = evidence.droppedEvidenceWrites()?.dropped ?? 0;
+    events.push(turnEnd("ses-after"));
+    await drained("ses-after");
+    expect(context.calls.at(-1)).toBe("ses-after");
+    expect(generate.calls).toHaveLength(3);
+    expect(evidence.droppedEvidenceWrites()?.dropped ?? 0).toBeGreaterThan(
+      beforeNext,
+    );
   } finally {
-    chmodSync(file, 0o600);
-  }
-});
-
-test("a failing capture-failure receipt does not end the subscription", async () => {
-  const loaded = await loadPlugin(root, {
-    autoCapture: true,
-    captureModel: "fake/model",
-  });
-  plugin = loaded;
-  loaded.capture.context.messages = thickMessages();
-  loaded.capture.generate.response = "[]";
-  await waitFor(() => loaded.capture.events.subscribeCalls === 2);
-  const file = await dayFile();
-
-  loaded.capture.events.push(turnEnd("ses-healthy"));
-  await waitFor(() => loaded.capture.generate.calls.length === 1);
-
-  // Both halves of one turn now fail: the model call rejects, and the receipt
-  // that would report the rejection cannot be written either. Neither is
-  // allowed to reach the loop.
-  chmodSync(file, 0o400);
-  try {
-    loaded.capture.generate.throws = new Error("capture model unavailable");
-    loaded.capture.events.push(turnEnd("ses-throws"));
-    await waitFor(() => loaded.capture.generate.calls.length === 2);
-    loaded.capture.generate.throws = undefined;
-    loaded.capture.events.push(turnEnd("ses-next"));
-    expect(
-      await settles(() => loaded.capture.generate.calls.length === 3),
-    ).toBe(true);
-  } finally {
-    chmodSync(file, 0o600);
+    gate.resolve();
+    observer.mockRestore();
+    date.mockRestore();
+    if (readOnly) chmodSync(file, 0o600);
   }
 });

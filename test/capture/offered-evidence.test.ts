@@ -8,10 +8,12 @@ import { join } from "node:path";
 import { resetCaptureCursors } from "../../src/capture/policy.ts";
 import { CaptureRequestError } from "../../src/capture/request.ts";
 import { resetState, session } from "../../src/core/state.ts";
+import { dateStr } from "../../src/core/time.ts";
 import { SESSION_CAP } from "../../src/core/lru.ts";
 import { resetCaptureCooldowns, resetSessionModels } from "../../src/index.ts";
 import { type LoadedPlugin, loadPlugin, withTempStore } from "../harness.ts";
 import { readEvidenceLog } from "../helpers/logfmt.ts";
+import { waitFor } from "../helpers/wait-for.ts";
 
 const SID = "offered";
 const FINDING = "TypeError: conversion from dict to Decimal is not supported";
@@ -65,21 +67,46 @@ describe("a capture prompt offers each ledger observation once", () => {
     );
 
   /** Runs one turn-end pass to its terminal receipt and returns its prompt. */
-  async function capture(): Promise<string> {
-    const finishes = () =>
-      readEvidenceLog().filter((e) => e.ev === "auto_capture_finish").length;
-    const before = finishes();
+  async function capture({
+    whileAnswering,
+    expectedReason,
+  }: {
+    whileAnswering?: () => Promise<void>;
+    expectedReason?: string;
+  } = {}): Promise<string> {
+    const day = dateStr();
+    const finishes = () => {
+      const today = dateStr();
+      const receipts = readEvidenceLog(day);
+      if (today !== day) receipts.push(...readEvidenceLog(today));
+      return receipts.filter(
+        (e) => e.ev === "auto_capture_finish" && e.session === SID,
+      );
+    };
+    const before = finishes().length;
+    const finished = () => finishes()[before];
+    const generated = plugin.capture.generate;
+    const callsBefore = generated.calls.length;
     resetCaptureCooldowns();
     plugin.capture.events.push({
       type: "session.execution.succeeded",
       data: { sessionID: SID },
     });
-    const deadline = Date.now() + 6000;
-    while (finishes() === before) {
-      if (Date.now() >= deadline) throw new Error("capture did not complete");
-      await Bun.sleep(5);
+    if (whileAnswering) {
+      await waitFor(() => generated.calls.length > callsBefore || finished(), {
+        boundMs: 6000,
+        message: "turn end dispatched, waiting for the parked capture provider",
+      });
+      expect(generated.calls).toHaveLength(callsBefore + 1);
+      expect(finished()).toBeUndefined();
+      await whileAnswering();
     }
-    return String(plugin.capture.generate.calls.at(-1)?.prompt);
+    const receipt = await waitFor(finished, {
+      boundMs: 6000,
+      message: "waiting for auto_capture_finish after turn end",
+    });
+    if (expectedReason) expect(receipt.reason).toBe(expectedReason);
+    return String(generated.calls.at(-1)?.prompt);
   }
 
   for (const prompted of [true, false])
@@ -163,16 +190,28 @@ describe("a capture prompt offers each ledger observation once", () => {
 
   test("a finding recorded while the model is answering is kept for the next pass", async () => {
     await load();
-    await run("python probe.py", PROBE);
+    await run("python before.py", PROBE);
     const gate = Promise.withResolvers<void>();
     plugin.capture.generate.park = gate.promise;
-    const first = capture();
-    while (!plugin.capture.generate.calls.length) await Bun.sleep(5);
-    await run("python probe.py", PROBE);
-    gate.resolve();
-    await first;
-    plugin.capture.generate.park = undefined;
-    expect(await capture()).toContain(`Finding: ${FINDING}`);
+    try {
+      const first = await capture({
+        expectedReason: "completed",
+        whileAnswering: async () => {
+          await run("python during.py", PROBE);
+          gate.resolve();
+        },
+      });
+      expect(first).toContain(`Finding: ${FINDING}`);
+      expect(first).toContain("Command excerpt: python before.py");
+    } finally {
+      gate.resolve();
+      plugin.capture.generate.park = undefined;
+    }
+    const second = await capture();
+    expect(second).toContain(`Finding: ${FINDING}`);
+    expect(second).toContain("Command excerpt: python during.py");
+    expect(second).not.toContain("Command excerpt: python before.py");
+    expect(plugin.capture.generate.calls).toHaveLength(2);
   });
 
   test("a pass that failed or gave no readable answer offers the finding again", async () => {
@@ -194,14 +233,8 @@ describe("a capture prompt offers each ledger observation once", () => {
     // The deadline's own error, not a short real deadline: that one also covers
     // preparation, so a slow machine can expire before the model is reached.
     plugin.capture.generate.throws = new CaptureRequestError("request_timeout");
-    await capture();
+    await capture({ expectedReason: "request_timeout" });
     plugin.capture.generate.throws = undefined;
-    expect(readEvidenceLog()).toContainEqual(
-      expect.objectContaining({
-        ev: "auto_capture_finish",
-        reason: "request_timeout",
-      }),
-    );
     expect(await capture()).toContain(`Finding: ${FINDING}`);
   });
 

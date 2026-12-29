@@ -299,9 +299,8 @@ describe("auto-capture on the real host", () => {
         },
       );
       expect(waiting.holders).toBe("1");
-      // The receipt marks the start of the wait. Keep the first reply
-      // blocked across several admission retries to catch a premature start.
-      await Bun.sleep(1_000);
+      // This proves cross-process deferral and final order. The legitimate
+      // hold tests in test/capture/seat-gate.test.ts drive repeated retries.
       expect(readFileSync(trace, "utf8")).toBe("start\n");
       const starts = events("auto_capture_start");
       expect(starts).toHaveLength(1);
@@ -351,13 +350,10 @@ describe("auto-capture on the real host", () => {
       expect(run.exit, `${run.stderr}\n${JSON.stringify(run.errors())}`).toBe(
         0,
       );
-      let ev: string[] = [];
-      for (let i = 0; i < 40; i++) {
-        ev = evidenceLines(g);
-        if (withEv(ev, "capture_cost").length) break;
-        await Bun.sleep(100);
-      }
-      expect(withEv(ev, "capture_cost")).toHaveLength(1);
+      await waitFor(() => withEv(evidenceLines(g), "capture_cost").length > 0, {
+        message: "server capture to record the answer before shutdown",
+      });
+      expect(withEv(evidenceLines(g), "capture_cost")).toHaveLength(1);
       await server.stop();
       const rows = storeRows(g).filter((l) => l.includes("auto-capture"));
       expect(rows).toHaveLength(1);
@@ -453,9 +449,10 @@ describe("auto-capture on the real host", () => {
     scriptCaptureTurn(g);
     const run = await turn(fake, g, PROMPT);
     expect(run.exit).toBe(0);
-    await Bun.sleep(2000);
+    // Standalone turn() has joined the child and drained its output.
     const ev = evidenceLines(g);
     expect(withEv(ev, "plugin_load").at(-1)).toContain("capture=off");
+    expect(withEv(ev, "auto_capture_start")).toHaveLength(0);
     expect(withEv(ev, "capture_cost")).toHaveLength(0);
     expect(withEv(ev, "capture_lag")).toHaveLength(0);
     expect(storeRows(g)).toHaveLength(0);
