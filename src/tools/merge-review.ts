@@ -1,5 +1,4 @@
-// The memory_merge_review tool, extracted from index.ts.
-// Closure access arrives through ToolDeps.
+// memory_merge_review receives its setup dependencies through ToolDeps.
 import type { ToolRegister } from "./deps.ts";
 import { memoryRoot } from "../core/config/paths.ts";
 import { record } from "../telemetry/record.ts";
@@ -245,12 +244,9 @@ export const register: ToolRegister = (editor, deps) => {
                   supersededBy: args.loser,
                   reason: args.reason,
                 }));
-              // The response has always claimed "Evidence recorded" — now it
-              // is true, and it names the session the merge ran FOR (
-              // residue on this line). The host tool_result hook covers
-              // grep/read/edit/shell only, so a merge used to leave zero
-              // trace: which reviewer decision, on which reason, reviving
-              // what — unauditable.
+              // The host tool_result hook does not cover merges. Record the
+              // reviewer's decision, reason and revived row against the
+              // session that requested the merge.
               await record(
                 "merge_resolved",
                 {

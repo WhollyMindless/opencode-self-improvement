@@ -119,7 +119,7 @@ export const LONG_QUERY_TOKENS = 3;
  * citing `memoryRecallThreshold` is a single concept even though it emits
  * four tokens: the flat token count raised needShared from 1 to
  * 2 and a row carrying that keyword fused in `kw` stopped matching its own
- * keyword). Identifiers sharing any token — the same concept spelled two ways
+ * keyword. Identifiers sharing any token — the same concept spelled two ways
  * in one query — merge into one group.
  */
 // The file-key channel is distinct from prose-token matching. A path matches

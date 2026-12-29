@@ -1,5 +1,5 @@
-// Per-setup injection epochs. Host event parsing and identity binding stay in
-// index.ts; this module owns frozen bytes, refresh decisions, and their status.
+// Host events arrive through src/runtime/events.ts. For each setup,
+// this module owns frozen bytes, refresh decisions, and their status.
 
 import { callsFor } from "../capture/triggers.ts";
 import { SESSION_CAP, SessionLru } from "../core/lru.ts";
@@ -452,7 +452,7 @@ export function createInjectionEpochs({
     // The guided cap rides user-stated rows ahead of the lexical picks;
     // the char budget below still bounds the whole block. The conflict check
     // reads the session's OWN repo directory (its reader's scope) — never an
-    // ambient one (the rule applies to code reads too).
+    // ambient one.
     const reader = readerFromSid(sid);
     const sel = await selectRelevant(
       prompt,
@@ -501,7 +501,7 @@ export function createInjectionEpochs({
     const prefix = parts.join("\u0000");
     // Ledger terms/identities belong to the stored rows, but coverage refs
     // must describe only the text the model actually received.
-    // Stage telemetry (mystery 2): split the hint channel's journey into the
+    // Stage telemetry: split the hint channel's journey into the
     // three links a miss can die at — visible in the store (guidedSeen),
     // selected into the block (guidedIds), survived the budget (guidedRodeIds)
     // — so an L6h wire miss joins to exactly one cause from the evidence log.
@@ -890,7 +890,7 @@ export function createInjectionEpochs({
         session: sid,
         reason,
         chars: built.block.length,
-        // Hint-channel attribution (mystery 2): a wire miss is one grep away.
+        // Hint-channel attribution: a wire miss is one grep away.
         // guidedSeen=0 -> capture never wrote the row. guidedSeen>0 with the
         // id absent from `guided` -> the cap (newest-first, 3) dropped it.
         // In `guided` but absent from `guidedRode` -> the budget inside

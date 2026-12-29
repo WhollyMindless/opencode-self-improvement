@@ -17,11 +17,9 @@ export interface CaptureCandidate {
   claim?: string;
   klass?: "spec" | "behavior";
   /**
-   * Verbatim user utterance behind a guided row (bench mystery 2, candidate
-   * 4): the capture model's paraphrase of a hint made the bench's exact-text
-   * needle miss a row that actually rode. The runtime verifies this against
-   * the transcript the model saw — a quote that is not a substring is dropped,
-   * so a stored original is the user's own words.
+   * Verbatim user text preserves the exact wording even when the model
+   * paraphrases the guided row. The capture runtime drops quotes it
+   * cannot match to user text.
    */
   original?: string;
   /**

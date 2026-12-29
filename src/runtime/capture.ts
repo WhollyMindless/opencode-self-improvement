@@ -1414,7 +1414,7 @@ export function configureAutoCapture(
                           : "absent",
                   }
                 : {}),
-              // Stage telemetry (mystery 2): the row's identity and guided
+              // Stage telemetry: the row's identity and guided
               // standing at the moment of storage, so a later L6h miss can be
               // joined to the exact row that did or did not enter the hint
               // channel, and to whether its verbatim quote survived the

@@ -1,10 +1,10 @@
 // Serialization for the store's write paths.
 //
 // Daily store files are shared by every opencode session on the machine plus
-// the viewer, which is a separate process. Appending is atomic on its own
-// (O_APPEND, see src/core/logfmt/publish.ts), but supersede, prune, viewer delete and snapshot
-// restore each REWRITE a whole file: a writer that read before someone else
-// wrote publishes a stale copy and silently drops the other's rows. Measured
+// the viewer, which is a separate process. Even appendMemory in
+// src/store/files/append.ts rewrites the whole day file. Serialize each
+// read and rewrite with supersede, prune, viewer deletion and restore
+// so a stale copy cannot silently replace another writer's rows. Measured
 // before this module existed: 40 concurrent appends against 40 supersedes left
 // 40 rows on disk; four processes writing one store kept 20 of 120.
 //

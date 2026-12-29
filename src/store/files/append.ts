@@ -43,7 +43,7 @@ export interface AppendMemoryInput {
   claim?: string;
   klass?: "spec" | "behavior";
   /**
-   * Verbatim user utterance behind a guided row (see model/memory.ts).
+   * Verbatim user utterance behind a guided row (see src/store/model/memory.ts).
    * Normalised by appendMemory; junk drops the field only.
    */
   original?: string;
@@ -61,7 +61,7 @@ export interface AppendMemoryInput {
   repo?: string;
   repoPath?: string;
   // Which session the write belongs to, when the caller knows it (the gate
-  // threads it from GateContext,). Preferred over the ambient current.
+  // threads it from GateContext). Preferred over the ambient current.
   sessionID?: string;
 }
 

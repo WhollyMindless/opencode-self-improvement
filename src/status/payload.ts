@@ -1,8 +1,9 @@
 // The status hand-off between the two surface halves. The server plugin writes
 // one status file per session on every epoch recompute AND every measured
-// assistant turn. The panel (src/adapters/opencode/tui/panel.tsx) and the
-// memory_status tool consume them. Status files are deliberately NOT .logfmt
-// memory files — loadAll() must never ingest them.
+// assistant turn. The panel (src/adapters/opencode/tui/panel.tsx) reads
+// these files through src/status/index.ts. The memory_status tool builds
+// its report from live state. Keep status files separate from .logfmt
+// memory files so loadAll() never ingests them.
 //
 // Why per-session: the epoch freeze is per-session, so a single global
 // last-writer-wins file let one session's badge show another session's epoch.
@@ -127,8 +128,8 @@ export function emptyStats(): SessionStats {
  * (v2 hosts) or `message.updated` assistant info (older hosts) — carrying tokens
  * {input, output, reasoning, cache.read/write}. This is the SESSION-WIDE prompt
  * cache — the honest receipt for "are we busting cache", never billed as our
- * block's own rate. Cumulative, not a per-message snapshot: the final streaming
- * update carries the whole session (see src/runtime/events.ts).
+ * block's own rate. In src/status/usage.ts, foldUsage accepts cumulative
+ * totals or combines the latest receipts for individual messages.
  */
 export interface Measured {
   at: string;

@@ -1,5 +1,4 @@
-// The memory_status tool, extracted from index.ts.
-// Closure access arrives through ToolDeps.
+// memory_status receives its setup dependencies through ToolDeps.
 import type { ToolRegister } from "./deps.ts";
 import {
   getDroppedOutcomeWrites,

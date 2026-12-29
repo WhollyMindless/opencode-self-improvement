@@ -1,6 +1,6 @@
 // Memory attribution: which of this session's answers came from an injected
 // memory instead of re-deriving the fact from the filesystem. Pure and
-// deterministic — no model, no I/O, no ambient clock. The caller (src/index.ts)
+// deterministic — no model, no I/O, no ambient clock. The caller (src/inject/epochs.ts)
 // feeds it the session's tool ledger and the refs cited by the memories that
 // were actually injected this session, and renders the result through the
 // shared status builders (tool + TUI panel stay 1:1).

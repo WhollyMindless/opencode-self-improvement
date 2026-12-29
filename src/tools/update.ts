@@ -1,6 +1,4 @@
-// The memory_update tool, extracted from index.ts. Schema, description
-// and handler are byte-identical to the pre-split source; closure access arrives
-// through ToolDeps.
+// memory_update receives its setup dependencies through ToolDeps.
 
 import { join } from "node:path";
 import { memoryRoot } from "../core/config/paths.ts";
@@ -234,17 +232,14 @@ export const register: ToolRegister = (editor, deps) => {
                 mutated = true;
                 const replacement = outcome.ts;
                 const retired = target.ts;
-                // The merge_review PARTIAL shape (156e887) applied to
-                // update: the replacement IS durable, so the message says
-                // exactly which follow-up step failed and what a retry does
-                // ( — never claim "Nothing was written" from here).
+                // The replacement is already on disk. Report which follow-up
+                // failed and what a retry does so the caller knows what was saved.
                 const partial = (why: string) => ({
                   content:
                     `memory_update PARTIAL: replacement ${replacement} IS on disk (memory_undo merge or force ` +
                     `restores ${retired}), but ${why}. Re-running this update reports the duplicate.` +
-                    // narrowed a single-row supersede to the day file its ts
-                    // names, so a busy file now faults HERE instead of faulting
-                    // somewhere in the gate's sweep. The gate may still have
+                    // Superseding one row touches only its day file. If that
+                    // file is busy, the gate may already have
                     // retired OTHER rows at GATE-2 (drift, canonical) before that
                     // fault — those tombstones are on disk, and a PARTIAL that
                     // omits them reads as "only the target was touched".

@@ -35,7 +35,8 @@
 //      open: tenants, regions, editions, customers). Same-context is now
 //      ESTABLISHED, not looked up: a difference the words cannot explain is
 //      a difference in the fact. Retirement requires the correction to be
-//      the only thing that changed; anything coexisting is the pre-correction//      state — both rows inject, retrieval prefers the newer — never a
+//      the only thing that changed; anything coexisting is the pre-correction
+//      state — both rows inject, retrieval prefers the newer — never a
 //      hidden fact.
 import { USER_GUIDED_TAG, USER_STATED_TAG } from "../core/tags.ts";
 import { STOPWORDS, tokens } from "../core/tokenize.ts";

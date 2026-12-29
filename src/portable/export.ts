@@ -26,7 +26,8 @@ import { isVisibleTo, readerFromSid } from "../store/model/visibility.ts";
 // gate, so it must not be granted by an attacker-chosen field in a
 // hand-written JSONL. The header is friction, not a boundary (anyone can
 // paste one); the real defense against planted content is the injection
-// framing and provenance in src/inject/format.ts and the write gates.
+// frame in src/inject/budget.ts, the provenance marker in src/inject/format.ts
+// and the write gates.
 export const EXPORT_HEADER = "opencode-self-improvement";
 
 export const EXPORT_VERSION = 1;
@@ -165,7 +166,7 @@ export async function exportMemories(
   // stored before the write-side redaction existed. Redaction is
   // applied to the value being serialised, never to the row: export stays a
   // read path, and the store remains the byte-of-record for memory_undo.
-  // extends the same rule to the metadata fields: `scope`, `tags` and `kw`
+  // Redact the metadata fields too: `scope`, `tags` and `kw`
   // are free prose a row can carry, and a legacy or hand-edited row can hold a
   // credential in them even though new writes refuse it. `repo`/`repoPath` stay
   // as stored — they are derived stamps, not prose, and rewriting them would

@@ -1,8 +1,8 @@
 // One-time repair for rows stored before screened init's writes.
 //
-// made `/repo-init` run the injection screen over the rows it writes, so a
+// `/repo-init` screens the rows it writes for injection, so a
 // checkout sitting in a directory named `eval (x)` now gets its command memories
-// tagged `quarantine`. That covers writes made after it shipped. A store that
+// tagged `quarantine`. This covers new writes only. A store that
 // already holds an untagged poisoned row keeps it, and re-running init cannot
 // fix it: GATE-3's exact-duplicate check compares type and content, so the new
 // quarantined candidate collapses into the old untagged row. `force: true` does

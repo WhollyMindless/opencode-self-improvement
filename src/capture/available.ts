@@ -71,7 +71,7 @@ export type AvailabilityVerdict = {
 // nothing but these is a MENTION, and a mention is what the manifest already
 // declares. Everything else is a claim, however short it is — `never` is five
 // characters and it is the entire fact: a length
-// cutoff drops `Never` and refuses the prohibition).
+// cutoff drops `Never` and refuses the prohibition.
 //
 // This is a whitelist for FILLER, which is the only direction a word list can
 // safely go: a word left off it is read as a claim and the row is kept. The

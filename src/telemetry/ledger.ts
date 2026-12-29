@@ -130,8 +130,8 @@ async function rotateIfNeeded(retryRename = true): Promise<void> {
  * fail-soft: the ledger is telemetry, so a write failure must never break the
  * read path that noticed it.
  *
- * sharedTerms() in src/recall/shared-terms.ts caps and sanitises the
- * terms shared by the query and the rows. Consolidation can replay those
+ * sharedTerms() in src/recall/shared-terms.ts selects up to eight
+ * non-stopword tokens shared by a query and a row. Consolidation can replay those
  * terms to check whether a merge preserves recall without storing the query.
  */
 export async function recordHits(

@@ -101,8 +101,7 @@ export function captureEvidenceContext(sessionID?: string): EvidenceContext {
   const sid = sessionID ?? cur.sid;
   const call =
     sessionID !== undefined && sessionID !== cur.sid ? undefined : cur.call;
-  // Read-side partitioning of the shared log (the rule, applied to
-  // evidence; the re-review closed the last two gaps in it). A NAMED session
+  // To keep the shared evidence log partitioned by repository, a named session
   // is stamped from its OWN resolved scope only — the module scope is never
   // the fallback here: in a process that loaded several plugin instances it
   // belongs to whoever set up LAST, and A's evidence must not live in B's

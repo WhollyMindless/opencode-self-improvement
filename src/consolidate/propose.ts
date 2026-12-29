@@ -24,7 +24,7 @@
 //      reads as the best single member did. "Looks redundant" is not a reason.
 //   3. PROPOSALS, not writes. Nothing here mutates the store. A human resolves a
 //      proposal through memory_merge_review (supersede-not-delete, recoverable).
-//   4. The most recently used member is never a loser (the rule, inherited).
+//   4. The most recently used member is never a loser.
 import { createHash } from "node:crypto";
 import {
   MAX_KEYWORDS,

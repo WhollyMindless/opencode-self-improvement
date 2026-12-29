@@ -35,7 +35,7 @@ export function formatMemory(m: Memory): string {
   const type = flattenMemoryText(m.type);
   const scope = flattenMemoryText(m.scope);
   const content = flattenMemoryText(m.content);
-  // Verbatim user utterance (mystery 2): rendered so the user's exact words
+  // Verbatim user utterance: rendered so the user's exact words
   // reach the next session's request bytes even when the distilled content
   // paraphrases them. Stored after a substring check, so this is quotation,
   // not generation.

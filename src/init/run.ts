@@ -81,7 +81,7 @@ export async function runInit(args: InitArgs): Promise<InitSummary> {
     ...writeEvidence(args.sessionID ?? getCurrent().sid),
     hasGateCheck: hasGateCheck(args.sessionID ?? getCurrent().sid),
     // Stamps land on the caller's session even though runInit awaits git
-    // probing before the gate writes ( / write-side root cause).
+    // probing before the gate writes.
     sessionID: args.sessionID,
     trusted: true,
   };

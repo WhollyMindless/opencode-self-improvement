@@ -1,6 +1,4 @@
-// The memory_decay tool, extracted from index.ts. Schema, description
-// and handler are byte-identical to the pre-split source; closure access arrives
-// through ToolDeps.
+// memory_decay receives its setup dependencies through ToolDeps.
 import type { ToolRegister } from "./deps.ts";
 import { captureEvidenceContext, record } from "../telemetry/record.ts";
 import { snapshotFiles } from "../store/files/snapshots.ts";
