@@ -68,7 +68,7 @@ describe("mergeGuidedCandidates", () => {
         ref: "LABEL",
         claim,
       };
-      expect(mergeGuidedCandidates([quote], [row], quote)).toEqual([
+      expect(mergeGuidedCandidates([quote], [row])).toEqual([
         { ...row, guided: true, original: quote },
       ]);
     }

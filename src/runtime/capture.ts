@@ -1235,11 +1235,7 @@ export function configureAutoCapture(
           } else {
             const quotes = findGuidedQuotes(ruleUserText);
             const checked = validateGuidedQuotes(candidates, ruleUserText);
-            candidates = mergeGuidedCandidates(
-              quotes,
-              checked.kept,
-              ruleUserText,
-            );
+            candidates = mergeGuidedCandidates(quotes, checked.kept);
             await recordBestEffort(
               "auto_capture_rules",
               {

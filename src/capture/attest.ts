@@ -205,6 +205,11 @@ export function guidedAttestation(
   return { attested: false };
 }
 
+/** Same normalisation the runtime quote check uses. */
+export function normWs(s: string): string {
+  return s.replace(/\s+/g, " ").trim();
+}
+
 // Use the same decision before consuming a quote and at write time.
 // An incomplete spec can still stand as the exact user sentence alone.
 export function specEvidence(
@@ -213,13 +218,16 @@ export function specEvidence(
   quote?: string,
 ): "supported" | "verbatim" | "unsupported" {
   if (c.klass !== "spec") return "supported";
-  if (!c.ref || !c.claim)
-    return quote === c.content &&
-      userText.split(/(?<=[.!?])\s+|\n/).some((s) => s.trim() === quote)
+  if (!c.ref || !c.claim) {
+    const literal = quote && normWs(quote);
+    return literal &&
+      literal === normWs(c.content) &&
+      userText.split(/(?<=[.!?])\s+|\n/).some((s) => normWs(s) === literal)
       ? "verbatim"
       : "unsupported";
+  }
   return userSpecified(c.ref, c.claim, userText) &&
-    (!quote || userSpecified(c.ref, c.claim, quote))
+    (!quote || quote === userText || userSpecified(c.ref, c.claim, quote))
     ? "supported"
     : "unsupported";
 }

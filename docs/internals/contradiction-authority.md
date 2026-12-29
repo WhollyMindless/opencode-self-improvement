@@ -61,7 +61,9 @@ percentage can match its decimal equivalent. A missing value removes the
 priority, quote and comparison fields. With `captureGuidedRules` enabled,
 a rewrite that fails the numeric or specification check leaves the
 original rule available for verbatim capture. Separate user turns cannot
-supply digits of a single number.
+supply digits of a single number. Within one message, whitespace is
+normalized, so a line break before three digits can still look like a
+thousands separator.
 
 This checks numeric evidence only. A matching number could refer to
 another setting or use different units. Even a correct claim loses priority

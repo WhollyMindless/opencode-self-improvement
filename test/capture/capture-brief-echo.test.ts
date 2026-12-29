@@ -331,6 +331,71 @@ describe("hint-channel entry in a real capture pass", () => {
     ]);
   });
 
+  test("an earlier specification cannot reappear through the fallback after a correction", async () => {
+    const repo = join(fixture.root, "repo-corrected");
+    mkdirSync(repo);
+    const spec = (claim: string) => ({
+      type: "context",
+      scope: "dispatch",
+      guided: true,
+      klass: "spec",
+      ref: "LABEL",
+      claim,
+      original: `The LABEL must be ${claim}.`,
+      content: `The LABEL for outbound dispatch must be ${claim}.`,
+    });
+    plugin = await capture(
+      repo,
+      "The LABEL must be 83.",
+      [spec("83"), spec("47")],
+      "corrected",
+      true,
+      "The LABEL must be 47. Please verify the repair.",
+    );
+    expect(
+      (await loadAll())
+        .filter((row) => row.tags?.includes("user-guided"))
+        .map((row) => row.original),
+    ).toEqual(["The LABEL must be 47."]);
+  });
+
+  test.each(["DISPATCH_LABEL must be 83.", "DISPATCH_LABEL  must be 83."])(
+    "a verbatim rule survives an orphan claim exactly once (%s)",
+    async (original) => {
+      const repo = join(fixture.root, "repo-verbatim");
+      mkdirSync(repo);
+      plugin = await capture(
+        repo,
+        original + " Please verify the repair.",
+        [
+          {
+            type: "context",
+            scope: "dispatch",
+            guided: true,
+            klass: "spec",
+            claim: "47",
+            original,
+            content: original,
+          },
+        ],
+        "verbatim",
+        true,
+      );
+      const guided = (await loadAll()).filter((row) =>
+        row.tags?.includes("user-guided"),
+      );
+      expect(guided).toHaveLength(1);
+      const [row] = guided;
+      expect(row?.original).toBe("DISPATCH_LABEL must be 83.");
+      expect(row?.scope).toBe("dispatch");
+      expect([row?.klass, row?.ref, row?.claim]).toEqual([
+        undefined,
+        undefined,
+        undefined,
+      ]);
+    },
+  );
+
   const wrong = { klass: "spec", ref: "LABEL", claim: "47" };
   test.each([
     ["LABEL must be 83.", {}],
