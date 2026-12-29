@@ -75,6 +75,8 @@ test("only a later pass in the failed family clears the failure", async () => {
   const run = "pnpm vitest run";
   await call("failed", "bash", run, 1);
   await call("read", "bash", "cat vitest.config.ts");
+  await call("version", "shell", "pnpm vitest --version");
+  await call("redirect", "bash", "echo report >|vitest");
   await call("other", "shell", "bun run lint");
   const s = session("t4");
   expect(offerEvidence(s, 0).failures).toEqual([{ cmd: "vitest", arg: run }]);
@@ -89,7 +91,22 @@ test("only a later pass in the failed family clears the failure", async () => {
   expect(offerEvidence(s, 0).failures).toEqual([]);
   expect(captureSignalSince(s, 0).why).toBe("gateRecovered");
   expect((await rows()).map((r) => r.fields.evidence_chain)).toEqual([
-    "[failed,read,other,rerun]",
+    "[failed,read,version,redirect,other,rerun]",
+  ]);
+});
+
+test("a successful && chain proves a pass but a failure can precede the runner", async () => {
+  markTurn("t4");
+  await call("short", "bash", "rg -q missing vitest.config.ts && bun test", 1);
+  const s = session("t4");
+  expect(offerEvidence(s, 0).failures).toEqual([]);
+  expect(await readOutcomes()).toEqual([]);
+  await call("red", "bash", "bun test", 1);
+  await call("green", "bash", "bun test && echo done");
+  expect(captureSignalSince(s, 0).why).toBe("gateRecovered");
+  expect(offerEvidence(s, 0).failures).toEqual([]);
+  expect((await rows()).map((r) => r.fields.evidence_chain)).toEqual([
+    "[red,green]",
   ]);
 });
 
@@ -108,6 +125,16 @@ test("a gate family comes from the invocation, not its arguments", () => {
     "cat README.md # try this && vitest",
     "pnpm vitest run || cat vitest.config.ts",
     "cat vitest.config.ts || pnpm vitest run",
+    "npx tsc --showConfig",
+    "npx playwright test --list",
+    "npx playwright install",
+    "pnpm vitest --help",
+    "bun test | tail -20",
+    "bun test & echo started",
+    "vitest -v",
+    "bun test; cat README.md",
+    "npm run docs -- vitest",
+    "rg 'timeout 60 bun test' .",
   ])
     expect(gateCmd(cmd)).toBeNull();
   for (const [cmd, family] of [
@@ -127,6 +154,23 @@ test("a gate family comes from the invocation, not its arguments", () => {
     ["(bun test)", "test"],
     ['"node_modules/.bin/vitest" run 2>&1', "vitest"],
     ["bunx biome lint src", "lint"],
+    ["npx --no-install vitest run", "vitest"],
+    ["pnpm --filter=app exec vitest run", "vitest"],
+    ["npm run --silent lint", "lint"],
+    ["npx @playwright/test test", "playwright"],
+    ["bunx @biomejs/biome lint", "lint"],
+    ["vitest run -t 'renders << literally'", "vitest"],
+    [".\\node_modules\\.bin\\vitest.cmd run", "vitest"],
+    ["pytest.exe", "test"],
+    ["timeout 60 bun test", "test"],
+    ["poetry run pytest", "test"],
+    ["python3.12 -m pytest", "test"],
+    ["env -u OTHER CI=1 \\\n bun test", "test"],
+    ["bun run lint && bun test", "lint"],
+    ["bun test &&\n echo done", "test"],
+    ["vue-tsc --noEmit", "tsc"],
+    ["make lint", "lint"],
+    ["golangci-lint run", "lint"],
   ] as const)
     expect(gateCmd(cmd)).toBe(family);
 });

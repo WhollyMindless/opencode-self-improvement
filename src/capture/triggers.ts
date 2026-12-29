@@ -2,6 +2,7 @@
 // tool results, never by a model decision. Nothing here injects into chat.
 import { existsSync } from "node:fs";
 import { join } from "node:path";
+import { gateCmd } from "./gate-command.ts";
 import { listGlob } from "../core/runtime/glob.ts";
 import { recordBestEffort } from "../telemetry/record.ts";
 import { evidenceDir } from "../core/config/paths.ts";
@@ -200,55 +201,7 @@ export function touchedFiles(sid: string): string[] {
   return all.slice(0, MAX_FILES);
 }
 
-// Only the invoked runner can attest a gate. A filename, search pattern or
-// argument naming a different runner says nothing about the command's result.
-const PACKAGE_RUNNER = /^(?:bunx?|npm|npx|pnpm|yarn|deno)$/;
-
-export function gateCmd(cmd: string): string | null {
-  // Keep quoted patterns and escaped separators inside their arguments.
-  // Consider only the final command: a shell result has just one exit code.
-  const line = cmd
-    .replace(/"(?:[^"\\]|\\.)*"|'[^']*'|\\./gs, (s) =>
-      s.startsWith("\\")
-        ? "_"
-        : s.slice(1, -1).replace(/[\s;&|#]/g, "_") || "_",
-    )
-    .replace(/(^|\s)#.*/g, "$1")
-    .trimEnd();
-  // A successful left side can skip the entire fallback.
-  if (line.includes("||") || line.includes("<<") || line.endsWith("&"))
-    return null;
-  const segment = line
-    .split(/[;|\n]+|(?<![<>])&+/)
-    .findLast((part) => part.trim());
-  if (!segment) return null;
-  const words = segment
-    .trim()
-    .replace(/^\(\s*|\)$/g, "")
-    .split(/\s+/);
-  let i = words[0] === "env" ? 1 : 0;
-  while (/^[A-Za-z_]\w*=/.test(words[i] ?? "")) i++;
-  const head = words[i++]?.split("/").pop();
-  if (!head) return null;
-  if (/^(?:go|make)$/.test(head)) return words[i] === "test" ? "test" : null;
-  if (/^python[23]?$/.test(head) && words[i] === "-m")
-    return words[i + 1] === "pytest" ? "test" : null;
-
-  let runner = head;
-  if (PACKAGE_RUNNER.test(head)) {
-    if (words[i] === "--filter" || words[i] === "--workspace") i += 2;
-    if (/^(?:run|exec|dlx|x)$/.test(words[i] ?? "")) i++;
-    if (words[i] === "--" || words[i] === "--yes" || words[i] === "-y") i++;
-    runner = (words[i++] ?? "").split("@", 1)[0];
-    if (/^test(?:$|[:-])/.test(runner)) return "test";
-  }
-  if (runner === "pytest" || runner === "py.test") return "test";
-  if (runner === "vitest" || runner === "playwright") return runner;
-  if (runner === "biome" && words[i] === "lint") return "lint";
-  if (/^(?:lint|eslint|stylelint|pylint)(?:$|:)/.test(runner)) return "lint";
-  if (runner === "tsc" || runner === "build:source") return "tsc";
-  return null;
-}
+export { gateCmd } from "./gate-command.ts";
 
 function argString(args: unknown): string {
   if (!args || typeof args !== "object") return "";
@@ -322,7 +275,8 @@ export async function afterTool(
     ...(found.length ? { findings: found } : {}),
   };
   if (found.length) s.findingsTotal += found.length;
-  const family = tool === "bash" || tool === "shell" ? gateCmd(cmd) : null;
+  const family =
+    tool === "bash" || tool === "shell" ? gateCmd(cmd, status) : null;
 
   if (
     ["grep", "glob", "read", "edit", "write", "bash", "shell"].includes(tool)
