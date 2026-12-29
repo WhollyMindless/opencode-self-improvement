@@ -32,6 +32,8 @@ export interface ContextEvent {
   metadataTransport?: boolean;
   /** Current relevance after this request's epoch refresh. */
   relevance?: string;
+  /** Optional receipt after placing the current block in outgoing messages. */
+  confirmRelevance?: (block: string) => Promise<void>;
   /**
    * Whether every line of an earlier relevance text is still backed by the
    * store and this session. An adapter must check before repeating one.

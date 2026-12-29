@@ -3,7 +3,14 @@
 // ledger credit waits for the session.context request that carries the call.
 // e2e/pull-attribution.test.ts measures the same contract against the real
 // host; this pins the hook lifecycle without one.
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  setSystemTime,
+  test,
+} from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
@@ -57,6 +64,7 @@ beforeEach(() => {
 });
 
 afterEach(async () => {
+  setSystemTime();
   for (const p of plugins) await p.cleanup();
   resetGlobals();
   for (const key of envKeys) {
@@ -271,6 +279,8 @@ describe("Feature: a pull is credited by the request that carries it", () => {
   });
 
   test("a gate completed before the context observation cannot be an outcome of that pull", async () => {
+    const start = Date.UTC(2026, 0, 1, 12);
+    setSystemTime(new Date(start));
     const id = await appendMemory({
       type: "learning",
       scope: "fixture",
@@ -282,12 +292,12 @@ describe("Feature: a pull is credited by the request that carries it", () => {
     await p.sessionHooks.prompt({ sessionID: sid, prompt: { text: "go" } });
     const event = await read(p, sid, "call-before-gate");
     const turn = peekTurn(sid)!;
-    await Bun.sleep(5);
-    const gateTime = Date.now();
+    const gateTime = start + 1000;
+    setSystemTime(new Date(gateTime));
     expect(
       await recordOutcome(sid, turn.turn, "PASS", "test", gateTime, turn.key),
     ).toBe(true);
-    await Bun.sleep(5);
+    setSystemTime(new Date(start + 2000));
     await request(p, sid, "call-before-gate", textOf(event));
     const rides = await readRides();
     const pulled = rides.filter((r) => r.src === "pull");

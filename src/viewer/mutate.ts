@@ -25,6 +25,7 @@ import {
 import { readLines } from "../core/logfmt/read.ts";
 import { withStoreLock, LOCK_WRITE } from "../store/lock.ts";
 import { appendMemory } from "../store/files/append.ts";
+import { deletionFields } from "../store/files/deletions.ts";
 import { loadAll, memoryFiles } from "../store/files/load.ts";
 import { snapshotFiles } from "../store/files/snapshots.ts";
 import { markSuperseded } from "../store/files/supersede.ts";
@@ -214,24 +215,7 @@ async function audit(
       action,
       original_ts: originalTs,
       ...(newTs ? { superseded_by: newTs } : {}),
-      type: mem.type,
-      scope: mem.scope,
-      content: mem.content,
-      // Origin survives the audit record: the viewer's restore-entry
-      // path reads these lines, and a restore of a repo-private row must be
-      // able to re-stamp what was deleted. A line with no stamp is the
-      // legacy/unstamped case — restore leaves it global, as documented.
-      repo: mem.repo,
-      repoPath: mem.repoPath,
-      // tags (which carry quarantine), kw, files, issue and status survive
-      // the same way, so restoring a deleted row cannot silently release
-      // quarantine or drop provenance. Absent metadata writes nothing — the
-      // legacy fallback the restore path documents.
-      tags: mem.tags?.length ? mem.tags.join(",") : undefined,
-      kw: mem.kw?.length ? mem.kw.join(",") : undefined,
-      files: mem.files?.length ? mem.files.join(",") : undefined,
-      issue: mem.issue,
-      status: mem.status,
+      ...deletionFields(mem),
       // Same write-boundary rule as evidence: an audit reason is
       // human prose and must not persist a recognized credential.
       reason: redactSecrets(reason),
