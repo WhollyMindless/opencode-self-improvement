@@ -60,10 +60,11 @@ percentage can match its decimal equivalent. A missing value removes the
 priority, quote and comparison fields. Ordinary capture checks still apply.
 
 This checks numeric evidence only. A matching number could refer to
-another setting or use different units. Extra numbers such as line
-references can cost a row its priority. Matching a number supplies no
-conflict verdict and cannot establish a specification. Existing rows
-and classified claims are unchanged.
+another setting or use different units. An extra line number or a
+changed spelling like `$500` to `500` can cost a row its priority. The
+ordinary code check can then refuse the row if it contradicts the tree.
+Matching a number supplies no conflict verdict and cannot establish a
+specification. Existing rows and classified claims are unchanged.
 
 ## What the check will read
 

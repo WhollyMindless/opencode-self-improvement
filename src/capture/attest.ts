@@ -75,12 +75,22 @@ export function statesValue(text: string): boolean {
 // Keep version strings, numeric suffixes and unfamiliar forms such as
 // 0x83 intact. A shared prefix is not evidence for a different number.
 function values(text: string): string[] {
-  const literals = text.match(
-    /(?<![\w.])[+−-]?[$€£]?v?(?:\d{1,3}(?:,\d{3})+|\d+|\.\d+)(?:\.\d+)*(?:e[+-]?\d+)?\w*(?:[ \t]*%|[ \t]+percent\b)?/gi,
-  );
+  // Use the same spacing for a turn and its normalized quote.
+  // Grouping separators and currency markers belong to the literal.
+  const literals = text
+    .replace(/\s+/g, " ")
+    .match(
+      /(?<![\w.])[+−-]?(?:\p{Sc} *)?v?(?:\d{1,3}(?:[, ]\d{3}(?!\d))+|\d+|\.\d+)\w*(?:(?:\.{1,2}|[+-])\w+)*(?: *%| +percent\b)?/giu,
+    );
   return (literals ?? []).map((s) =>
-    s.replaceAll(",", "").replace(/[ \t]*(?:%|percent)$/i, "%"),
+    s.replace(/[ ,]/g, "").replace(/percent$/i, "%"),
   );
+}
+
+// A model may expand "30s" to "30 seconds". Allow a bare number
+// on either side without treating "30ms" and "30s" as interchangeable.
+function quantity(value: string): string | undefined {
+  return /^([+-]?\d+(?:\.\d+)?)(?:ms|s|min|h|KB|MB|GB|px)$/i.exec(value)?.[1];
 }
 
 // Accept equivalent decimal and percentage spellings only when one
@@ -89,14 +99,20 @@ function includesValues(text: string, proposed: string[]): boolean {
   const source = new Set(values(text));
   const missing = proposed.filter((v) => !source.has(v));
   if (!missing.length) return true;
+  const quantities = new Set<string>();
   const decimals = new Set<string>();
   const percentages = new Set<string>();
   for (const v of source) {
-    if (v.includes("$")) continue;
+    if (/\p{Sc}/u.test(v)) continue;
+    const bare = quantity(v);
+    if (bare) quantities.add(bare);
     (v.endsWith("%") ? percentages : decimals).add(claimKey(v, false));
   }
   return missing.every((v) => {
-    if (v.includes("$")) return false;
+    if (/\p{Sc}/u.test(v)) return false;
+    const bare = quantity(v);
+    if (bare) return source.has(bare);
+    if (quantities.has(v)) return true;
     const key = claimKey(v, false);
     return percentages.has(key) || (v.endsWith("%") && decimals.has(key));
   });
