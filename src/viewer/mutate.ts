@@ -1,6 +1,6 @@
 // Non-destructive viewer mutations (the human-approved branch of the write gate).
-// An EDIT snapshots the pre-mutation file, marks the old entry superseded, then
-// appends the edited entry exactly once. A DELETE snapshots the pre-mutation
+// An EDIT snapshots the pre-mutation file, appends the replacement, then
+// marks the old entry superseded. A DELETE snapshots the pre-mutation
 // file and removes the entry plus an audited reason. Nothing is ever destroyed:
 // every pre-mutation state is retained (git-style, one snapshot per mutation)
 // and the old entry stays visible as superseded. Block is the poison
@@ -68,8 +68,7 @@ async function findMemory(ts: string): Promise<Memory> {
   return m;
 }
 
-// Non-destructive edit: snapshot the pre-state, supersede the old entry, then
-// append the edited replacement (added ONLY because the edit requires it).
+// Non-destructive edit: publish the replacement before retiring the original.
 //
 // ORIGIN PRESERVATION: the replacement carries the target's repo stamp
 // verbatim. The viewer is an ADMIN entry point with no repository scope of
@@ -86,6 +85,12 @@ export async function editMemory(input: EditInput): Promise<MutationResult> {
   requireReason(input.reason);
   const chain = chainId();
   const target = await findMemory(input.ts);
+  // The row may have changed since the viewer opened the form. Never
+  // redirect an edit to a successor the operator hasn't reviewed.
+  if (target.superseded_by !== undefined)
+    throw new Error(
+      "This memory has been superseded. Refresh and review the current entry before editing.",
+    );
 
   // Editing is not an implicit un-reject. Refuse before snapshots, appends,
   // retirement or audit so a rejected edit leaves its original row intact.
@@ -110,7 +115,7 @@ export async function editMemory(input: EditInput): Promise<MutationResult> {
   } satisfies EditFields);
   const retired: string[] = [];
   try {
-    await markSuperseded(
+    const marked = await markSuperseded(
       input.ts,
       {
         superseded_by: newTs,
@@ -118,9 +123,11 @@ export async function editMemory(input: EditInput): Promise<MutationResult> {
       },
       retired,
     );
+    if (!marked)
+      throw new Error("The original was removed or superseded during the edit");
   } catch (err) {
     throw new Error(
-      `viewer edit PARTIAL: replacement ${newTs} IS on disk; original ${input.ts} ${retired.includes(input.ts) ? "IS retired" : "was NOT retired by this edit"}. Stopped: ${String(err)}. Inspect the rows or use memory_undo before retrying.`,
+      `viewer edit PARTIAL: replacement ${newTs} IS on disk; original ${input.ts} ${retired.includes(input.ts) ? "IS retired" : "was NOT retired by this edit"}. Stopped: ${String(err)}. Refresh and inspect the original and replacement before retrying.`,
     );
   }
   await audit("edited", target, input.ts, newTs, input.reason);
