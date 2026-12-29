@@ -220,7 +220,11 @@ async function updateDeployment(
   return successor.ts;
 }
 
-function testEpochs(noteHits: () => Promise<void> = async () => {}) {
+function testEpochs(
+  noteHits: Parameters<
+    typeof createInjectionEpochs
+  >[0]["noteHits"] = async () => {},
+) {
   return createInjectionEpochs({
     budget: 1200,
     frontierBudget: 3600,
@@ -1866,9 +1870,9 @@ describe("storeVersion", () => {
       // already changes the active row set and forces a refresh.
       const replaceKeys = (keys?: string) =>
         writeFileSync(file, `${formatLine({ ...row, [field]: keys })}\n`);
-      let credits = 0;
-      const sessions = testEpochs(async () => {
-        credits++;
+      const credits: string[][] = [];
+      const sessions = testEpochs(async (_sid, rows) => {
+        credits.push(rows.map((m) => m.ts));
       });
       const deliver = async () => {
         await sessions.prompt(sid, query);
@@ -1878,15 +1882,19 @@ describe("storeVersion", () => {
           .filter((text) => text.includes("## Relevant durable memory"))
           .join("");
       };
+      replaceKeys("unrelated.txt");
       expect(await deliver()).not.toContain(content);
+      const initialCalls = credits.length;
+      const initialEvents = epochRecomputes(sid).length;
       replaceKeys(query);
       const added = await deliver();
       expect(added).toContain(content);
-      const before = { credits, events: epochRecomputes(sid).length };
-      expect(credits).toBeGreaterThan(0);
+      expect(credits.slice(initialCalls)).toEqual([[ts]]);
+      expect(epochRecomputes(sid)).toHaveLength(initialEvents + 1);
       replaceKeys(`${query},unrelated.txt`);
       expect(await deliver()).toBe(added);
-      expect({ credits, events: epochRecomputes(sid).length }).toEqual(before);
+      expect(credits.slice(initialCalls)).toEqual([[ts]]);
+      expect(epochRecomputes(sid)).toHaveLength(initialEvents + 1);
       replaceKeys();
       expect(await deliver()).not.toContain(content);
     });
