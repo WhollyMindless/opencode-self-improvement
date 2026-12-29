@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, onTestFinished, test } from "bun:test";
 import {
   captureSessionID,
   sessionIdentityEvent,
@@ -212,6 +212,8 @@ describe("host compatibility adapters", () => {
   });
 
   test("the two sources are told apart — cumulative replaces, message receipts sum", () => {
+    forgetUsage("s");
+    onTestFinished(() => forgetUsage("s"));
     // The finding: with message-1 usage 50 answer + 20 reasoning and
     // message-2 usage 60 + 30, the old overwrite rendered 90 "session-wide"
     // although the session produced 160.
