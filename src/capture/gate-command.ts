@@ -1,10 +1,11 @@
-// The ledger stores one family per shell result. Only inspect an invocation
-// and its runner-specific options. Never search arbitrary arguments for a gate.
+// Inspect the invocation and its options. A runner named in an argument
+// or a path being read cannot attest a gate result.
 const PACKAGE_RUNNER = /^(?:bunx?|npm|npx|pnpm|yarn|deno)$/;
 const RUN_OPTION =
-  /^(?:--(?:yes|no-install|silent|bun|filter=.+|workspace=.+)|-[ys])$/;
+  /^(?:--(?:yes|no-install|silent|bun|recursive|(?:filter|workspace|dir|prefix|cwd)=.+)|-[ysr])$/;
+const WORKSPACE = /^(?:--(?:filter|workspace|dir|prefix|cwd)|-[CFw])$/;
 const INFO =
-  /^(?:--help|-h|--version|--showConfig|--list|--listFilesOnly|--collect-only)$/;
+  /^(?:--help|-h|--version|--showConfig|--list|--listFilesOnly|--collect-only|--co|--fixtures|--fixtures-per-test|--print-config|--init)$/;
 
 function invocation(segment: string): string | null {
   const words = segment
@@ -30,18 +31,30 @@ function invocation(segment: string): string | null {
     ?.replace(/\.(exe|cmd)$/, "");
   if (!head || words.slice(i).some((arg) => INFO.test(arg))) return null;
   if (head === "go" || head === "make") {
+    if (head === "go" && words.some((w) => /^-list(?:$|=)/.test(w)))
+      return null;
     if (head === "make" && words[i] === "lint") return "lint";
     return words[i] === "test" ? "test" : null;
   }
   if (/^python(?:[23](?:\.\d+)?)?$/.test(head) && words[i] === "-m")
     return words[i + 1] === "pytest" ? "test" : null;
-  if (head === "uv" || head === "poetry")
-    return words[i] === "run" && words[i + 1] === "pytest" ? "test" : null;
+  if ((head === "uv" || head === "poetry") && words[i] === "run") {
+    i++;
+    if (words[i] === "--frozen") i++;
+    if (words[i] === "python" && words[i + 1] === "-m") i += 2;
+    return words[i] === "pytest" ? "test" : null;
+  }
+  if (head === "node" && /(?:^|\/)vitest\/vitest\.mjs$/.test(words[i] ?? ""))
+    return "vitest";
 
   let runner = head;
   if (PACKAGE_RUNNER.test(head)) {
     while (i < words.length) {
-      if (words[i] === "--filter" || words[i] === "--workspace") i += 2;
+      if (
+        WORKSPACE.test(words[i]) ||
+        (head === "yarn" && words[i] === "workspace")
+      )
+        i += 2;
       else if (RUN_OPTION.test(words[i])) i++;
       else break;
     }
@@ -52,10 +65,15 @@ function invocation(segment: string): string | null {
     if (/^test(?:$|[:-])/.test(runner)) return "test";
   }
   if (runner === "pytest" || runner === "py.test") return "test";
+  if (runner === "golangci-lint" && words[i] === "version") return null;
+  if (/^(?:eslint|stylelint|oxlint)$/.test(runner) && words[i] === "-v")
+    return null;
   if (runner === "vitest")
     return ["list", "help", "-v"].includes(words[i]) ? null : "vitest";
   if (runner === "playwright" || runner === "@playwright/test")
     return !words[i] || words[i] === "test" ? "playwright" : null;
+  if (runner === "turbo" && words[i] === "run" && words[i + 1] === "lint")
+    return "lint";
   if (/^(?:@biomejs\/biome|biome|next)$/.test(runner) && words[i] === "lint")
     return "lint";
   if (
@@ -67,7 +85,7 @@ function invocation(segment: string): string | null {
   return null;
 }
 
-export function gateCmd(cmd: string, status?: "PASS" | "FAIL"): string | null {
+export function gateFamilies(cmd: string, status: "PASS" | "FAIL"): string[] {
   // Fold quoted arguments before looking for control operators. Ambiguous
   // results (fallbacks, pipelines, background jobs) stay ordinary shell calls.
   const line = cmd
@@ -78,6 +96,7 @@ export function gateCmd(cmd: string, status?: "PASS" | "FAIL"): string | null {
         : s.slice(1, -1).replace(/[\s;&|#<>]/g, "_") || "_",
     )
     .replace(/(^|\s)#.*/g, "$1")
+    .replace(/>\|/g, ">")
     .replace(/&&\s*\n/g, "&& ")
     .trimEnd();
   if (
@@ -85,17 +104,18 @@ export function gateCmd(cmd: string, status?: "PASS" | "FAIL"): string | null {
     line.includes("<<") ||
     /(?<![&<>])&(?![&>])/.test(line)
   )
-    return null;
+    return [];
   const last = line.split(/[;\n]+/).findLast((part) => part.trim());
-  if (!last) return null;
+  if (!last) return [];
 
   // Success proves every && stage ran. Failure cannot identify the stage
   // that failed, and later runners may never have started.
   const stages = last.split("&&");
-  if (stages.length > 1 && status === "FAIL") return null;
+  if (stages.length > 1 && status === "FAIL") return [];
+  const families: string[] = [];
   for (const stage of stages) {
     const family = invocation(stage);
-    if (family) return family;
+    if (family && !families.includes(family)) families.push(family);
   }
-  return null;
+  return families;
 }

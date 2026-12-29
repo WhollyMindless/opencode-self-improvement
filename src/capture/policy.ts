@@ -295,7 +295,10 @@ function signalFromCalls(
   for (const c of inWindow) {
     if (!c.gateCheck || !c.cmd) continue;
     if (c.status === "FAIL") failed.add(c.cmd);
-    if (c.status === "PASS" && failed.has(c.cmd))
+    if (
+      c.status === "PASS" &&
+      (failed.has(c.cmd) || c.passedGates?.some((cmd) => failed.has(cmd)))
+    )
       return { ok: true, why: "gateRecovered" };
   }
   const passedBefore = new Set(
@@ -371,9 +374,15 @@ export function attestedGateFailures(
     if (tracked && !includes(c, i)) return;
     if (out.some((f) => f.cmd === c.cmd)) return;
     if (out.length >= 8) return;
+    const family = c.cmd;
     const recovered = s.calls
       .slice(i + 1)
-      .some((l) => l.gateCheck && l.cmd === c.cmd && l.status === "PASS");
+      .some(
+        (l) =>
+          l.gateCheck &&
+          l.status === "PASS" &&
+          (l.cmd === family || l.passedGates?.includes(family)),
+      );
     if (recovered) return;
     out.push({ cmd: c.cmd, ...(c.arg ? { arg: c.arg } : {}) });
   });

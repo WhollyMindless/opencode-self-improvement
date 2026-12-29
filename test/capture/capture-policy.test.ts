@@ -122,6 +122,21 @@ describe("captureSignalSince", () => {
     expect(attestedGateFailures(recovered, 4)).toEqual([]);
   });
 
+  test("a later gate in a successful chain can recover the only failure", () => {
+    const gate = { tool: "bash", turn: 5, gateCheck: true };
+    const s = state([
+      call({ ...gate, status: "FAIL", cmd: "test" }),
+      call({
+        ...gate,
+        status: "PASS",
+        cmd: "lint",
+        passedGates: ["lint", "test"],
+      }),
+    ]);
+    expect(captureSignalSince(s, 4).why).toBe("gateRecovered");
+    expect(attestedGateFailures(s, 4)).toEqual([]);
+  });
+
   test("an unrecovered gate failure is a signal without edits or successes", () => {
     const s = state([
       call({

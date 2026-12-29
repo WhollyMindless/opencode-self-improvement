@@ -2,7 +2,7 @@
 // tool results, never by a model decision. Nothing here injects into chat.
 import { existsSync } from "node:fs";
 import { join } from "node:path";
-import { gateCmd } from "./gate-command.ts";
+import { gateFamilies } from "./gate-command.ts";
 import { listGlob } from "../core/runtime/glob.ts";
 import { recordBestEffort } from "../telemetry/record.ts";
 import { evidenceDir } from "../core/config/paths.ts";
@@ -201,7 +201,9 @@ export function touchedFiles(sid: string): string[] {
   return all.slice(0, MAX_FILES);
 }
 
-export { gateCmd } from "./gate-command.ts";
+export function gateCmd(cmd: string): string | null {
+  return gateFamilies(cmd, "PASS")[0] ?? null;
+}
 
 function argString(args: unknown): string {
   if (!args || typeof args !== "object") return "";
@@ -275,8 +277,8 @@ export async function afterTool(
     ...(found.length ? { findings: found } : {}),
   };
   if (found.length) s.findingsTotal += found.length;
-  const family =
-    tool === "bash" || tool === "shell" ? gateCmd(cmd, status) : null;
+  const families =
+    tool === "bash" || tool === "shell" ? gateFamilies(cmd, status) : [];
 
   if (
     ["grep", "glob", "read", "edit", "write", "bash", "shell"].includes(tool)
@@ -295,9 +297,16 @@ export async function afterTool(
   }
 
   // ---- Completion gate FAIL -> PASS ----------------------------------------
+  // Keep a single receipt per call. Prefer the pending recovery for that
+  // receipt, and retain every proven pass for capture's failure filter.
+  const family =
+    s.pendingGate && families.includes(s.pendingGate.cmd)
+      ? s.pendingGate.cmd
+      : families[0];
   if (family) {
     rec.gateCheck = true;
     rec.cmd = family;
+    if (families.length > 1) rec.passedGates = families;
     await recordBestEffort("gate_check", { cmd: family, status }, true, sid);
     // the same fact in the use ledger, where a ride recorded on this
     // turn can be joined to it. Evidence is the audit trail — pruned and

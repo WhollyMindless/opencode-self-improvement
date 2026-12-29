@@ -110,6 +110,28 @@ test("a successful && chain proves a pass but a failure can precede the runner",
   ]);
 });
 
+test.each(["bun test && bun run lint", "bun run lint && bun test"])(
+  "one successful shell call clears both failures in %s",
+  async (chain) => {
+    markTurn("t4");
+    await call("lint", "bash", "bun run lint", 1);
+    await call("test", "bash", "bun test", 1);
+    await call("fixtures", "shell", "pytest --fixtures");
+    await call("inspect", "shell", "eslint --print-config src/index.ts");
+    const s = session("t4");
+    expect(offerEvidence(s, 0).failures.map((f) => f.cmd)).toEqual([
+      "lint",
+      "test",
+    ]);
+    expect(await rows()).toEqual([]);
+    await call("both", "bash", chain);
+    expect(offerEvidence(s, 0).failures).toEqual([]);
+    expect(captureSignalSince(s, 0).why).toBe("gateRecovered");
+    expect(s.calls).toHaveLength(5);
+    expect((await rows()).map((r) => r.fields.gate)).toEqual(["bash:test"]);
+  },
+);
+
 test("a gate family comes from the invocation, not its arguments", () => {
   for (const cmd of [
     "cat vitest",
@@ -132,6 +154,12 @@ test("a gate family comes from the invocation, not its arguments", () => {
     "bun test | tail -20",
     "bun test & echo started",
     "vitest -v",
+    "eslint -v",
+    "pytest --co -q",
+    "go test -list . ./...",
+    "python -m pytest --fixtures",
+    "golangci-lint version",
+    "tsc --init",
     "bun test; cat README.md",
     "npm run docs -- vitest",
     "rg 'timeout 60 bun test' .",
@@ -171,6 +199,17 @@ test("a gate family comes from the invocation, not its arguments", () => {
     ["vue-tsc --noEmit", "tsc"],
     ["make lint", "lint"],
     ["golangci-lint run", "lint"],
+    ["pnpm --dir app vitest run", "vitest"],
+    ["pnpm -F app lint", "lint"],
+    ["npm --prefix app run lint", "lint"],
+    ["yarn workspace app lint", "lint"],
+    ["bun --cwd app run lint", "lint"],
+    ["pytest -v", "test"],
+    ["uv run --frozen pytest", "test"],
+    ["uv run python -m pytest", "test"],
+    ["npx turbo run lint", "lint"],
+    ["node node_modules/vitest/vitest.mjs run", "vitest"],
+    ["vitest run >|result.log", "vitest"],
   ] as const)
     expect(gateCmd(cmd)).toBe(family);
 });
