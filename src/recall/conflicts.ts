@@ -19,6 +19,7 @@ import { createRequire } from "node:module";
 import { extname, join, relative } from "node:path";
 import type { Expression } from "@babel/types";
 import { type Memory } from "../store/model/memory.ts";
+import { isInjectable } from "../store/model/predicates.ts";
 import { CODE_CHECKED_TAG } from "../core/tags.ts";
 
 export interface CodeFact {
@@ -252,11 +253,51 @@ function claimKey(stated: string, stringLiteral: boolean): string {
   );
 }
 
+// Updating prose or keywords removes capture-only authority. That must not
+// silently settle a dispute in favor of another row. Follow update edges
+// backwards only from visible, unclassified successors. Never render history
+// or carry a quote, requirement or verdict onto the new text.
+function updatedSpecs(rows: readonly Memory[], store: readonly Memory[]) {
+  const predecessors = new Map<string, Memory[]>();
+  for (const m of store) {
+    if (m.reason !== "update" || !m.superseded_by) continue;
+    const prior = predecessors.get(m.superseded_by);
+    if (prior) prior.push(m);
+    else predecessors.set(m.superseded_by, [m]);
+  }
+  const retired = new Map<string, Memory[]>();
+  if (!predecessors.size) return retired;
+  const pending = rows.filter((m) => !m.klass && predecessors.has(m.ts));
+  for (const next of pending) {
+    const previous = predecessors.get(next.ts);
+    if (!previous) continue;
+    predecessors.delete(next.ts);
+    for (const m of previous) {
+      if (
+        m.repo !== next.repo ||
+        m.repoPath !== next.repoPath ||
+        m.type !== next.type ||
+        m.scope !== next.scope ||
+        !isInjectable({ ...m, superseded_by: undefined })
+      )
+        continue;
+      if (!m.klass) pending.push(m);
+      else if (m.klass === "spec" && m.ref && m.claim) {
+        const group = retired.get(m.ref);
+        if (group) group.push(m);
+        else retired.set(m.ref, [m]);
+      }
+    }
+  }
+  return retired;
+}
+
 // Compare specifications across the full active, visible snapshot, even when
 // a channel will only show a subset. The result carries no sibling prose.
 export function disputedSpecRefs(
   rows: readonly Memory[],
   repoDir?: string,
+  store: readonly Memory[] = rows,
 ): Set<string> {
   const disputed = new Set<string>();
   if (!repoDir) return disputed;
@@ -267,10 +308,21 @@ export function disputedSpecRefs(
     if (group) group.push(m);
     else specs.set(m.ref, [m]);
   }
+  if (!specs.size) return disputed;
+  const updates = updatedSpecs(rows, store);
   for (const [ref, group] of specs) {
-    if (group.length < 2) continue;
+    const previous = updates.get(ref);
+    if (group.length < 2 && !previous) continue;
     const fact = findConstant(repoDir, ref);
     if (!fact) continue;
+    // History can veto an edit, never create one. If every live requirement
+    // agrees with the code there is no stale instruction to suppress.
+    if (
+      previous &&
+      group.some((m) => m.claim && valuesAgree(m.claim, fact.value) === false)
+    )
+      group.push(...previous);
+    if (group.length < 2) continue;
     // Version strings such as "1.10" and "1.1" can name distinct releases.
     const stringLiteral = /^["']/.test(fact.value);
     let first: string | undefined;

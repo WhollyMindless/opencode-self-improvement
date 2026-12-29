@@ -22,9 +22,11 @@ can invalidate an earlier instruction even if the new row stays out of the
 prompt. Injection, open threads, compaction, recall and contextual pull
 replace disputed prose and quotes with a clarification request. The stored
 memories stay intact, so the question can recur until the conflict is resolved.
-Retire the obsolete row after confirming the requirement. Rewriting the
-current row alone can drop its classification and leave the obsolete one
-as the only specification. The check applies when rendering memory. A tool
+Retire the obsolete row after confirming the requirement. Editing prose
+or keywords clears the edited row's classification. While that replacement
+is visible, the check follows its update history to keep an older competing
+specification from directing a code change. History can prompt a question.
+It cannot authorize an edit or supply a quote. The check applies when rendering memory. A tool
 result already handed to the host remains part of its history.
 
 For numeric constants, `0.5` and `50%` agree. String versions like `"1.1"` and

@@ -17,7 +17,9 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { memoryRoot } from "../../src/core/config/paths.ts";
-import { noteAuthored, resetState } from "../../src/core/state.ts";
+import { disputedSpecRefs } from "../../src/recall/conflicts.ts";
+import { loadPlugin } from "../harness.ts";
+import { setCurrent, noteAuthored, resetState } from "../../src/core/state.ts";
 import {
   rememberSessionDir,
   resetSessionScopes,
@@ -269,6 +271,133 @@ describe("one shared model-facing selection path", () => {
       expect(text).not.toMatch(/800|500|AMBIGUOUS|STALE|\[code-checked\]/);
     }
   });
+
+  test("only an unbroken update chain from a visible successor can veto an edit", () => {
+    const live = {
+      ...requirement,
+      file: "pricing",
+      index: 0,
+      ts: "a",
+      content: "old",
+      claim: "800",
+    };
+    const prior = {
+      ...requirement,
+      file: "pricing",
+      index: 1,
+      ts: "b",
+      content: "new",
+      claim: "500",
+      reason: "update",
+      superseded_by: "c",
+    };
+    const next = {
+      type: "context",
+      scope: "pricing",
+      file: "pricing",
+      index: 2,
+      ts: "c",
+      content: "edited",
+    };
+    const disputed = (history: Partial<typeof prior>) =>
+      disputedSpecRefs([live, next], repo, [
+        live,
+        { ...prior, ...history },
+        next,
+      ]).has(live.ref);
+    expect(disputed({})).toBe(true);
+    expect(disputed({ reason: "merge" })).toBe(false);
+    expect(disputed({ superseded_by: "missing" })).toBe(false);
+    expect(disputed({ claim: "800.00" })).toBe(false);
+    expect(disputed({ scope: "other" })).toBe(false);
+    expect(disputed({ ref: "other" })).toBe(false);
+    expect(
+      disputedSpecRefs([live, next], repo, [
+        live,
+        { ...prior, repo: "foreign" },
+        next,
+      ]).size,
+    ).toBe(0);
+    expect(
+      disputedSpecRefs([live, next], repo, [
+        live,
+        { ...prior, tags: ["quarantine"] },
+        next,
+      ]).size,
+    ).toBe(0);
+    const store = [live, prior, next];
+    expect(disputedSpecRefs([live], repo, store).size).toBe(0);
+    expect(disputedSpecRefs([live, next], undefined, store).size).toBe(0);
+    expect(
+      disputedSpecRefs([{ ...live, claim: "500" }, next], repo, [
+        { ...prior, claim: "800" },
+        next,
+      ]).size,
+    ).toBe(0);
+    const latest = { ...next, ts: "d" };
+    expect(
+      disputedSpecRefs([live, latest], repo, [
+        live,
+        prior,
+        { ...next, reason: "update", superseded_by: "d" },
+        latest,
+      ]).has(live.ref),
+    ).toBe(true);
+  });
+
+  test.each(["keyword", "prose"])(
+    "a %s edit of the current requirement cannot revive the obsolete directive",
+    async (kind) => {
+      const plugin = await loadPlugin(repo, { autoCapture: false });
+      try {
+        rememberSessionDir(SID, repo);
+        setCurrent({ sessionID: SID, callID: "update", tool: "memory_update" });
+        await appendMemory({
+          ...requirement,
+          content:
+            "Legacy checkout pricing requires fallbackVatBps of 800 for VAT.",
+          claim: "800",
+          tags: ["user-guided"],
+        });
+        const content =
+          "VAT for the new fiscal policy sets fallbackVatBps to 500. See src/config.ts:1.";
+        const current = await appendMemory({
+          ...requirement,
+          content,
+          claim: "500",
+          tags: ["user-guided"],
+        });
+        const result = await plugin.tool.memory_update.execute({
+          type: "context",
+          scope: "pricing",
+          query: current,
+          content:
+            kind === "keyword"
+              ? content
+              : "VAT for fallbackVatBps remains 500 after the change. See src/config.ts:1.",
+          kw: ["emergency tax"],
+        });
+        expect(result).toContain("superseded");
+        const rows = await loadAll(),
+          next = rows.find(
+            (m) => m.ts === rows.find((x) => x.ts === current)?.superseded_by,
+          );
+        expect(next?.kw).toContain("emergency tax");
+        expect(next?.klass).toBeUndefined();
+        for (const text of [
+          await recallOutput(),
+          await injectionBlock(),
+          await pullOutput(),
+          await compactionAnchor(12, SID),
+        ]) {
+          expect(text).not.toContain("fix fallbackVatBps to 800");
+          expect(text).toContain("Action: ask the user");
+        }
+      } finally {
+        await plugin.cleanup();
+      }
+    },
+  );
 
   test("a disputed requirement asks for clarification even when only the obsolete row ranks", async () => {
     await appendMemory({

@@ -28,7 +28,8 @@ export async function compactionAnchor(
 ): Promise<string> {
   // Repo-scoped: model-facing reads see the caller's repo + global rows.
   const reader = readerFromSid(sid);
-  const mems = visibleTo((await loadAll()).filter(isInjectable), reader);
+  const store = await loadAll();
+  const mems = visibleTo(store.filter(isInjectable), reader);
   if (!mems.length) return "";
   const byNewest = (a: Memory, b: Memory) => cmpTs(b.ts, a.ts);
   const open = mems
@@ -49,6 +50,7 @@ export async function compactionAnchor(
   const refs = disputedSpecRefs(
     mems,
     contradictionSurface ? repoDir : undefined,
+    store,
   );
   const rendered = rows.map((m) => clarifySpec(m, refs));
   const verifyRendered = certificatesFor(rendered, repoDir);

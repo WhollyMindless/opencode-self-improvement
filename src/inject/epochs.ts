@@ -615,6 +615,7 @@ export function createInjectionEpochs({
       contradictionSurface && reader.kind === "repo"
         ? reader.scope.path
         : undefined,
+      store,
     );
     let built = await buildMemorySection(sid, mems, prompt, disputedRefs);
     if (obsolete()) return;
@@ -1109,6 +1110,7 @@ export function createInjectionEpochs({
         contradictionSurface && rows.reader.kind === "repo"
           ? rows.reader.scope.path
           : undefined,
+        rows.store,
       );
       // An overlapping request can skip the refresh. Its cached block
       // cannot vouch for a historical directive if authority is disputed.
