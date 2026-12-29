@@ -8,13 +8,13 @@
 // one neutral wording — an existence oracle for the filesystem around the store
 // is still a leak.
 //
-// src/undo.ts's snapshot restore enforces the same two-level boundary (inside
+// Snapshot restore in src/store/undo.ts enforces the same two-level boundary (inside
 // snapshots/, and inside the memory root) with its own name grammar; it is not
 // the same code path as this one and does not share its ancestor walk.
 //
 // Residual limits, stated rather than papered over:
 //   - Checking and writing are separate syscalls. The FINAL component is
-//     protected at open time by O_NOFOLLOW (see writeExport in portable.ts),
+//     protected at open time by O_NOFOLLOW (see writeExport in src/portable/export.ts),
 //     which closes the classic swap-a-link-over-redirect attack. An INTERMEDIATE
 //     component swapped for a link inside the window is not caught; closing that
 //     needs openat-relative traversal, which neither node:fs nor Bun exposes.
@@ -59,7 +59,7 @@ export function expandHome(requested: string): string {
 }
 
 // C0/C1 controls — including NUL, which truncates a path at the syscall layer.
-// (src/sanitize.ts flattens a wider set, \p{Zl} and \p{Zp} included, because it
+// (src/store/sanitize.ts flattens a wider set, \p{Zl} and \p{Zp} included, because it
 // guards rendered line structure; a path only has to be unrepresentable here.)
 const CONTROL_CHARS = /\p{Cc}/u;
 

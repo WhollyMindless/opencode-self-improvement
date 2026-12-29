@@ -1,4 +1,3 @@
-// pull — split from src/inject.ts. Declaration bodies are unchanged.
 import { loadAll } from "../store/files/load.ts";
 import { type Memory } from "../store/model/memory.ts";
 import { readerFromSid } from "../store/model/visibility.ts";

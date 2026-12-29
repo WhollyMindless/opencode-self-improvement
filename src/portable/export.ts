@@ -1,7 +1,6 @@
-// export — split from src/portable.ts. Declaration bodies are unchanged.
 // Portability: JSONL export/import of the durable store, plus the
 // stale-open-thread query that backs memory_decay. Import NEVER writes: every
-// row flows through the caller-provided gate callback (index.ts wires it to
+// row flows through the caller-provided gate callback (src/tools/import.ts wires it to
 // runWriteGate), so moving memories between machines cannot bypass the 4-gate
 // moat. Decay is supersede-not-delete and snapshot-first, mirroring prune.
 import { constants } from "node:fs";
@@ -27,7 +26,7 @@ import { isVisibleTo, readerFromSid } from "../store/model/visibility.ts";
 // gate, so it must not be granted by an attacker-chosen field in a
 // hand-written JSONL. The header is friction, not a boundary (anyone can
 // paste one); the real defense against planted content is the injection
-// framing + provenance in inject.ts and the write gates.
+// framing and provenance in src/inject/format.ts and the write gates.
 export const EXPORT_HEADER = "opencode-self-improvement";
 
 export const EXPORT_VERSION = 1;

@@ -13,7 +13,7 @@
 import { extractPathRefs } from "../gate/resolver.ts";
 import type { Memory } from "../store/model/memory.ts";
 
-// A tool call as recorded by the ledger (see src/state.ts ToolResult). Only the
+// A tool call as recorded by the ledger (see src/core/state.ts ToolResult). Only the
 // fields attribution needs; extra fields are ignored.
 export interface CallLike {
   tool: string;

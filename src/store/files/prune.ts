@@ -1,4 +1,3 @@
-// prune — split from src/memory.ts. Declaration bodies are unchanged.
 import { basename, join } from "node:path";
 import { parseLine } from "../../core/logfmt/format.ts";
 import { fileIdentity, writeAtomic } from "../../core/logfmt/publish.ts";

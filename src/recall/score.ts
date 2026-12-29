@@ -96,10 +96,9 @@ export const LONG_QUERY_TOKENS = 3;
 // piles of common ones — the same idf form the bench's BM25 row uses).
 // Ties break deliberately, in this order: open threads first (a pinned frontier
 // row beats an equal-scoring settled one — that is what the frontier is for),
-// then rows the use ledger has actually retrieved, most-recently-used first
-//, then the newer row (between two equally
-// relevant facts, the one stating what is true NOW is the better guess;
-// epoch-freeze-safe because ts never changes for a given row).
+// then rows the use ledger has retrieved, most recently used first,
+// then the newer row. Among equally relevant facts, the newer one is more
+// likely to be current. Its timestamp stays fixed across epochs.
 // The haystack is `scope + type + content + kw`, where `kw` are the
 // author-supplied aliases indexed at write time (the vocabulary
 // bridge for the bench's strict-paraphrase wall). Keywords are indexed, never

@@ -1,5 +1,3 @@
-// format — split from src/logfmt.ts. Declaration bodies are unchanged.
-
 export const IS_WINDOWS = process.platform === "win32";
 
 export type Fields = Record<string, unknown>;

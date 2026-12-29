@@ -2,7 +2,7 @@
 //
 // Daily store files are shared by every opencode session on the machine plus
 // the viewer, which is a separate process. Appending is atomic on its own
-// (O_APPEND, see logfmt.ts), but supersede, prune, viewer delete and snapshot
+// (O_APPEND, see src/core/logfmt/publish.ts), but supersede, prune, viewer delete and snapshot
 // restore each REWRITE a whole file: a writer that read before someone else
 // wrote publishes a stale copy and silently drops the other's rows. Measured
 // before this module existed: 40 concurrent appends against 40 supersedes left
@@ -39,7 +39,7 @@
 // a killed holder is released by the kernel with its handles.
 //
 // Readers take NO lock: publishers hand over the new file with a rename
-// (writeAtomic in logfmt.ts), so a reader always sees a complete store, never
+// (writeAtomic in src/core/logfmt/publish.ts), so a reader always sees a complete store, never
 // the middle of a rewrite.
 //
 // Supported storage. SQLite's locking is byte-range locks plus a journal it
@@ -207,8 +207,7 @@ function waitForTurn(waiters: Set<() => void>, ms: number): Promise<boolean> {
  * correctness, because eviction skips anything in use. Closing is also what
  * lets a test delete a store on Windows — a held handle keeps the file alive —
  * and that is exactly why it happens on eviction and teardown, never per
- * acquisition ( is about Windows refusing a delete we do not need to
- * attempt).
+ * acquisition.
  */
 interface Pinned {
   db: DatabaseSync;

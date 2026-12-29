@@ -13,7 +13,7 @@
 //
 // What it is NOT: evidence is a different file and a different contract. This
 // ledger is DATA, never injected (I3 holds), never a memory row (hits.logfmt
-// is in memory.ts's RESERVED set so loadAll() cannot ingest it), and it logs no
+// is in the RESERVED set in src/store/files/load.ts so loadAll() cannot ingest it), and it logs no
 // prompt text — only the tokens a row and the query shared, each of which
 // already exists inside that row.
 import { readFile, stat } from "node:fs/promises";
@@ -130,10 +130,9 @@ async function rotateIfNeeded(retryRename = true): Promise<void> {
  * fail-soft: the ledger is telemetry, so a write failure must never break the
  * read path that noticed it.
  *
- * `terms` are the tokens the query and these rows shared (never the query
- * itself), capped and pre-sanitised by sharedTerms() in src/inject.ts. They
- * exist so can ask "if we merge these rows, do the same reads still
- * land?" — a question no use log without them can answer.
+ * sharedTerms() in src/recall/shared-terms.ts caps and sanitises the
+ * terms shared by the query and the rows. Consolidation can replay those
+ * terms to check whether a merge preserves recall without storing the query.
  */
 export async function recordHits(
   source: HitSource,

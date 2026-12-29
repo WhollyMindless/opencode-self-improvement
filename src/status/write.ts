@@ -1,7 +1,6 @@
-// write — split from src/status.ts. Declaration bodies are unchanged.
 // The status hand-off between the two surface halves. The server plugin writes
 // one status file per session on every epoch recompute AND every measured
-// assistant turn (src/index.ts); the terminal plugin (src/tui.tsx) and the
+// assistant turn. The panel (src/adapters/opencode/tui/panel.tsx) and the
 // memory_status tool consume them. Status files are deliberately NOT .logfmt
 // memory files — loadAll() must never ingest them.
 //

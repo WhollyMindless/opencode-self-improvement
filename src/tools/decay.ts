@@ -53,7 +53,7 @@ export const register: ToolRegister = (editor, deps) => {
               "Re-run with dryRun=false to supersede them (snapshot first; recoverable via memory_undo).",
           };
         }
-        // Snapshot-before-mutate: the SAME helper prune() uses in memory.ts,
+        // Snapshot-before-mutate: prune() also uses snapshotFiles(),
         // one whole-file copy per affected file, taken before the first
         // mutation. The batch pass snapshots again per file it touches; this
         // pass guarantees a pre-decay copy exists even if a later file fails.

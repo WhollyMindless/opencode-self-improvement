@@ -1,4 +1,3 @@
-// tombstone — split from src/tombstones.ts. Declaration bodies are unchanged.
 // Value-keyed rejection tombstones.
 //
 // The blocklist keys on `ts` — ROW identity. memory_forget/prune deletes the
@@ -32,7 +31,7 @@
 // Why a hashed-token sketch rather than the token list: it is one-way per
 // token and carries no ordering, so the file cannot be read back as prose. It
 // is strictly less revealing than deletions.logfmt, which stores the full text
-// of every forgotten row verbatim (memory.ts logDeletion).
+// of every forgotten row verbatim (logDeletion in src/store/files/deletions.ts).
 //
 // Scope is deliberately GLOBAL, matching the file's location at the memory
 // root: a rejection is a statement about a value in this store, not about a
@@ -157,8 +156,8 @@ function tokenHash(token: string): string {
 }
 
 /** The GATE-3 token set minus the filler words, so the sketch is a set of
- *  claims rather than a set of prose. Splitting is `tokens()` from tokenize.ts,
- *  shared with gates.ts so both score the same way. */
+ *  claims rather than a set of prose. Both the sketch and the write gates
+ *  use tokens() from src/core/tokenize.ts. */
 function baseTokens(content: string): string[] {
   return tokens(content).filter((t) => !STOPWORDS.has(t));
 }
@@ -171,9 +170,8 @@ function baseTokens(content: string): string[] {
  * what this store rejected), and a salt stored beside the file protects
  * nothing the file itself does not already give up.
  *
- * Tokens are lowercase alphanumeric runs with the GATE-3 stopword list
- * removed (gates.ts STOPWORDS is not exported, and duplicating the handful of
- * words here is cheaper than widening that module's surface for one import).
+ * Remove the shared stopwords before hashing to keep filler words from
+ * dominating the sketch.
  */
 export function sketchOf(content: string): string[] {
   const tokens = new Set<string>();

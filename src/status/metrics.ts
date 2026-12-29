@@ -1,4 +1,3 @@
-// metrics — split from src/status.ts. Declaration bodies are unchanged.
 import { join } from "node:path";
 import { CAPTURE_REFUSAL_REASONS } from "../capture/refusal.ts";
 import { evidenceDir } from "../core/config/paths.ts";
@@ -217,7 +216,7 @@ export interface CaptureHealth {
   /**
    * Newest `capture_lag` completion receipt in the window: proof the capture
    * ran, independent of candidate outcome. A model response of `[]` writes
-   * only this line, so the inert verdict must consult it ( F1).
+   * only this line, so the inert verdict must consult it.
    */
   lastExecuted: string | null;
   /**
@@ -416,8 +415,8 @@ export function captureHealth(
     }
     if (ev === "capture_cost" && ts > lastOtherOutcome) lastOtherOutcome = ts;
     if (ev === "capture_lag") {
-      // Completion receipt: the model call finished whether or not it found
-      // candidates. Execution evidence on its own ( F1).
+      // The completion receipt proves the model call ran even when it
+      // returned no candidates.
       if (ts && ts >= cutoff) {
         const key = String(f.sid ?? f.session ?? "");
         if (f.pass) closedPasses.add(String(f.pass));

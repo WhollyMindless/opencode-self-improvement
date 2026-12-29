@@ -1,4 +1,3 @@
-// run — split from src/init.ts. Declaration bodies are unchanged.
 // Repository init: re-derive build/test command memories through the write gate
 // and record an init stamp keyed on git HEAD. Deterministic (no model calls):
 // manifests are parsed locally and every write goes through the 4-gate pipeline

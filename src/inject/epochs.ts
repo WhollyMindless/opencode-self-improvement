@@ -248,10 +248,9 @@ export function createInjectionEpochs({
        */
       factsGen: number;
       /**
-       * Rows THIS session had already authored when these bytes were rendered
-       *. The riding-bytes test subtracts everything authored after this
-       * snapshot; if what remains renders identically, the whole difference is
-       * the session's own additions and the bytes keep riding.
+       * Rows this session had already authored when these bytes were rendered.
+       * If excluding later additions by this session restores the same bytes,
+       * the session can keep using its frozen context.
        */
       ownRows: Set<string>;
       ridingRows: Set<string>;
@@ -924,7 +923,7 @@ export function createInjectionEpochs({
       st.lastInvalidation = { at, reason };
     }
     if (storeMoved) st.storeMoves++;
-    // Status hand-off for the terminal panel (src/tui.tsx) and any
+    // Status hand-off for the terminal panel (src/adapters/opencode/tui/panel.tsx) and any
     // out-of-process surface. Best-effort; never breaks injection.
     await flushStatus(sid);
   };
@@ -1166,12 +1165,9 @@ export function createInjectionEpochs({
         typeof sid === "string" && epoch.get(sid)?.reason === "store_changed"
       );
     },
-    // Fix A (FINDINGS 2026-11-08 §4b): a guided row promoted AFTER a session
-    // froze its bytes could never enter the hint lane — the bench's run 5
-    // lost the lane to a capture that landed 9 minutes into pass 2, and the
-    // epoch only moves on a request that happens to notice. Recompute every
-    // tracked epoch on guided promotion so the NEXT request of every session
-    // carries the row and the epoch_recompute line records it. Bounded:
+    // A new guided row can arrive after a session freezes its context.
+    // Refresh every tracked epoch so the next request can include the
+    // row. The refresh records the change in epoch_recompute. This is bounded because
     // guided rows are rare (cap 3), the refresh pre-check early-returns for
     // any session whose visible rows did not move, and an untracked session
     // is a map miss.

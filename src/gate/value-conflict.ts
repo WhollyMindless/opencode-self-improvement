@@ -215,8 +215,8 @@ function assertedValueSpan(
  * a module-level `g` regex carries `lastIndex` between calls, which made the
  * check depend on which row was checked last.
  *
- * The sign is part of the value: "-5" and "5" disagree ( class — an
- * unsigned extractor grants agreement across a sign flip).
+ * The sign is part of the value. An unsigned extractor would incorrectly
+ * treat "-5" and "5" as equal.
  */
 export function symbolValues(content: string): Map<string, string> {
   const out = new Map<string, string>();

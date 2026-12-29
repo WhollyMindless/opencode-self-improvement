@@ -1,4 +1,3 @@
-// propose — split from src/consolidate.ts. Declaration bodies are unchanged.
 // Consolidation proposals: episodic rows → one canonical row, proposed and
 // measured, never silently applied.
 //

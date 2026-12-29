@@ -1,4 +1,3 @@
-// append — split from src/memory.ts. Declaration bodies are unchanged.
 import { statSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { isAbsolute, join } from "node:path";
@@ -57,7 +56,7 @@ export interface AppendMemoryInput {
    */
   verify?: string;
   // "global" for explicit cross-project writes; imports may carry a validated
-  // same-repo origin stamp (see portable.ts). Any missing value is resolved by
+  // same-repo origin stamp (see src/portable/import.ts). Any missing value is resolved by
   // appendMemory against the live repo scope.
   repo?: string;
   repoPath?: string;
@@ -226,7 +225,7 @@ export async function appendMemory(
   }
   // The day file is chosen before the lock because it IS the lock key. A
   // colliding ts is bumped inside that lock, and the bump can cross UTC midnight
-  // — which made more than cosmetic: a supersede addresses a row by the day
+  // and change the lock key. A supersede addresses a row by the day
   // its own ts names, so a row filed under another day is a second, unreachable
   // address for the same identity (two files can then hold the same ts). So when
   // the bumped ts leaves the day, hand the row to the file it names and take that

@@ -297,7 +297,7 @@ export const register: ToolRegister = (editor, deps) => {
                   content: `Remembered: ${args.type} in ${args.scope}${auditCaveat(outcome)}`,
                 };
               if (outcome.action === "collapsed") {
-                // Completion ( convergence): when a retry collapses
+                // When a retry collapses
                 // because an ACTIVE row already holds exactly this content
                 // while the row it NAMES is still active (the supersede
                 // step of an earlier PARTIAL attempt never landed), the

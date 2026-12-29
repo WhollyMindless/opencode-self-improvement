@@ -1,7 +1,6 @@
-// payload — split from src/status.ts. Declaration bodies are unchanged.
 // The status hand-off between the two surface halves. The server plugin writes
 // one status file per session on every epoch recompute AND every measured
-// assistant turn (src/index.ts); the terminal plugin (src/tui.tsx) and the
+// assistant turn. The panel (src/adapters/opencode/tui/panel.tsx) and the
 // memory_status tool consume them. Status files are deliberately NOT .logfmt
 // memory files — loadAll() must never ingest them.
 //
@@ -129,7 +128,7 @@ export function emptyStats(): SessionStats {
  * {input, output, reasoning, cache.read/write}. This is the SESSION-WIDE prompt
  * cache — the honest receipt for "are we busting cache", never billed as our
  * block's own rate. Cumulative, not a per-message snapshot: the final streaming
- * update carries the whole session (see the note in src/events.ts).
+ * update carries the whole session (see src/runtime/events.ts).
  */
 export interface Measured {
   at: string;

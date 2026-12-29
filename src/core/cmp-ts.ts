@@ -1,5 +1,3 @@
-// cmp-ts — split from src/inject.ts. Declaration bodies are unchanged.
-
 // Numeric compare, with the string compare kept as fallback for non-dates
 // (the ledger hands "" when a row was never used). ISO strings agree with
 // Date.parse only while the FORMAT agrees: a legacy second-precision stamp

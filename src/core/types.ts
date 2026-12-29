@@ -1,7 +1,5 @@
-// Shared memory-row enums. Lives outside index.ts so the pure capture core
-// (src/capture.ts) can reference the admissible values without importing the
-// plugin entry. schema.ts uses these in tool schemas; capture.ts uses TYPES
-// to prompt and validate.
+// Tool schemas and capture share these enums without importing the plugin
+// entry point. The prompt and candidate parser must agree on valid types.
 export const TYPES = [
   "decision",
   "learning",
