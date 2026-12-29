@@ -1038,16 +1038,20 @@ export function configureAutoCapture(
         // out of rendered text. Everything that vouches for "these
         // are the user's own words" goes through this.
         const userTurns = userTurnText(msgs);
-        // A substring is enough for attribution, but a clause quoted from
-        // an obsolete manual must not authorize automatic replacement.
+        // Attribution alone cannot authorize retirement. Require an explicit
+        // change announcement and a standalone closing assertion in the same
+        // user turn. Other wording keeps the usual overlap review.
         const lastUser = conversationTurns(msgs).findLast(
           (t) => t.role === "user",
         );
-        const finalStatement =
-          lastUser &&
-          normWs(lastUser.text)
-            .split(/(?<=[.!?])\s+/)
-            .at(-1);
+        const latestRequest = lastUser && normWs(lastUser.text);
+        const correction =
+          latestRequest &&
+          /^(?:this|the|our) (?:policy|rule|setting|value|requirement) (?:has )?changed\. /i.test(
+            latestRequest,
+          )
+            ? latestRequest.split(/(?<=[.!?])\s+/).at(-1)
+            : undefined;
         // Read known rows within the request deadline, before calling the model.
         const knownRows = await pass.request.run(() =>
           knownRowsFor(captureReader),
@@ -1378,8 +1382,8 @@ export function configureAutoCapture(
               {
                 ...captureGate,
                 durable,
-                currentUserStatement:
-                  !!original && normWs(original) === finalStatement,
+                explicitCorrection:
+                  !!original && normWs(original) === correction,
               },
             );
           } catch (err) {

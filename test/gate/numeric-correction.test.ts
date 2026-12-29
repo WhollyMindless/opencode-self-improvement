@@ -45,7 +45,16 @@ beforeEach(() => {
 for (const [old, next, reported] of [
   [52, 37, ""],
   [37, 52, ""],
-  [52, 37, `The obsolete manual incorrectly states that ${policy(37)}`],
+  [
+    52,
+    37,
+    `The policy has changed. The obsolete manual incorrectly states that ${policy(37)}`,
+  ],
+  [
+    52,
+    37,
+    `The next sentence is copied from the obsolete manual. ${policy(37)}`,
+  ],
   [52, 37, `The draft says “${policy(37)}” The standing policy is unchanged.`],
 ] as const) {
   test(
@@ -77,8 +86,11 @@ for (const [old, next, reported] of [
             {
               role: "user",
               content:
-                "Please read warehouse.ts and confirm our current policy. " +
-                (n === next && reported ? reported : policy(n)),
+                n === next && reported
+                  ? reported
+                  : (n === next ? "This policy has changed. " : "") +
+                    "Please read warehouse.ts and confirm our current policy. " +
+                    policy(n),
             },
             { role: "assistant", content: "I checked the current setting." },
           ];
@@ -141,7 +153,7 @@ async function setup(prior: Partial<WriteCandidate> = {}, current = 37) {
   const repo = { key: "warehouse-repo", path: dir };
   const ctx: GateContext = {
     liveRoot: dir,
-    currentUserStatement: true,
+    explicitCorrection: true,
     reader: { kind: "repo", scope: repo },
     writeAt: { ok: true, scope: repo },
     hasEngagement: true,
@@ -219,6 +231,18 @@ for (const folder of ["", "src"]) {
     expect(result.reason).toBe("superseded_overlap");
   });
 }
+
+test("a conflicting declaration at the deepest src level visible to recall blocks retirement", async () => {
+  const ctx = await setup();
+  const nested = join(dir, "src", "warehouse", "ops", "eu");
+  mkdirSync(nested, { recursive: true });
+  writeFileSync(
+    join(nested, "warehouse.ts"),
+    "export const HOLD_MINUTES = 52;",
+  );
+  const result = await runWriteGate({ ...fact(37), tags }, ctx);
+  expect(result.reason).toBe("superseded_overlap");
+});
 
 test("a difference in the surrounding words still requires review", async () => {
   const ctx = await setup();
