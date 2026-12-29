@@ -59,7 +59,6 @@
 import {
   appendFileSync,
   cpSync,
-  existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -83,6 +82,9 @@ import type { Memory } from "../../src/store/model/memory.ts";
 import { isActive } from "../../src/store/model/predicates.ts";
 import { scanControlHolds } from "../lib/scan-control.ts";
 import { loadPlugin } from "../../test/harness.ts";
+import { readEvidenceLog } from "../../test/helpers/logfmt.ts";
+import { removeStoreAsync } from "../../test/helpers/remove-store.ts";
+import { waitFor } from "../../test/helpers/wait-for.ts";
 import { AVAILABILITY_CASES } from "../fixtures/availability-cases.ts";
 import { availabilityIndex as historicalAvailabilityIndex } from "../fixtures/available-362655c.ts";
 import {
@@ -106,9 +108,6 @@ const DOCUMENTED = [
   "widget_events is the hottest table and takes a schema change most sprints",
 ];
 
-// Ten facts the tree does NOT state. Eight come straight from the committed
-// dataset; four of those state a command the fake repo declares, which is the
-// exact population `362655c` deleted.
 // A seventh documented fact, deliberately outside the doc queries: it is the
 // guided row's text, and a guided row is exempt from the demotion.
 const GUIDED_DOC =
@@ -116,6 +115,15 @@ const GUIDED_DOC =
 const TRANSPORT_PLAIN = ["m02", "m04", "m07", "m10", "m12", "m14"];
 const TRANSPORT_WITH_COMMAND = ["m01", "m05", "m08", "m11"];
 const byId = new Map(MEMORIES.map((m) => [m.id, m]));
+// This scripted capture reports an observation. The shared recall fixture's
+// "always run ..." is an instruction, correctly refused as auto_capture_order.
+// Keep the command, count and throwaway constraint in the captured fact.
+const seedFact = byId.get("m08");
+if (!seedFact) throw new Error("Missing m08 seed fixture");
+byId.set("m08", {
+  ...seedFact,
+  content: seedFact.content.replace("always run it against", "it requires"),
+});
 /** How the shipped extractor writes a command, and how the gate parser finds it. */
 const withCommand = (t: string) =>
   t.replace(/\b(make test-api|bun run \w+)\b/, "`$1`");
@@ -189,17 +197,8 @@ function makeRepo(dir: string): void {
 
 // --- run the one capture pass -------------------------------------------------------
 
-const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
-async function waitFor(cond: () => boolean, timeoutMs = 30_000): Promise<void> {
-  const start = Date.now();
-  while (!cond()) {
-    if (Date.now() - start > timeoutMs)
-      throw new Error("bench waitFor timed out");
-    await sleep(20);
-  }
-}
-
 const scratch = mkdtempSync(join(tmpdir(), "osi-availability-"));
+let cleanup: (() => void | Promise<void>) | undefined;
 let failed = false;
 try {
   const repo = join(scratch, "widget");
@@ -333,6 +332,7 @@ try {
     captureModel: "fake/model",
     captureMax: 30,
   });
+  cleanup = plugin.cleanup;
   const sid = "ses-availability";
   await plugin["tool.execute.after"](
     { tool: "read", sessionID: sid, callID: "C1", args: { filePath: "x.ts" } },
@@ -356,13 +356,15 @@ try {
     type: "session.execution.succeeded",
     data: { sessionID: sid },
   });
-  const evFile = join(evidenceDir(), `${dateStr()}.logfmt`);
-  await waitFor(
+  const finish = await waitFor(
     () =>
-      existsSync(evFile) &&
-      readFileSync(evFile, "utf8").includes(`session=${sid}`),
+      readEvidenceLog().find(
+        (e) => e.ev === "auto_capture_finish" && e.session === sid,
+      ),
+    { boundMs: 30_000, pollMs: 20, message: `auto_capture_finish for ${sid}` },
   );
-  await sleep(600);
+  if (finish.reason !== "completed")
+    throw new Error(`capture ended with ${finish.reason}`);
 
   const stored = (await loadAll()).filter(
     (m) => isActive(m) && m.tags?.includes("auto-capture"),
@@ -835,11 +837,9 @@ try {
   }
   lines.push("");
   lines.push(
-    `Arms in every column: ${names.join(" / ")}. The guided row is exempt from the demotion by ` +
-      `design and rode ${cell("tag", FRACS[FRACS.length - 1]!).guidedRides}/${transportQueries.length} ` +
-      `blocks at the loosest budget; the exemption control below measures it from the first budget ` +
-      `that can physically hold the line, because at 15% the header plus the guided row exceeds the ` +
-      `budget in every arm and that is arithmetic, not policy.`,
+    `Arms in every column: ${names.join(" / ")}. At the smallest budget ` +
+      `(${Math.round(FULL * FRACS[0]!)} bytes), the tag arm delivered the guided row in ` +
+      `${cell("tag", FRACS[0]!).guidedRides} of ${transportQueries.length} blocks.`,
   );
   lines.push("");
   lines.push(
@@ -1036,9 +1036,16 @@ try {
     join(import.meta.dir, "..", "fixtures", "available-362655c.ts"),
     "utf8",
   );
+  // Only the explanatory comment header may precede the original source.
+  const source = pinned.stdout.toString();
   check(
     pinned.exitCode !== 0 ||
-      vendored.includes(pinned.stdout.toString().trimStart().slice(0, 400)),
+      (source.length > 0 &&
+        vendored.endsWith(source) &&
+        vendored
+          .slice(0, -source.length)
+          .split("\n")
+          .every((line) => !line || line.startsWith("//"))),
     `the pinned baseline is the real module${pinned.exitCode !== 0 ? " (git object unavailable here; the vendored copy is what ran)" : ""} — RED if the fixture was edited away from 362655c`,
   );
 
@@ -1107,16 +1114,24 @@ try {
     missing.length === 0,
     `conservation: all ${candidates.length} scripted candidates reached the store${missing.length ? ` — LOST: ${missing.map((m) => m.content.slice(0, 48)).join(" | ")}` : ""}, RED with the lost prose named so the gate reason can be read off the trail`,
   );
+  const misses: string[] = [];
+  for (const id of TRANSPORT_WITH_COMMAND) {
+    const row = exactRowFor(id);
+    if (!row) misses.push(`${id} absent from store`);
+    else if (histOf(row) === null) misses.push(`${id} present but not refused`);
+  }
+  for (const fact of DOCUMENTED) {
+    // A seeded copy must never stand in for the symptom-prefixed capture.
+    const row = stored.find((m) => m.content.includes(fact));
+    if (!row) misses.push(`documented fact absent from capture "${fact}"`);
+    else if (histOf(row) === null)
+      misses.push(`captured fact not refused "${fact}"`);
+  }
   check(
-    originalKills.length >= TRANSPORT_WITH_COMMAND.length &&
-      DOCUMENTED.every((d) =>
-        [...stored, ...legacyRows].some(
-          (m) =>
-            m.content.includes(d.slice(0, 40)) &&
-            hist.check(m.content) !== null,
-        ),
-      ),
-    `the baseline is the historical rule, not a stand-in: the pinned 362655c module refuses ${originalKills.length} of ${stored.length} captured rows, and every documented fact sits in the store on a row it refuses (the legacy tags carry those), with all ${TRANSPORT_WITH_COMMAND.length} command-stating captured rows among the kills — RED if the vendored module drifts or a hand-written approximation creeps back`,
+    misses.length === 0,
+    misses.length
+      ? `historical baseline: ${misses.join(", ")}`
+      : `the pinned 362655c module refuses ${originalKills.length} of ${stored.length} captured rows, including all ${DOCUMENTED.length} documented facts and all ${TRANSPORT_WITH_COMMAND.length} command rows`,
   );
   check(
     transportStored(arms["delete-original"]!) < TRANSPORT.length,
@@ -1138,11 +1153,8 @@ try {
     ),
     `the demotion costs no recall: tag is at or above the no-check arm on transport facts at all ${FRACS.length} budgets (${col("tag", "transportHits")} vs ${col("off", "transportHits")})`,
   );
-  // The honest shape of the byte claim. It is NOT "always fewer": at 15% nothing
-  // fits in either arm, at 85% everything does, and in between a restatable row
-  // that is the best match for its own query still rides, because the demotion is
-  // a walk order and not an exclusion. What it does claim, and what would be a
-  // bug if it broke, is never-worse and better-somewhere.
+  // A restatable row can still be the best match for its own query.
+  // Require no extra bytes at any budget and an improvement at one or more.
   check(
     FRACS.every(
       (f) => cell("tag", f).restatableBytes <= cell("off", f).restatableBytes,
@@ -1157,15 +1169,12 @@ try {
       restatableStored(arms.tag!) > 0,
     `deleting is not free: the tag arm keeps ${restatableStored(arms.tag!)} restatable rows a budget can still surface; #397's policy keeps ${restatableStored(arms["delete-hardened"]!)}, unreachable at any budget`,
   );
-  // The exemption can only be observed where the budget can physically hold the
-  // line: at 15% the header plus the guided line exceeds the budget in EVERY arm,
-  // which is arithmetic, not policy. Measured from 25% up.
-  const fits = FRACS.filter((f) => Math.round(FULL * f) > 400);
+  // This fixture fits the guided row even at its smallest budget.
   check(
     names.every((n) =>
-      fits.every((f) => cell(n, f).guidedRides === transportQueries.length),
+      FRACS.every((f) => cell(n, f).guidedRides === transportQueries.length),
     ),
-    `the guided lane is exempt: a guided AND restatable row still rides ${cell("tag", fits[0]!).guidedRides}/${transportQueries.length} blocks at every budget that can hold it (${fits.map((f) => Math.round(FULL * f)).join(", ")} bytes)`,
+    `guided exemption: expected ${transportQueries.length} deliveries in each arm at each budget (${FRACS.map((f) => Math.round(FULL * f)).join(", ")} bytes)`,
   );
   check(
     plugin.capture.generate.calls.length === 1,
@@ -1344,12 +1353,11 @@ try {
   process.stdout.write(out);
   writeFileSync(join(import.meta.dir, "..", "availability-results.md"), out);
 } finally {
-  rmSync(scratch, {
-    recursive: true,
-    force: true,
-    maxRetries: 5,
-    retryDelay: 20,
-  });
+  try {
+    await cleanup?.();
+  } finally {
+    if (!(await removeStoreAsync(scratch))) failed = true;
+  }
 }
 
 /**

@@ -62,6 +62,18 @@ test("prose-shaped and over-long args are rejected", async () => {
   expect(touchedFiles("s1")).toEqual([]);
 });
 
+test("backslashes identify paths even without a short extension", async () => {
+  await call("r1", "read", { filePath: "infra\\Dockerfile" });
+  await call("r2", "read", { filePath: "infra\\build.gradle" });
+  await call("e1", "edit", { filePath: "C:\\repo\\infra\\Dockerfile" });
+  await call("r3", "read", { filePath: "infra\\sk-loading-placeholder-card" });
+  expect(touchedFiles("s1")).toEqual([
+    "C:\\repo\\infra\\Dockerfile",
+    "infra\\build.gradle",
+    "infra\\Dockerfile",
+  ]);
+});
+
 test("a bare filename with an extension counts as a path", async () => {
   await call("r1", "read", { filePath: "filters.py" });
   expect(touchedFiles("s1")).toEqual(["filters.py"]);

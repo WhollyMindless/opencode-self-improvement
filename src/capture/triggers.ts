@@ -181,7 +181,7 @@ function pathLike(arg: string): boolean {
   if (arg.length > MAX_FILE_CHARS || arg.includes(" ") || arg.includes(","))
     return false;
   if (containsSecret(arg) || flattenMemoryText(arg) !== arg) return false;
-  return arg.includes("/") || /\.[A-Za-z][A-Za-z0-9]{0,4}$/.test(arg);
+  return /[\\/]/.test(arg) || /\.[A-Za-z][A-Za-z0-9]{0,4}$/.test(arg);
 }
 export function touchedFiles(sid: string): string[] {
   const s = session(sid);
