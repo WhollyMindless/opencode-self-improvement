@@ -34,7 +34,7 @@ const quantity = new RegExp(
   "im",
 );
 const consumption = new RegExp(
-  String.raw`\b(?:model|reply|response|prompt|completion|request|api)\s+(?:has\s+)?(?:uses|consumes|generates|used|consumed|generated)\s+${amount}(?:\s+of)?\s+tokens?\b`,
+  String.raw`\b(?:(?:model|reply|response|prompt|completion|request|api)\s+(?:has\s+)?(?:uses|consumes|used|consumed)|(?:model|reply|completion)\s+(?:has\s+)?(?:generates|generated))\s+${amount}(?:\s+of)?\s+tokens?\b`,
   "i",
 );
 
@@ -197,6 +197,7 @@ test.each([
   "The model used five tokens.",
   "The model used 2 tokens.",
   "The model uses 20 tokens.",
+  "The model generates two tokens.",
   "The prompt consumed 1,234 tokens.",
   "The API consumed five tokens to generate the answer.",
   "The model has consumed one token.",
@@ -219,6 +220,7 @@ test.each([
 
 test.each([
   "Create 2 tokens.",
+  "The API generates two tokens for sign-in.",
   "Revoke 10 tokens after deployment.",
   "Create 2 tokens, one for staging and one for production.",
   "The server accepts two tokens.",
