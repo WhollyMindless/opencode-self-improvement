@@ -3,7 +3,7 @@
 // Date.parse only while the FORMAT agrees: a legacy second-precision stamp
 // ("…:01Z") and a millisecond stamp ("…:01.000Z") for the same instant order
 // wrong as strings, which would silently mis-rank the recency tie-break.
-// Exported for consolidate.ts — cluster ordering must not disagree with the
+// Cluster ordering in src/consolidate/propose.ts must agree with the
 // ranking it is merging.
 export function cmpTs(a: string, b: string): number {
   const na = Date.parse(a);

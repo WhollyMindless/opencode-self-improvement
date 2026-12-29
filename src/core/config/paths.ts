@@ -52,8 +52,9 @@ export function snapshotDir(): string {
   return join(memoryRoot(), "snapshots");
 }
 
-// The only place memory_export may write (src/store/containment.ts). An export is a
-// copy of the live store, so it is store data and lives inside the store.
+// By default, src/store/containment.ts confines memory_export to this
+// directory because an export contains a copy of the store. Only an
+// explicit outside-paths override allows a different root.
 export function exportsDir(): string {
   return join(memoryRoot(), "exports");
 }

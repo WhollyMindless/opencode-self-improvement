@@ -97,7 +97,7 @@ export function captureEvidenceContext(sessionID?: string): EvidenceContext {
   // explicit "?" keeps the ambient call only when cur.sid is also "?";
   // otherwise it stays absent, even if a later setCurrent supplies a call.
   // Normal tool hooks setCurrent before execute; this snapshot never guesses
-  // a missing operation call from a later hook. See for identity context.
+  // a missing operation call from a later hook.
   const sid = sessionID ?? cur.sid;
   const call =
     sessionID !== undefined && sessionID !== cur.sid ? undefined : cur.call;

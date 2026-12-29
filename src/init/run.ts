@@ -86,7 +86,7 @@ export async function runInit(args: InitArgs): Promise<InitSummary> {
     trusted: true,
   };
 
-  // repair rows written before screened init's output. This runs
+  // Repair rows written before init screened its output. This runs
   // BEFORE the stamp check on purpose — the common poisoned store belongs to a
   // repository init has already stamped, and returning early would leave the
   // poisoned row live forever. The scan is one store read and five regexes per

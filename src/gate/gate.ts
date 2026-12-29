@@ -187,9 +187,8 @@ export type GateOutcome =
   // and every retirement pointer.
   | (GateOutcomeFields & { action: "session_scoped" });
 
-// STOPWORDS, tokens, rawTokens and jaccard now live in tokenize.ts so the
-// rejection sketch scores similarity with the same definition GATE-3
-// uses. Imported below; behavior is byte-identical to the local copies.
+// Share src/core/tokenize.ts with the rejection sketch so it agrees
+// with GATE-3 on which tokens count toward similarity.
 
 // GATE-3 similarity floors. OVERLAP_FLOOR: reworded near-duplicates of any
 // type are merge-review candidates. CONFLICT_OVERLAP_FLOOR: decisions and

@@ -1,10 +1,10 @@
 // Row-vs-row numeric conflict: a correction must retire the row it
 // corrects IN THE DATA, not only in its wording.
 //
-// R3 (`results-stale-x5/`, values 2150 → 1900) showed the store keeping BOTH
+// A correction from 2150 to 1900 left the store holding both
 // values, the correction winning only because a language model happened to
 // write "this supersedes the earlier 2150 bps figure" and retrieval happened
-// to prefer it. R3c narrowed the real exposure: with a 30-day gap the newer
+// to prefer it. With a 30-day gap the newer
 // row wins 10/10 either order; the failure is the same-instant tie (3/10) and
 // any retrieval that surfaces the stale row alone. GATE-3 rivalry never fires
 // here because it only competes `decision`/`preference` rows, and corrections

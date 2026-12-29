@@ -139,8 +139,8 @@ export function lineVisibleTo(line: string, reader: Reader): boolean {
 // `repo=global` line is global, and a line with no stamp AND no named
 // session (legacy, or an out-of-plugin maintenance write) keeps its
 // historical global reading. But a line a NAMED session wrote while its
-// repository was unresolvable (evidence.ts) belongs to that session alone —
-// visible back to the same session and to the admin surface, never to a
+// repository was unresolvable (src/telemetry/record.ts) is visible
+// only to that session and the admin surface, never to a
 // stranger's memory_evidence. `callerSid` is the reading session's own id
 // captured at flow entry; without it the private branch can only fail
 // closed (admin sees all, everyone else does not).

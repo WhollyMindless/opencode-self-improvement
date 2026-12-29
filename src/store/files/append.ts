@@ -208,8 +208,8 @@ export async function appendMemory(
     // entirely. Unnamed writers (tools, viewer, restore) keep the
     // ambient binding.
     //
-    // A NAMED session that never resolved a repository is not an unnamed one
-    // falling back to the module scope stamped its rows into whatever
+    // A NAMED session that never resolved a repository is not an unnamed one.
+    // Falling back to the module scope stamped its rows into whatever
     // workspace set up last, and with no module scope at all it stamped nothing
     // — which every reader calls global. Both outcomes publish private content
     // somewhere its owner can no longer see it, so the store refuses the write

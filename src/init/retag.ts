@@ -1,4 +1,4 @@
-// One-time repair for rows stored before screened init's writes.
+// One-time repair for rows stored before init screened its writes.
 //
 // `/repo-init` screens the rows it writes for injection, so a
 // checkout sitting in a directory named `eval (x)` now gets its command memories
