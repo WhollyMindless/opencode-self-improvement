@@ -565,7 +565,11 @@ describe("the successor verdict tells the truth about content and metadata", () 
     expect(first.content).toContain("audit unavailable");
     expect(first.content).not.toContain("No retry is needed");
     expect(first.content).toContain(`query="${T}"`);
-    expect(first.content).toContain("the ID can match another row");
+    expect(first.content).toContain(
+      "original row is still active in the store",
+    );
+    expect(first.content).toContain("If you cannot confirm this, stop");
+    expect(first.content).not.toContain("the ID can match another row");
     expect(first.content).toContain(`Retiring ${T} failed`);
     expect(first.content).toContain("memory_recall");
     expect(first.content).not.toMatch(/memory_undo|reports the duplicate/);

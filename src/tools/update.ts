@@ -271,7 +271,7 @@ export const register: ToolRegister = (editor, deps) => {
                 } catch (err) {
                   return partial(
                     `Retiring ${retired} failed: ${err instanceof Error && err.message ? err.message : String(err)}`,
-                    ` Before using query="${retired}", verify the original is still active in the store. If it retires, the ID can match another row's text.`,
+                    ` Verify that the original row is still active in the store. If you cannot confirm this, stop. If you still want the correction, retry with query="${retired}".`,
                   );
                 }
                 if (!retiredNow) {
