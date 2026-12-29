@@ -97,6 +97,19 @@ function updates(messages: Message[]): Message[] {
 }
 
 describe("prompt cache transport review regressions", () => {
+  test("an older replay cannot confirm a current update suppressed by a notice", () => {
+    const ledger = deliveries();
+    const history = [admitted("u", "question", "A")];
+    request(history, "A", ledger);
+    request(history, "B", ledger);
+    const detached = [...history, userMessage("notice", "background")];
+    expect(injectMetadataRelevance(detached, "A", "s", ledger, live)).toBe(
+      false,
+    );
+    expect(updates(detached)).toHaveLength(1);
+    expect(injectMetadataRelevance(history, "A", "s", ledger, live)).toBe(true);
+  });
+
   test("keeps a delivered update in place and appends the next one", () => {
     const delivered = deliveries();
     const history: Message[] = [admitted("u", "question", "A")];
@@ -736,6 +749,80 @@ describe("prompt cache transport persisted-state regressions", () => {
     }
   });
 
+  const corrected = "alpha guidance uses corrected instructions";
+  async function correctAlpha(loaded: Loaded, sid: string) {
+    await loaded["tool.execute.after"](
+      {
+        tool: "grep",
+        sessionID: sid,
+        callID: "fix",
+        args: { pattern: "alpha" },
+      },
+      { output: "1 match" },
+    );
+    const update = await loaded.tools.memory_update.execute(
+      {
+        type: "pattern",
+        scope: "security",
+        query: "alpha guidance",
+        content: corrected,
+      },
+      { sessionID: sid, id: "fix" },
+    );
+    expect(update.content).toStartWith("Updated pattern");
+  }
+
+  test("compaction ends a held correction in delivered user content", async () => {
+    seedTopics();
+    const loaded = await loadPlugin(liveRoot);
+    const sid = "ses-compact-correction";
+    const question = "alpha guidance";
+    const original = "alpha guidance uses old instructions";
+    const ask = async (session: string, id: string) => {
+      const prompt = await admit(loaded, session, question, id);
+      return userMessage(id, question, prompt.metadata);
+    };
+    // Inspect what the model receives from the system and message content.
+    const delivered = (event: Awaited<ReturnType<typeof send>>) =>
+      JSON.stringify([event.system, ...event.messages.map((m) => m.content)]);
+    try {
+      const history = [await ask(sid, "u1")];
+      const first = await send(loaded, sid, history);
+      expect(JSON.stringify(first.messages[0]?.content)).toContain(original);
+      await correctAlpha(loaded, sid);
+      history.push(...toolStep("fix"));
+      const held = await send(loaded, sid, history);
+      expect(held.messages[0]?.content).toEqual(first.messages[0]?.content);
+      expect(delivered(held)).not.toContain(corrected);
+
+      const compact = {
+        sessionID: sid,
+        messages: structuredClone(history),
+        system: [],
+      };
+      await loaded.sessionHooks.compaction(compact);
+      expect(JSON.stringify(compact.system)).toContain(corrected);
+      expect(JSON.stringify(compact.system)).not.toContain(original);
+      const retained = await send(loaded, sid, history);
+      expect(retained.messages).toEqual(history);
+      expect(delivered(retained)).not.toContain(original);
+      const next = await send(loaded, sid, [...history, await ask(sid, "u2")]);
+      expectAppended(history, next.messages);
+      expect(next.messages.at(-1)).toMatchObject({ role: "user", id: "u2" });
+      expect(JSON.stringify(next.messages.at(-1)?.content)).toContain(
+        corrected,
+      );
+      expect(delivered(next)).not.toContain(original);
+      const fresh = "ses-fresh-correction";
+      const control = await send(loaded, fresh, [await ask(fresh, "u3")]);
+      expect(next.messages.at(-1)?.content).toEqual(
+        control.messages[0]?.content,
+      );
+    } finally {
+      await loaded.cleanup();
+    }
+  });
+
   test("a queued turn preserves the current prompt's correction hold", async () => {
     seedTopics();
     const loaded = await loadPlugin(liveRoot);
@@ -746,25 +833,7 @@ describe("prompt cache transport persisted-state regressions", () => {
       const first = await send(loaded, sid, history);
       expect(JSON.stringify(first.messages)).toContain("old instructions");
       await admit(loaded, sid, "zebra migration", "b");
-      await loaded["tool.execute.after"](
-        {
-          tool: "grep",
-          sessionID: sid,
-          callID: "fix",
-          args: { pattern: "alpha" },
-        },
-        { output: "1 match" },
-      );
-      const update = await loaded.tools.memory_update.execute(
-        {
-          type: "pattern",
-          scope: "security",
-          query: "alpha guidance",
-          content: "alpha guidance uses corrected instructions",
-        },
-        { sessionID: sid, id: "fix" },
-      );
-      expect(update.content).toStartWith("Updated pattern");
+      await correctAlpha(loaded, sid);
       const tool = await send(loaded, sid, [...history, ...toolStep("fix")]);
       expectAppended(first.messages, tool.messages);
       expect(JSON.stringify(tool)).not.toContain("atlas");
