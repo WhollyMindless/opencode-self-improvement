@@ -12,6 +12,7 @@ import { markSuperseded } from "../store/files/supersede.ts";
 import { resolveMemoryTarget } from "../store/files/target.ts";
 import { withStoreBatch } from "../store/lock.ts";
 import type { Memory } from "../store/model/memory.ts";
+import type { EditFields } from "../store/model/rewrite.ts";
 import { isActive } from "../store/model/predicates.ts";
 import { isVisibleTo, readerFromSid } from "../store/model/visibility.ts";
 import { redactSecrets } from "../store/secrets.ts";
@@ -19,6 +20,48 @@ import { refuseCredentialOnly } from "./credential-only.ts";
 import type { ToolRegister } from "./deps.ts";
 import { UpdateArgs, validated } from "./schema.ts";
 import { UNVERIFIED_QUOTE, userSaid } from "./user-quote.ts";
+
+// A collapse proves the prose matches. Retire the target only if the
+// survivor preserves the requested metadata and the same reader access.
+function survivorDifferences(
+  requested: Pick<Memory, "kw" | "files" | "tags" | "issue" | "repoPath"> & {
+    status: NonNullable<Memory["status"]>;
+    repo: string;
+  },
+  survivor: Memory,
+): string[] {
+  const differs: string[] = [];
+  if (requested.status !== (survivor.status ?? "settled"))
+    differs.push(
+      `status ${requested.status} vs ${survivor.status ?? "settled"}`,
+    );
+  if (requested.issue !== survivor.issue)
+    differs.push(`issue ${requested.issue ?? "-"} vs ${survivor.issue ?? "-"}`);
+  if (!sameStrList(requested.kw, survivor.kw))
+    differs.push(
+      `kw [${(requested.kw ?? []).join(", ") || "-"}] vs [${(survivor.kw ?? []).join(", ") || "-"}]`,
+    );
+  if (!sameStrList(requested.files, survivor.files))
+    differs.push(
+      `files [${(requested.files ?? []).join(", ") || "-"}] vs [${(survivor.files ?? []).join(", ") || "-"}]`,
+    );
+  if (!sameStrList(requested.tags, survivor.tags))
+    differs.push(
+      `tags [${(requested.tags ?? []).join(", ") || "-"}] vs [${(survivor.tags ?? []).join(", ") || "-"}]`,
+    );
+  if (requested.repo !== (survivor.repo ?? "global"))
+    differs.push(
+      `visibility ${requested.repo} vs ${survivor.repo ?? "global"}`,
+    );
+  // Private rows are visible by key or raw path. Equal keys alone can
+  // lose access for another checkout. Global visibility ignores paths.
+  if (
+    requested.repo !== "global" &&
+    (requested.repoPath ?? "") !== (survivor.repoPath ?? "")
+  )
+    differs.push("repository path visibility differs");
+  return differs;
+}
 
 export const register: ToolRegister = (editor, deps) => {
   const {
@@ -29,11 +72,13 @@ export const register: ToolRegister = (editor, deps) => {
     gateContext,
     sessions,
   } = deps;
+  const checkUpdate =
+    "Use memory_recall with scope and type, without a query (raise limit if needed). Review available history with memory_evidence before retrying.";
   editor.add(
     validated(UpdateArgs, {
       name: "memory_update",
       description:
-        "Update an existing memory (gated like remember; the prior entry is superseded, not erased). `query` selects which row to update: its exact id (ts), a clock fragment (e.g. HH:MM:SS.mmm), or a unique substring of its content. Omitting `query` targets the most recent active row of scope+type. An unmatched or ambiguous `query` fails closed and writes nothing. A prose edit carries over everything the call does not name — ordinary tags, issue, keywords, status, and the row's repository. Capture-only guidance provenance is removed from replacements. Naming a row that was already updated to exactly this content (metadata included) reports the duplicate; if its live successor holds the prose and only the metadata you name differs, the successor is updated. A failure after the write is reported as PARTIAL: the replacement is durable and memory_undo merge/force restores the old row.",
+        "Update an existing memory (gated like remember; the prior entry is superseded, not erased). `query` selects which row to update: its exact id (ts), a clock fragment (e.g. HH:MM:SS.mmm), or a unique substring of its content. Omitting `query` targets the most recent active row of scope+type. An unmatched or ambiguous `query` fails closed and writes nothing. A prose edit carries over everything the call does not name — ordinary tags, issue, keywords, status, and the row's repository. Capture-only guidance provenance is removed from replacements. Naming a row that was already updated to exactly this content (metadata included) reports the duplicate; if its live successor holds the prose and only the metadata you name differs, the successor is updated. On PARTIAL, check what changed before retrying. memory_undo restores file snapshots and can affect other rows.",
       async execute(args, context): Promise<{ content: string }> {
         const { sid } = toolIds(context);
         await bindSessionIdentity(sid);
@@ -207,6 +252,7 @@ export const register: ToolRegister = (editor, deps) => {
                 issue: target.issue,
                 status: args.status ?? target.status ?? "settled",
                 repo: target.repo ?? "global",
+                repoPath: target.repoPath,
               };
               const outcome = await runWriteGate(
                 {
@@ -220,7 +266,7 @@ export const register: ToolRegister = (editor, deps) => {
                   status: requested.status,
                   repo: requested.repo,
                   repoPath: target.repo ? target.repoPath : undefined,
-                },
+                } satisfies EditFields,
                 {
                   ...updateGate,
                   reader,
@@ -232,17 +278,20 @@ export const register: ToolRegister = (editor, deps) => {
                 mutated = true;
                 const replacement = outcome.ts;
                 const retired = target.ts;
-                // The replacement is already on disk. Report which follow-up
-                // failed and what a retry does so the caller knows what was saved.
-                const partial = (why: string) => ({
+                // Appending, retiring the target and recording the audit can
+                // succeed independently. A retry re-resolves the target.
+                // The gate also reports failed numeric conflict retirements
+                // through evidenceError, before it attempts write_promoted.
+                const followUp =
+                  outcome.evidenceError !== undefined
+                    ? ` A follow-up step failed (${outcome.evidenceError}). The write_promoted audit line may be missing. Conflicting rows may still be active.`
+                    : "";
+                const partial = (result: string, advice = "") => ({
                   content:
-                    `memory_update PARTIAL: replacement ${replacement} IS on disk (memory_undo merge or force ` +
-                    `restores ${retired}), but ${why}. Re-running this update reports the duplicate.` +
-                    // Superseding one row touches only its day file. If that
-                    // file is busy, the gate may already have
-                    // retired OTHER rows at GATE-2 (drift, canonical) before that
-                    // fault — those tombstones are on disk, and a PARTIAL that
-                    // omits them reads as "only the target was touched".
+                    `memory_update PARTIAL: replacement ${replacement} IS on disk. ${result}.${followUp} ${checkUpdate}${advice}` +
+                    // The gate may already have retired other rows even if
+                    // retiring the target fails. Include those durable changes
+                    // so the caller can reconcile them before retrying.
                     (gateDurable.length > 0
                       ? ` This call had ALREADY retired ${gateDurable.length} other row(s) (${gateDurable.join(
                           ", ",
@@ -260,25 +309,16 @@ export const register: ToolRegister = (editor, deps) => {
                   });
                 } catch (err) {
                   return partial(
-                    `retiring ${retired} failed: ${err instanceof Error && err.message ? err.message : String(err)}`,
+                    `Retiring ${retired} failed: ${err instanceof Error && err.message ? err.message : String(err)}`,
+                    ` Verify that the original row is still active in the store. If you cannot confirm this, stop. If you still want the correction, retry with query="${retired}".`,
                   );
                 }
                 if (!retiredNow) {
-                  // merge_review checks exactly this boolean (156e887);
-                  // "Updated (superseded X)" cannot be printed over a
-                  // retirement a parallel supersession performed — that
-                  // pointer names a DIFFERENT successor, and the confident
-                  // line would hide a second active row.
                   return partial(
-                    `${retired} had ALREADY been retired by another supersession while this call ran — ` +
-                      `it points at that successor, not at ${replacement}; check memory_evidence`,
+                    `This call did not retire ${retired}. Another writer may have chosen a different successor`,
                   );
                 }
-                if (outcome.evidenceError !== undefined) {
-                  return partial(
-                    `its write_promoted audit line was not recorded (${outcome.evidenceError})`,
-                  );
-                }
+                if (followUp) return partial(`This call retired ${retired}`);
                 const written =
                   outcome.updateLine && parseLine(outcome.updateLine);
                 const successor = written && toMemory(written, "", 0);
@@ -321,33 +361,8 @@ export const register: ToolRegister = (editor, deps) => {
                       isVisibleTo(m, reader),
                   );
                   if (survivor) {
-                    // private rows are visible by key OR path. Equal keys alone
-                    // can drop another checkout's access after an origin change.
-                    // For global rows, isVisibleTo ignores paths.
-                    // Match raw paths like isVisibleTo; filesystem aliases need not
-                    // grant the same readers access. This restricts automatic folds;
-                    // explicit merge_review authorizes both seats under instead.
-                    const samePathVisibility =
-                      requested.repo === "global" ||
-                      (target.repoPath ?? "") === (survivor.repoPath ?? "");
-                    // The predicate is the REQUESTED state vs the survivor
-                    // content equality is already proven by the
-                    // collapse, so the fold is loss-free only when the
-                    // survivor also carries the metadata THIS call asked
-                    // for — and stands where the target stands for readers
-                    // of other repositories (repo visibility: folding a
-                    // global row into a repo-private survivor would
-                    // narrow a visibility the promotion path exists to
-                    // preserve, and the reverse would leak).
-                    if (
-                      sameStrList(requested.kw, survivor.kw) &&
-                      sameStrList(requested.files, survivor.files) &&
-                      sameStrList(requested.tags, survivor.tags) &&
-                      requested.issue === survivor.issue &&
-                      requested.status === (survivor.status ?? "settled") &&
-                      requested.repo === (survivor.repo ?? "global") &&
-                      samePathVisibility
-                    ) {
+                    const differs = survivorDifferences(requested, survivor);
+                    if (differs.length === 0) {
                       const done = await markSuperseded(
                         target.ts,
                         {
@@ -367,33 +382,6 @@ export const register: ToolRegister = (editor, deps) => {
                         };
                       }
                     } else {
-                      const differs: string[] = [];
-                      if (requested.status !== (survivor.status ?? "settled"))
-                        differs.push(
-                          `status ${requested.status} vs ${survivor.status ?? "settled"}`,
-                        );
-                      if (requested.issue !== survivor.issue)
-                        differs.push(
-                          `issue ${requested.issue ?? "-"} vs ${survivor.issue ?? "-"}`,
-                        );
-                      if (!sameStrList(requested.kw, survivor.kw))
-                        differs.push(
-                          `kw [${(requested.kw ?? []).join(", ") || "-"}] vs [${(survivor.kw ?? []).join(", ") || "-"}]`,
-                        );
-                      if (!sameStrList(requested.files, survivor.files))
-                        differs.push(
-                          `files [${(requested.files ?? []).join(", ") || "-"}] vs [${(survivor.files ?? []).join(", ") || "-"}]`,
-                        );
-                      if (!sameStrList(requested.tags, survivor.tags))
-                        differs.push(
-                          `tags [${(requested.tags ?? []).join(", ") || "-"}] vs [${(survivor.tags ?? []).join(", ") || "-"}]`,
-                        );
-                      if (requested.repo !== (survivor.repo ?? "global"))
-                        differs.push(
-                          `visibility ${requested.repo} vs ${survivor.repo ?? "global"}`,
-                        );
-                      if (!samePathVisibility)
-                        differs.push("repository path visibility differs");
                       return {
                         content:
                           `Duplicate: ${args.type}/${args.scope} stands active as ${survivorTs}, but ${target.ts} ` +
@@ -442,12 +430,13 @@ export const register: ToolRegister = (editor, deps) => {
           return {
             content: mutated
               ? `memory_update PARTIAL: a step after the durable write failed: ${msg}. ` +
-                "Re-running this update reports the duplicate; inspect with memory_evidence."
+                checkUpdate
               : gateDurable.length > 0
                 ? `memory_update PARTIAL: ${msg} No replacement was written, but this call had ALREADY retired ` +
                   `${gateDurable.length} row(s) (${gateDurable.join(", ")}): those retirements ARE on ` +
                   "disk and their audit lines may not all have landed. Re-running this update will not undo " +
-                  "them — reconcile with memory_evidence / memory_undo before retrying."
+                  "them. " +
+                  checkUpdate
                 : `memory_update blocked: ${msg} Nothing was written.`,
           };
         }

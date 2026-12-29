@@ -36,7 +36,11 @@ The viewer counts readable rows across the store, regardless of filters. **Stale
 
 ## The file format, and what an import will believe
 
-A header line (`{_export, version, exportedAt, count}`) followed by one JSON object per line (`{ts,type,scope,content,status,tags,issue}`), active rows only.
+A header line (`{_export, version, exportedAt, count}`) followed by one JSON object per line (`{ts,type,scope,content,status,tags,kw,files,issue,repo,repoPath}`), active rows only. Optional fields may be absent.
+
+Keywords can describe a concept across projects. A file key can point at unrelated code in another project, so import keeps it only when the original project stamp belongs to the importing repository and the header explicitly declares numeric version 1. Clones with a shared remote can match at different paths. For a project identified by its directory, the exact checkout path and a current or legacy directory key must both match. Import never resolves the path supplied by the file to compare projects. These fields are search hints, never proof of origin.
+
+Only relative file keys travel. Export and import omit absolute paths, parent traversals, keys containing colons (including line references), and unsafe keys without rejecting the memory. Global and unstamped rows carry no file keys. A scoped export omits keys from rows owned by a different project even when the checkout path is reused. Changing from a directory identity to a remote identity can also drop file keys. A full-store backup can include keys from multiple projects, and import checks each owner separately. Importing a duplicate does not repair keys lost on an earlier transfer.
 
 An open row is exempt from reference grounding, so that status is honored only for files carrying an export header — a hand-written file without one imports such rows as settled. Even with a header: an open row claiming `repo:"global"` is downgraded, and imported `repo` / `repoPath` stamps are kept only when they match the importing session's current repo — foreign stamps are dropped and the row is stamped for the importing repo. Re-running the same import in the same repo is a no-op.
 

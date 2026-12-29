@@ -29,12 +29,19 @@ import { createHash } from "node:crypto";
 import {
   MAX_KEYWORDS,
   type Memory,
+  normalizeFiles,
   normalizeKeywords,
 } from "../store/model/memory.ts";
 import type { UseSignal } from "../telemetry/ledger.ts";
 import { cmpTs } from "../core/cmp-ts.ts";
 import { formatMemory } from "../inject/format.ts";
-import { scoreMemories, words } from "../recall/score.ts";
+import {
+  fileKeyMatches,
+  isPathLike,
+  scoreMemories,
+  words,
+} from "../recall/score.ts";
+import { recallHaystack } from "../recall/gate.ts";
 import {
   classifyPair,
   droppedChunks,
@@ -60,6 +67,8 @@ export function sameConsolidationScope(a: Memory, b: Memory): boolean {
 }
 
 export interface ReadSet {
+  /** Explicit recall requires a whole path match for a file lookup. */
+  explicit?: boolean;
   /** The terms a real read used, exactly as the ledger recorded them. */
   terms: string[];
   /** Row ids that read credited. */
@@ -267,13 +276,14 @@ export interface MergePlan {
   reasons: string[];
 }
 
-/** One printed resolution step. Replay and persistence use the same keyword budget. */
+/** Replay and persistence share the survivor-first keyword and file budgets. */
 export function absorbAliases(survivor: Memory, loser: Memory): Memory {
   const have = new Set(
     words(`${survivor.content} ${(survivor.kw ?? []).join(" ")}`),
   );
   return {
     ...survivor,
+    files: normalizeFiles([...(survivor.files ?? []), ...(loser.files ?? [])]),
     kw: normalizeKeywords([
       ...(survivor.kw ?? []),
       ...(loser.kw ?? []),
@@ -294,6 +304,8 @@ export function consolidationStepKey(merged: Memory, loser: Memory): string {
     m.scope,
     m.content,
     m.kw ?? [],
+    // Keep existing commands valid when neither row has file keys.
+    ...(m.files?.length ? [m.files] : []),
   ]);
   return createHash("sha256").update(JSON.stringify(seats)).digest("hex");
 }
@@ -322,9 +334,31 @@ function replayReads(
     const query = r.terms.join(" ");
     if (!query.trim()) continue;
     const top = scoreMemories(query, store, 3);
-    const landed = top.some((m) =>
-      replacement ? m === replacement : inCluster.has(m),
-    );
+    // The ledger stores shared terms, never the query. For a single logged
+    // path, its split tokens (src, basename) are not separate search hits.
+    const path = r.terms[0]!;
+    const fileLookup =
+      r.explicit &&
+      isPathLike(path) &&
+      cluster.some(
+        (m) =>
+          r.rows.includes(m.ts) &&
+          m.files?.some((file) => {
+            if (!fileKeyMatches(path, [file])) return false;
+            // Only the stored key retains camelCase boundaries. The first
+            // ledger term is already lowercase, but its segments are separate.
+            const parts = new Set([...words(path), ...words(file)]);
+            return r.terms.every((term) => parts.has(term));
+          }),
+      );
+    const landed = top.some((m) => {
+      if (replacement ? m !== replacement : !inCluster.has(m)) return false;
+      return (
+        !fileLookup ||
+        fileKeyMatches(path, m.files ?? []) ||
+        recallHaystack(m).includes(path)
+      );
+    });
     if (landed) hits++;
   }
   return hits;

@@ -17,6 +17,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { memoryRoot } from "../../src/core/config/paths.ts";
 import { parseLine } from "../../src/core/logfmt/format.ts";
+import * as publish from "../../src/core/logfmt/publish.ts";
 import { readLines } from "../../src/core/logfmt/read.ts";
 import { appendMemory } from "../../src/store/files/append.ts";
 import { loadAll } from "../../src/store/files/load.ts";
@@ -38,6 +39,7 @@ const record = evidence.record;
 const pendingEvidence = new Set<Promise<void>>();
 let evidenceErrors: unknown[];
 let restoreEvidence = () => {};
+let stopRewrites: (() => Promise<void>) | undefined;
 
 // A starved Windows worker can spend >5s inside one fs burst (green runs
 // measured supersede racing at 5.5s, lifecycle hooks past 8s), and Bun
@@ -69,6 +71,8 @@ beforeEach(() => {
 }, 30_000);
 
 afterEach(async () => {
+  // Bun can start teardown while a timed-out test still owns the store.
+  await stopRewrites?.();
   while (pendingEvidence.size) await Promise.all(pendingEvidence);
   restoreEvidence();
   delete process.env.OPENCODE_MEMORY_DIR;
@@ -122,10 +126,6 @@ describe("supersede racing appends", () => {
     expect(rows).toHaveLength(80);
   }, 30_000);
 
-  // 300 serialized rewrites race 400 reads. Four Windows test workers can
-  // take longer than Bun's default 5s; let the workload finish before teardown
-  // resets the store used by its still-running promises. Keep every read and
-  // row assertion, and leave production lock deadlines unchanged.
   test("a concurrent reader never sees a half-written file", async () => {
     const seeded = await seed(300);
     let observedPartial = 0;
@@ -134,41 +134,76 @@ describe("supersede racing appends", () => {
     const expected = seeded
       .map((ts, i) => `${ts}|seed row ${i} ${"x".repeat(40)}`)
       .sort();
-    const reader = (async () => {
-      for (let i = 0; i < 400; i++) {
-        const lines = await rawLines();
-        reads++;
-        const observed = lines
-          .map((line) => {
-            const row = parseLine(line);
-            return `${row?.ts}|${row?.content}`;
-          })
-          .sort();
-        if (JSON.stringify(observed) !== JSON.stringify(expected))
-          incompleteReads++;
-        const malformed = lines.filter((l) => {
-          const f = parseLine(l);
-          return (
-            !f || typeof f.ts !== "string" || typeof f.content !== "string"
-          );
+    const writeAtomic = publish.writeAtomic;
+    const checkRows = (lines: string[]) => {
+      const observed = lines
+        .map((line) => {
+          const row = parseLine(line);
+          if (typeof row?.ts !== "string" || typeof row.content !== "string")
+            observedPartial++;
+          return `${row?.ts}|${row?.content}`;
+        })
+        .sort();
+      // A parseable prefix (or an empty file) is still data loss.
+      if (JSON.stringify(observed) !== JSON.stringify(expected))
+        incompleteReads++;
+    };
+
+    // Start the reader at publication, after lock acquisition and snapshotting.
+    // Keep it running through the real handover, even on a slow filesystem.
+    let publications = 0;
+    const spy = spyOn(publish, "writeAtomic").mockImplementation(
+      async (file, content, since) => {
+        if (file !== store()) return writeAtomic(file, content, since);
+        publications++;
+        let writing = true;
+        const writer = writeAtomic(file, content, since).finally(() => {
+          writing = false;
         });
-        if (malformed.length) observedPartial++;
-      }
-    })();
-    await Promise.all(
-      seeded.map((ts) =>
-        markSuperseded(ts, {
-          superseded_by: "2026-01-02T00:00:00.000Z",
-          reason: "drift",
-        }),
-      ),
+        const reader = (async () => {
+          for (let i = 0; writing || i < 2; i++) {
+            checkRows(await rawLines());
+            reads++;
+          }
+        })();
+        for (const result of await Promise.allSettled([writer, reader]))
+          if (result.status === "rejected") throw result.reason;
+      },
     );
-    await reader;
-    // A parseable prefix (or an empty file) is still data loss.
-    expect(reads).toBe(400);
-    expect(incompleteReads).toBe(0);
-    expect(observedPartial).toBe(0);
-    expect(await rawLines()).toHaveLength(300);
+    const successor = "2026-01-02T00:00:00.000Z";
+    let stopped = false;
+    const rewrites = (async () => {
+      // One writer avoids spending the last writer's lock budget waiting
+      // for 299 earlier rewrites. The previous test races multiple writers.
+      for (const ts of seeded) {
+        const marked = await markSuperseded(ts, {
+          superseded_by: successor,
+          reason: "drift",
+        });
+        if (stopped) return;
+        expect(marked).toBe(true);
+      }
+      const final = await rawLines();
+      if (stopped) return;
+      checkRows(final);
+      expect(
+        final.every((line) => parseLine(line)?.superseded_by === successor),
+      ).toBe(true);
+      expect(publications).toBe(seeded.length);
+      expect(reads).toBeGreaterThanOrEqual(2 * seeded.length);
+      expect(incompleteReads).toBe(0);
+      expect(observedPartial).toBe(0);
+    })();
+    stopRewrites = async () => {
+      stopped = true;
+      await Promise.allSettled([rewrites]);
+    };
+    try {
+      await rewrites;
+    } finally {
+      spy.mockRestore();
+      stopRewrites = undefined;
+    }
   }, 30_000);
 });
 

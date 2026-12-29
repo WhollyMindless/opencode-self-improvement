@@ -1,4 +1,4 @@
-import { type Memory, targetScore } from "../model/memory.ts";
+import { ISO_TS_RE, type Memory, targetScore } from "../model/memory.ts";
 
 export type TargetResolution =
   | { status: "ok"; target: Memory }
@@ -17,10 +17,13 @@ export function resolveMemoryTarget(
     return last ? { status: "ok", target: last } : { status: "not_found" };
   }
   const q = query.trim().toLowerCase();
+  // A retry by id must reach the successor check even if another row cites it.
+  const idOnly = ISO_TS_RE.test(q.toUpperCase());
   let best: Memory | undefined;
   let bestScore = 0;
   const tied: Memory[] = [];
   for (const m of rows) {
+    if (idOnly && m.ts.toLowerCase() !== q) continue;
     const score = targetScore(m, q);
     if (score > bestScore) {
       best = m;

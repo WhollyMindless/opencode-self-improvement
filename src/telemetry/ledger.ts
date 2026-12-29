@@ -471,7 +471,7 @@ export async function readReads(): Promise<ReadSet[]> {
     if (!f || f.ev !== "memory_used") continue;
     const rows = typeof f.mem === "string" ? parseList(f.mem) : [];
     const terms = typeof f.terms === "string" ? parseList(f.terms) : [];
-    if (rows.length) out.push({ terms, rows });
+    if (rows.length) out.push({ terms, rows, explicit: f.src === "recall" });
   }
   return out;
 }

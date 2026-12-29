@@ -17,6 +17,7 @@ import { loadAll } from "../store/files/load.ts";
 import { redactSecrets } from "../store/secrets.ts";
 import { isActive } from "../store/model/predicates.ts";
 import { isVisibleTo, readerFromSid } from "../store/model/visibility.ts";
+import { fileOwner, portableFiles } from "./files.ts";
 
 // --- export -------------------------------------------------------------------
 
@@ -134,7 +135,8 @@ export async function writeExport(
 }
 
 // Write the ACTIVE store as JSONL — a header line followed by one JSON object
-// per line carrying {ts,type,scope,content,status,tags,issue}. Superseded rows
+// per line carrying {ts,type,scope,content,status,tags,kw,files,issue,repo,repoPath}.
+// Superseded rows
 // are not exported: the export is the live store, and history stays auditable
 // where it lives (the original logfmt files + snapshots). The header is always
 // written, even for an empty store, so "has header" is a format invariant.
@@ -152,6 +154,8 @@ export async function exportMemories(
 ): Promise<ExportResult> {
   const path = await resolveExportTarget(opts.file);
   const reader = readerFromSid(opts.sessionID);
+  const ownsFiles =
+    reader.kind === "repo" ? fileOwner(reader.scope) : undefined;
   let mems = (await loadAll())
     .filter(isActive)
     .filter((m) => isVisibleTo(m, reader));
@@ -180,6 +184,12 @@ export async function exportMemories(
       status: m.status,
       tags: m.tags?.map(redactSecrets),
       kw: m.kw?.map(redactSecrets),
+      files:
+        m.repo &&
+        m.repo !== "global" &&
+        (reader.kind === "admin" || ownsFiles?.(m.repo, m.repoPath))
+          ? portableFiles(m.files)
+          : undefined,
       issue: m.issue === undefined ? m.issue : redactSecrets(m.issue),
       // Origin stamps ride along so a same-repo machine hop can retain them.
       // Import validates them against its current repo before promotion.
@@ -210,7 +220,7 @@ export async function exportMemories(
 // Recognize the export header line (see EXPORT_HEADER). A version NEWER than
 // we understand does NOT grant the frontier exemption — we cannot know what
 // its writer meant (fail closed).
-export function exportHeader(line: string): { version: number } | null {
+export function exportHeader(line: string): { version?: number } | null {
   let row: unknown;
   try {
     row = JSON.parse(line);
@@ -220,5 +230,5 @@ export function exportHeader(line: string): { version: number } | null {
   if (!row || typeof row !== "object" || Array.isArray(row)) return null;
   const r = row as Record<string, unknown>;
   if (r._export !== EXPORT_HEADER) return null;
-  return { version: typeof r.version === "number" ? r.version : 1 };
+  return typeof r.version === "number" ? { version: r.version } : {};
 }

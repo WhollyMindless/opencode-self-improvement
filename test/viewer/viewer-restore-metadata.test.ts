@@ -8,11 +8,19 @@
 // "[via import]" discount. Legacy audit lines without the metadata restore
 // exactly as before — that is the documented fallback.
 import { afterEach, beforeEach, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, readFileSync } from "node:fs";
+import {
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  unlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { deletionsFile } from "../../src/core/config/paths.ts";
 import { resetState } from "../../src/core/state.ts";
+import { formatMemory } from "../../src/inject/format.ts";
+import { selectRelevant } from "../../src/recall/relevant.ts";
 import {
   resetSessionScopes,
   resolveRepo,
@@ -98,6 +106,257 @@ async function seedQuarantinedRow(): Promise<string> {
   });
 }
 
+test("restoring a deleted entry keeps its content without replaying a user quote", async () => {
+  const row = {
+    type: "context",
+    scope: "billing",
+    content: "Invoices round half to even.",
+  };
+  const original = "Please always use bankers rounding on invoices";
+  const ts = await appendMemory({ ...row, original });
+  const [before] = await loadAll();
+  if (!before) throw new Error("Expected the seeded memory");
+  expect(formatMemory(before)).toContain(original);
+
+  const v = await startAdminViewer();
+  const deletion = await post(v, "/api/delete", { ts, reason: "review" });
+  expect(deletion.status).toBe(200);
+  const { snapshot } = await deletion.json();
+  expect(readFileSync(snapshot, "utf8")).toContain(original);
+  expect(readFileSync(deletionsFile(), "utf8")).not.toContain(original);
+  expect(await loadAll()).toHaveLength(0);
+
+  const response = await post(v, "/api/restore-entry", {
+    ...row,
+    ts,
+    original: "A quote supplied by the client",
+  });
+  expect(response.status).toBe(200);
+  const { restored } = await response.json();
+  const after = (await loadAll()).find((m) => m.ts === restored);
+  if (!after) throw new Error("Expected the restored memory");
+  expect(after.original).toBeUndefined();
+  expect(formatMemory(after)).toEndWith(row.content);
+});
+
+test.each(["timestamp", "identity", "changed content"])(
+  "restore checks audited guidance against code only for the original row (%s)",
+  async (mode) => {
+    const store = join(root, "memory");
+    mkdirSync(store, { recursive: true });
+    writeFileSync(join(store, "check.sh"), "exit 0\n");
+    writeFileSync(join(a, "pricing.ts"), "export const TAX_RATE = 0.08;");
+    const row = {
+      type: "context",
+      scope: "billing",
+      content: "The sales tax rate is 8.25%.",
+    };
+    const metadata = {
+      verify: "check.sh",
+      ref: "TAX_RATE",
+      claim: "0.0825",
+      klass: "spec" as const,
+    };
+    const ts = await appendMemory({
+      ...row,
+      ...metadata,
+      tags: ["user-guided"],
+      original: "Private quote fixture",
+    });
+    const v = await startAdminViewer();
+    expect(
+      (await post(v, "/api/delete", { ts, reason: "review" })).status,
+    ).toBe(200);
+    expect(readFileSync(deletionsFile(), "utf8")).not.toContain(
+      "Private quote fixture",
+    );
+    expect((await getData(v)).deleted?.[0]).not.toHaveProperty("verify");
+    const response = await post(v, "/api/restore-entry", {
+      ...row,
+      verify: "client.sh",
+      claim: "0.08",
+      klass: "behavior",
+      ref: "CLIENT",
+      ...(mode === "identity" ? {} : { ts }),
+      ...(mode === "changed content" ? { content: "Different guidance." } : {}),
+    });
+    expect(response.status).toBe(200);
+    const restored = (await loadAll()).filter(isActive).at(-1)!;
+    if (mode === "changed content") {
+      for (const field of Object.keys(metadata))
+        expect(restored[field as keyof Memory]).toBeUndefined();
+      return;
+    }
+    expect(restored).toMatchObject(metadata);
+    const selection = await selectRelevant(
+      "Repair deployment",
+      3,
+      [restored],
+      undefined,
+      undefined,
+      { guidedCap: 3, conflictCheck: true, repoDir: a },
+    );
+    expect(selection.block).toContain("CONFLICT (TAX_RATE)");
+  },
+);
+
+test("changed prose keeps quarantine but cannot inherit a numeric verdict", async () => {
+  const row = { type: "context", scope: "billing", content: "Rate is 8%." };
+  const ts = await appendMemory({
+    ...row,
+    tags: ["auto-capture", "code-checked", "quarantine"],
+  });
+  const v = await startAdminViewer();
+  expect((await post(v, "/api/delete", { ts, reason: "review" })).status).toBe(
+    200,
+  );
+  expect(readFileSync(deletionsFile(), "utf8")).toContain("code-checked");
+  expect(
+    (
+      await post(v, "/api/restore-entry", {
+        ...row,
+        ts,
+        content: "Rate is 7%.",
+      })
+    ).status,
+  ).toBe(200);
+  const restored = (await loadAll()).filter(isActive).at(-1)!;
+  expect(restored.tags).toEqual(["auto-capture", "quarantine"]);
+  expect(isInjectable(restored)).toBe(false);
+});
+
+test.each(["missing", "unknown"])(
+  "ambiguous prose with %s timestamp cannot borrow a claim",
+  async (kind) => {
+    const row = {
+      type: "context",
+      scope: "billing",
+      content: "Use the configured tax rate.",
+    };
+    const v = await startAdminViewer();
+    for (const claim of ["0.07", "0.08"]) {
+      const ts = await appendMemory({
+        ...row,
+        ref: "TAX_RATE",
+        klass: "spec",
+        claim,
+        tags: ["auto-capture", "code-checked"],
+      });
+      expect(
+        (await post(v, "/api/delete", { ts, reason: "review" })).status,
+      ).toBe(200);
+    }
+    expect(
+      (
+        await post(v, "/api/restore-entry", {
+          ...row,
+          ...(kind === "unknown" ? { ts: "2000-01-01T00:00:00.000Z" } : {}),
+        })
+      ).status,
+    ).toBe(200);
+    const restored = (await loadAll()).filter(isActive).at(-1)!;
+    expect(restored.tags).toEqual(["auto-capture"]);
+    expect(restored.ref).toBeUndefined();
+    expect(restored.claim).toBeUndefined();
+    expect(restored.klass).toBeUndefined();
+  },
+);
+
+test.each(["timestamp", "identity"])(
+  "redacted legacy content cannot inherit a verdict by %s",
+  async (mode) => {
+    const token = "ghp_" + "x".repeat(36);
+    const row = {
+      type: "context",
+      scope: "billing",
+      content: "The rate was 8% with " + token,
+    };
+    const ts = "2026-11-03T00:00:00.000Z";
+    await logDeletion(
+      {
+        ...row,
+        ts,
+        tags: ["auto-capture", "code-checked"],
+        ref: "TAX_RATE",
+        claim: "0.08",
+        klass: "spec",
+        index: 0,
+        file: "legacy",
+      } as Memory,
+      "legacy",
+    );
+    const v = await startAdminViewer();
+    expect(
+      (
+        await post(v, "/api/restore-entry", {
+          ...row,
+          ...(mode === "timestamp" ? { ts } : {}),
+        })
+      ).status,
+    ).toBe(200);
+    const restored = (await loadAll()).filter(isActive).at(-1)!;
+    expect(restored.content).not.toContain(token);
+    expect(restored.tags).toEqual(["auto-capture"]);
+    expect(restored.claim).toBeUndefined();
+    expect(restored.ref).toBeUndefined();
+  },
+);
+
+test("an edit and a deletion of the same original are one restore identity", async () => {
+  const row = { type: "context", scope: "billing", content: "Rate is 8%." };
+  const ts = await appendMemory({
+    ...row,
+    ref: "TAX_RATE",
+    klass: "spec",
+    claim: "0.08",
+  });
+  const v = await startAdminViewer();
+  expect(
+    (
+      await post(v, "/api/edit", {
+        ...row,
+        ts,
+        content: "New rate.",
+        reason: "correct rate",
+      })
+    ).status,
+  ).toBe(200);
+  expect(
+    (await post(v, "/api/delete", { ts, reason: "remove original" })).status,
+  ).toBe(200);
+  expect((await post(v, "/api/restore-entry", row)).status).toBe(200);
+  expect((await loadAll()).filter(isActive).at(-1)).toMatchObject({
+    ...row,
+    ref: "TAX_RATE",
+    klass: "spec",
+    claim: "0.08",
+  });
+});
+
+test("restoring after certificate removal cannot inherit a verification marker", async () => {
+  const store = join(root, "memory");
+  mkdirSync(store, { recursive: true });
+  const certificate = join(store, "check.sh");
+  writeFileSync(certificate, "exit 0\n");
+  const row = { type: "context", scope: "billing", content: "Check the rate." };
+  const ts = await appendMemory({
+    ...row,
+    tags: ["auto-capture", "code-checked"],
+    verify: "check.sh",
+  });
+  const v = await startAdminViewer();
+  expect((await post(v, "/api/delete", { ts, reason: "review" })).status).toBe(
+    200,
+  );
+  unlinkSync(certificate);
+  expect((await post(v, "/api/restore-entry", { ...row, ts })).status).toBe(
+    200,
+  );
+  const restored = (await loadAll()).filter(isActive).at(-1)!;
+  expect(restored.verify).toBeUndefined();
+  expect(restored.tags).toEqual(["auto-capture"]);
+});
+
 test("viewer delete audit preserves tags, keywords, issue and status", async () => {
   const ts = await seedQuarantinedRow();
   const v = await startAdminViewer();
@@ -121,6 +380,9 @@ test("memory_forget audit (logDeletion) preserves tags, keywords, issue and stat
       type: "context",
       scope: "customer",
       content: "Forgotten row.",
+      claim: "ghp_" + "x".repeat(36),
+      original: "Private quote fixture",
+      verify: "check.sh",
       issue: "SEC-05",
       tags: ["quarantine"],
       kw: ["leak"],
@@ -132,6 +394,9 @@ test("memory_forget audit (logDeletion) preserves tags, keywords, issue and stat
   );
   const audit = readFileSync(deletionsFile(), "utf8");
   expect(audit).toContain("tags=quarantine");
+  expect(audit).toContain("verify=check.sh");
+  expect(audit).not.toContain("claim=");
+  expect(audit).not.toContain("Private quote fixture");
   expect(audit).toContain("kw=leak");
   expect(audit).toContain("issue=SEC-05");
   expect(audit).toContain("status=settled");
@@ -324,7 +589,7 @@ test("restore-entry without ts and without any audit record keeps the legacy cli
   expect(restored.repoPath).toBe(scopeB.path);
 });
 
-test("deleted-entry UI renders the quarantine badge in the row and the restore round trip carries ts", () => {
+function viewerPage() {
   // F1: assert the RENDERED row markup, not source strings — a badge that is
   // constructed but never interpolated into the row fails here. Same DOM-stub
   // harness as test/store/quarantine.test.ts: eval the shipped scripts, render a
@@ -358,6 +623,37 @@ test("deleted-entry UI renders the quarantine badge in the row and the restore r
     "document",
     `${scripts}\nreturn (data) => { DATA = data; render(); };`,
   )(doc);
+  return { node, renderRows };
+}
+
+test("only current rows offer Edit, including when history is visible", () => {
+  const { node, renderRows } = viewerPage();
+  const current = {
+    ts: "2026-11-04T00:00:00.000Z",
+    type: "pattern",
+    scope: "viewer",
+    content: "current",
+  };
+  const old = {
+    ...current,
+    ts: "2026-11-03T00:00:00.000Z",
+    content: "old",
+    superseded_by: current.ts,
+  };
+  for (const filter of ["all", "superseded"]) {
+    node("fStatus").value = filter;
+    renderRows({ memories: [old, current], blocked: [], deleted: [] });
+    const html = node("rows").innerHTML;
+    expect(html).toContain("status-superseded");
+    expect(html).not.toContain(`data-action="edit" data-ts="${old.ts}"`);
+    expect(html.includes(`data-action="edit" data-ts="${current.ts}"`)).toBe(
+      filter === "all",
+    );
+  }
+});
+
+test("deleted-entry UI renders the quarantine badge in the row and the restore round trip carries ts", () => {
+  const { node, renderRows } = viewerPage();
   node("fStatus").value = "deleted";
   renderRows({
     memories: [],
