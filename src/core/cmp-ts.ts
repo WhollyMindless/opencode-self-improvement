@@ -1,11 +1,9 @@
-// cmp-ts — split from src/inject.ts. Declaration bodies are unchanged.
-
 // Numeric compare, with the string compare kept as fallback for non-dates
 // (the ledger hands "" when a row was never used). ISO strings agree with
 // Date.parse only while the FORMAT agrees: a legacy second-precision stamp
 // ("…:01Z") and a millisecond stamp ("…:01.000Z") for the same instant order
 // wrong as strings, which would silently mis-rank the recency tie-break.
-// Exported for consolidate.ts — cluster ordering must not disagree with the
+// Cluster ordering in src/consolidate/propose.ts must agree with the
 // ranking it is merging.
 export function cmpTs(a: string, b: string): number {
   const na = Date.parse(a);

@@ -1,5 +1,5 @@
-// Snapshot/rollback (/undo analog). Snapshots are written by memory.ts before
-// any mutation; restore copies one back over its original file.
+// Operations such as prune save a copy with src/store/files/snapshots.ts
+// before changing a file. A force restore also saves the current file.
 //
 // Daily logfmt files are SHARED across concurrent sessions, so a naive
 // whole-file write can silently clobber rows another session appended after
@@ -22,7 +22,7 @@
 // visibility, not ownership: GLOBAL rows (repo=global, or legacy unstamped)
 // are visible to every reader, so every repository's rollback treats them as
 // its own — a force restore may drop a global line appended after the
-// snapshot (pinned in test/undo-ownership). That is "act on exactly
+// snapshot (pinned in test/store/undo-ownership.test.ts). That is "act on exactly
 // what you may read", the same rule memory_forget applies to global scope.
 // Admin readers (the viewer, out-of-plugin maintenance) keep the whole-file
 // restore exactly as it was.
@@ -133,7 +133,7 @@ function rows(text: string): string[] {
   return text.split("\n").filter((l) => l.trim());
 }
 
-// isWithin comes from src/containment.ts: the snapshot restore below and the
+// isWithin comes from src/store/containment.ts: the snapshot restore below and the
 // export/import destinations are the same boundary and must not drift.
 async function resolveSnapshot(
   snapshot: string,
@@ -280,7 +280,7 @@ async function restoreResolvedSnapshot(
       // with the read, after any writer ahead of us has published.
       await validateRestoreTarget(realTarget, snap.original);
       // Identity before the first read of `target` here: everything published
-      // below derives from what this read sees (logfmt.ts handoverRename).
+      // below derives from what this read sees (handoverRename in src/core/logfmt/publish.ts).
       const since = await fileIdentity(target);
       let current: string | undefined;
       try {
@@ -335,11 +335,9 @@ async function restoreResolvedSnapshot(
         else if (s !== l) concurrentChanged.push(k);
       }
 
-      // CHECK keeps its documented conservatism ( control): ANY divergence
-      // of the shared file — including other repositories' rows, which FORCE
-      // and MERGE now provably leave untouched — refuses until the caller picks
-      // a mode deliberately. The refusal is a "the file moved, say again on
-      // purpose" gate, not a clobber prediction.
+      // CHECK refuses a restore when it finds added or changed rows,
+      // even in other repositories. FORCE and MERGE preserve those
+      // other repositories' rows.
       if (mode === "check") {
         const snapAll = new Map(rawSnapLines.map((l) => [rowKey(l), l]));
         for (const l of curForeign) {

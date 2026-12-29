@@ -1,9 +1,10 @@
-// Per-setup injection epochs. Host event parsing and identity binding stay in
-// index.ts; this module owns frozen bytes, refresh decisions, and their status.
+// Host events arrive through src/runtime/events.ts. For each setup,
+// this module owns frozen bytes, refresh decisions, and their status.
 
 import { callsFor } from "../capture/triggers.ts";
 import { SESSION_CAP, SessionLru } from "../core/lru.ts";
 import { authoredFor } from "../core/state.ts";
+import { isNamedSid, sessionBindingToken } from "../identity/repokey.ts";
 import {
   durableHeaders,
   isUserGuided,
@@ -29,6 +30,7 @@ import {
   contentHash,
   type EvidenceContext,
   record,
+  recordBestEffort,
 } from "../telemetry/record.ts";
 import {
   attributeSession,
@@ -247,11 +249,11 @@ export function createInjectionEpochs({
        * the prompt, and are accounted as prompt moves.
        */
       factsGen: number;
+      factCount: number;
       /**
-       * Rows THIS session had already authored when these bytes were rendered
-       *. The riding-bytes test subtracts everything authored after this
-       * snapshot; if what remains renders identically, the whole difference is
-       * the session's own additions and the bytes keep riding.
+       * Rows this session had already authored when these bytes were rendered.
+       * If excluding later additions by this session restores the same bytes,
+       * the session can keep using its frozen context.
        */
       ownRows: Set<string>;
       ridingRows: Set<string>;
@@ -400,16 +402,17 @@ export function createInjectionEpochs({
   // header or split the block across lines, and its key IS the rendered line.
   const renderFacts = (
     sid: string | undefined,
-  ): { section: string; gen: number } => {
+  ): { section: string; gen: number; count: number } => {
     const lane = sid === undefined ? undefined : sessionFacts.get(sid);
-    if (!lane) return { section: "", gen: 0 };
-    if (!lane.facts.size) return { section: "", gen: lane.gen };
+    if (!lane?.facts.size)
+      return { section: "", gen: lane?.gen ?? 0, count: 0 };
     return {
       section: [
         SESSION_FACTS_HEADER,
         ...[...lane.facts.values()].map((f) => `- ${f}`),
       ].join("\n"),
       gen: lane.gen,
+      count: lane.facts.size,
     };
   };
   // Render the complete memory section for one request: the standing digest
@@ -431,6 +434,7 @@ export function createInjectionEpochs({
     block: string;
     coreBlock: string;
     factsGen: number;
+    factCount: number;
     prefix: string;
     rode: Memory[];
     refs: MemoryRefs;
@@ -453,7 +457,7 @@ export function createInjectionEpochs({
     // The guided cap rides user-stated rows ahead of the lexical picks;
     // the char budget below still bounds the whole block. The conflict check
     // reads the session's OWN repo directory (its reader's scope) — never an
-    // ambient one (the rule applies to code reads too).
+    // ambient one.
     const reader = readerFromSid(sid);
     const sel = await selectRelevant(
       prompt,
@@ -502,7 +506,7 @@ export function createInjectionEpochs({
     const prefix = parts.join("\u0000");
     // Ledger terms/identities belong to the stored rows, but coverage refs
     // must describe only the text the model actually received.
-    // Stage telemetry (mystery 2): split the hint channel's journey into the
+    // Stage telemetry: split the hint channel's journey into the
     // three links a miss can die at — visible in the store (guidedSeen),
     // selected into the block (guidedIds), survived the budget (guidedRodeIds)
     // — so an L6h wire miss joins to exactly one cause from the evidence log.
@@ -515,6 +519,7 @@ export function createInjectionEpochs({
       block,
       coreBlock,
       factsGen: facts.gen,
+      factCount: facts.count,
       prefix,
       rode,
       refs: deriveMemoryRefs(rode.map((m) => sel.rendered.get(m) ?? m)),
@@ -618,6 +623,7 @@ export function createInjectionEpochs({
         holdsCorrection: false,
         coreBlock: built.coreBlock,
         factsGen: built.factsGen,
+        factCount: built.factCount,
       });
       return;
     }
@@ -758,6 +764,7 @@ export function createInjectionEpochs({
               block: back.block,
               coreBlock: back.coreBlock,
               factsGen: back.factsGen,
+              factCount: back.factCount,
             });
             if (moved) await accountBlockMove(sid, back, evidenceContext);
             return;
@@ -819,6 +826,7 @@ export function createInjectionEpochs({
             block: next.block,
             coreBlock: next.coreBlock,
             factsGen: next.factsGen,
+            factCount: next.factCount,
           });
           if (selected) {
             await noteHits(sid, next.rode, prompt);
@@ -868,6 +876,7 @@ export function createInjectionEpochs({
       block: built.block,
       coreBlock: built.coreBlock,
       factsGen: built.factsGen,
+      factCount: built.factCount,
       prefix: built.prefix,
       ownRows: new Set(
         mems.filter((m) => authoredFor(sid).has(m.ts)).map((m) => m.ts),
@@ -891,7 +900,7 @@ export function createInjectionEpochs({
         session: sid,
         reason,
         chars: built.block.length,
-        // Hint-channel attribution (mystery 2): a wire miss is one grep away.
+        // Hint-channel attribution: a wire miss is one grep away.
         // guidedSeen=0 -> capture never wrote the row. guidedSeen>0 with the
         // id absent from `guided` -> the cap (newest-first, 3) dropped it.
         // In `guided` but absent from `guidedRode` -> the budget inside
@@ -924,7 +933,7 @@ export function createInjectionEpochs({
       st.lastInvalidation = { at, reason };
     }
     if (storeMoved) st.storeMoves++;
-    // Status hand-off for the terminal panel (src/tui.tsx) and any
+    // Status hand-off for the terminal panel (src/adapters/opencode/tui/panel.tsx) and any
     // out-of-process surface. Best-effort; never breaks injection.
     await flushStatus(sid);
   };
@@ -1027,7 +1036,10 @@ export function createInjectionEpochs({
     push: (text: string) => void,
     includeKnowledge = true,
     digestOnly = false,
-  ): Promise<(text: string) => boolean> => {
+  ) => {
+    const evidence = isNamedSid(sid) ? captureEvidenceContext(sid) : undefined;
+    const binding = sid ? sessionBindingToken(sid) : undefined;
+    const requestTurn = sid ? latestPrompt.get(sid) : undefined;
     const channel = includeKnowledge ? "system" : "user";
     const previousChannel = sid ? knowledgeChannels.get(sid) : undefined;
     if (sid) knowledgeChannels.set(sid, channel);
@@ -1092,8 +1104,52 @@ export function createInjectionEpochs({
       if (knowledge) st.cumChars += knowledge.length;
       else if (ep) st.abstained++;
     }
+    // Each successful handoff describes only this request's frozen block.
+    // Equal IDs and sizes can hide edits, and a lost write must not suppress
+    // evidence on the next request. Never reconstruct IDs from live rows.
+    let confirmed = false;
+    const confirmFor = (snapshot: typeof ep) => async (block: string) => {
+      if (!evidence || confirmed || block !== (snapshot?.block ?? "")) return;
+      confirmed = true;
+      await recordBestEffort(
+        "relevance_delivered",
+        {
+          session: sid,
+          channel,
+          mode: !snapshot ? "digest_only" : block ? "block" : "empty",
+          ids: snapshot ? [...snapshot.ridingRows].join(",") : "",
+          utf8Bytes: Buffer.byteLength(block, "utf8"),
+          sessionFacts: snapshot?.factCount ?? 0,
+        },
+        false,
+        sid,
+        evidence,
+      );
+    };
+    // Message delivery can still be suppressed or fail in the adapter.
+    if (includeKnowledge) await confirmFor(ep)(knowledge ?? "");
     if (sid && previousChannel !== channel) await flushStatus(sid);
-    return relevanceCheck(sid, visible);
+    // Another request can refresh the same prompt during the status write.
+    // Read the outgoing message and its receipt together at handoff.
+    const message = () => {
+      // A later turn or workspace must never supply bytes to this request,
+      // even for hosts that omit promptText. A same-turn refresh is fine.
+      if (
+        sid &&
+        (latestPrompt.get(sid) !== requestTurn ||
+          sessionBindingToken(sid) !== binding)
+      )
+        return undefined;
+      const snapshot = ep && sid ? epoch.get(sid) : undefined;
+      return {
+        relevance: snapshot?.block ?? "",
+        confirmRelevance: confirmFor(snapshot),
+      };
+    };
+    return {
+      isRelevanceLive: relevanceCheck(sid, visible),
+      message: includeKnowledge ? undefined : message,
+    };
   };
 
   return {
@@ -1166,12 +1222,9 @@ export function createInjectionEpochs({
         typeof sid === "string" && epoch.get(sid)?.reason === "store_changed"
       );
     },
-    // Fix A (FINDINGS 2026-11-08 §4b): a guided row promoted AFTER a session
-    // froze its bytes could never enter the hint lane — the bench's run 5
-    // lost the lane to a capture that landed 9 minutes into pass 2, and the
-    // epoch only moves on a request that happens to notice. Recompute every
-    // tracked epoch on guided promotion so the NEXT request of every session
-    // carries the row and the epoch_recompute line records it. Bounded:
+    // A new guided row can arrive after a session freezes its context.
+    // Refresh every tracked epoch so the next request can include the
+    // row. The refresh records the change in epoch_recompute. This is bounded because
     // guided rows are rare (cap 3), the refresh pre-check early-returns for
     // any session whose visible rows did not move, and an untracked session
     // is a map miss.

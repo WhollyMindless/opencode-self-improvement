@@ -31,7 +31,7 @@ export async function stampRow(
     async () => {
       // Identity BEFORE the read: it pins the state `lines` was derived from,
       // so writeAtomic can refuse to publish if anything moved the file
-      // meanwhile (Windows retry path — see logfmt.ts handoverRename).
+      // meanwhile (Windows retry path — see handoverRename in src/core/logfmt/publish.ts).
       const since = await fileIdentity(file);
       const lines = await readLines(file);
       const idx = lines.findIndex((l) => {

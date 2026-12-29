@@ -1,8 +1,6 @@
-// budgets — split from src/config.ts. Declaration bodies are unchanged.
-
 // Character budget for the injected "Relevant durable memory" block (the
 // cache-safe epoch injection). Overridable via OPENCODE_MEMORY_INJECT_BUDGET
-// (plugin options take precedence — see src/index.ts); falls back to 1200 on
+// (plugin options take precedence — see src/runtime/setup.ts); falls back to 1200 on
 // missing or invalid values.
 export function injectBudget(): number {
   const raw = process.env.OPENCODE_MEMORY_INJECT_BUDGET;

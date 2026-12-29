@@ -3,7 +3,7 @@
 // plugin). Runs in the terminal process, beside the host's OpenTUI renderer:
 // a one-line footer badge (what is in my context + is the cache healthy), a
 // /memory session panel, and toasts when a write gets blocked. All data comes
-// from the per-session status hand-off the server plugin writes (src/status.ts)
+// from the per-session status hand-off the server plugin writes (src/status/write.ts)
 // plus the evidence log — plain file reads, no model, no network. The badge
 // reads ONLY its own session's file: a missing file renders "mem -" rather
 // than another session's epoch. Against a REMOTE server the panel reports that

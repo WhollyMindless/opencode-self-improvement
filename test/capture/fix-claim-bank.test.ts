@@ -462,9 +462,6 @@ describe("fix-claim bank — capture path, verdict per attestation", () => {
   });
 
   test("runner-checked — a cat whose filename carries a gate word is not a verification run", async () => {
-    // triggers.ts matches /vitest/ anywhere in the text, so `cat
-    // vitest.config.ts` carries gateCheck without running a test;
-    // attestation checks the INVOKED runner, not the flag alone.
     await capture(
       "fc-vitest-file",
       [

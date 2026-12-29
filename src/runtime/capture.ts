@@ -115,16 +115,15 @@ interface CaptureDependencies {
   gateContext: (sid?: string) => GateContext;
   guarded: typeof Guarded;
   /**
-   * Fix A (FINDINGS 2026-11-08 §4b): called after a guided row is promoted,
-   * so every tracked session recomputes its epoch and the NEXT request of
-   * each session carries the row. Absent (or failing) changes nothing: the
-   * row is stored either way and a later request re-reads the store.
+   * Called after a guided promotion so each tracked session can include
+   * the row on its next request. If the callback is missing or fails,
+   * the row stays stored and a later request reads the store again.
    */
   onGuidedPromoted?: (sid: string) => void | Promise<void>;
 }
 
 // Tag on store rows captured by the COMPACTION trigger. Rows keep
-// the shared "auto-capture" provenance tag (src/inject.ts renders it) and add
+// the shared "auto-capture" provenance tag (src/inject/format.ts renders it) and add
 // this one so decay/status can tell which trigger wrote them — the same
 // distinction the auto_capture_compaction_* evidence lines carry.
 const CAPTURE_COMPACT_TAG = "auto_capture_compaction";
@@ -160,7 +159,7 @@ async function knownRowsFor(reader: Reader): Promise<string> {
 // Auto-capture cooldown, shared by EVERY setup() registration: setup
 // runs for more than one location, and per-closure cooldown maps made those
 // registrations strangers - one compaction could pay for two model calls on
-// one transcript. Same module-level shape as `turns` in src/lock.ts; the key
+// one transcript. Same module-level shape as `turns` in src/store/lock.ts; the key
 // names the trigger, so measuring one trigger is still not confounded by the
 // other having fired moments ago. The turn-cadence trigger below is the
 // third consumer of this rule: setupMemory may run more than once per
@@ -388,8 +387,7 @@ export function configureAutoCapture(
         ? toCaptureGenerateOptions(samplingParse.sampling)
         : undefined;
     const captureMax = Number(options.captureMax) || 3;
-    // Deterministic guided-candidate pre-pass (POC): default OFF, the bench
-    // picks the default-on arm (FINDINGS 2026-11-08 §4.4).
+    // Require explicit opt-in before rules can mark candidates as guided.
     const guidedRules = options.captureGuidedRules === true;
     const captureOnCompact = options.captureOnCompact !== false;
     // two cost levers, both OFF by default until the benchmark says which
@@ -1068,8 +1066,8 @@ export function configureAutoCapture(
           ? buildAttestedCommands(session(sid).calls)
           : undefined;
         // Hoisted so its length can be billed below.
-        // Redact the COMPLETE transcript, THEN apply the character budget
-        //. Cropping first can start the window INSIDE a credential:
+        // Redact the complete transcript before applying the character budget.
+        // Cropping first can start the window inside a credential:
         // a PEM body whose BEGIN marker fell off, or a token whose prefix
         // fell off, matches no pattern — buildCapturePrompt's own scrub
         // (kept, defense in depth) cannot recognize a fragment.
@@ -1173,15 +1171,12 @@ export function configureAutoCapture(
         // (`Draft [analysis].` closes and decodes to nothing).
         let { candidates, decoded } = parseCandidatesDecoded(text, captureMax);
         let writeFailed = false;
-        // Deterministic guided pre-pass (POC, FINDINGS 2026-11-08 §4, option
-        // `captureGuidedRules`): the user's own lines decide what is guided —
-        // the model phrases it but cannot veto it, and a quote the user never
-        // wrote is refused at the write boundary (retriable, not silent).
-        // The scanned text is the structured USER turns and nothing else
-        // assistant output never enters the haystack, so a stored
-        // quote can only be what the user said. Filtering rendered lines by a
-        // `user:` prefix did not do this — it accepted a `user:` label quoted
-        // INSIDE an assistant message as provenance.
+        // With captureGuidedRules, the user's own lines decide what is guided.
+        // The model can phrase the row but cannot veto it. The write boundary
+        // rejects invented quotes and allows a retry.
+        // Scan only structured user turns so assistant output cannot supply a
+        // quote. An assistant can quote a line beginning with `user:`, so
+        // matching that prefix in rendered text cannot prove authorship.
         if (guidedRules) {
           const ruleUserText = redactSecrets(userTurns);
           if (!ruleUserText.trim()) {
@@ -1419,7 +1414,7 @@ export function configureAutoCapture(
                           : "absent",
                   }
                 : {}),
-              // Stage telemetry (mystery 2): the row's identity and guided
+              // Stage telemetry: the row's identity and guided
               // standing at the moment of storage, so a later L6h miss can be
               // joined to the exact row that did or did not enter the hint
               // channel, and to whether its verbatim quote survived the
@@ -1432,12 +1427,10 @@ export function configureAutoCapture(
             sid,
             captureGate.evidenceContext,
           );
-          // Fix A (FINDINGS 2026-11-08 §4b): a guided row promoted after a
-          // session froze its bytes could never enter the hint lane (bench
-          // run 5: capture landed 9 min into pass 2, epoch never moved).
-          // Recompute every tracked epoch now, so the next request of each
-          // session carries the row. Fail-soft: the row is stored either way,
-          // and a later request re-reads the store on its own.
+          // A session may have frozen its context before this promotion.
+          // Refresh tracked sessions now so the row can appear on their next
+          // request. If refresh fails, the row is already stored and a later
+          // request can load it.
           if (c.guided && outcome.action === "promoted" && onGuidedPromoted) {
             try {
               await onGuidedPromoted(sid);

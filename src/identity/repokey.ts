@@ -360,11 +360,9 @@ export function repoScopeFor(sid?: string): RepoScope | null {
   return current;
 }
 
-// The scope of a session bound from the event stream / session-row API, with
-// NO module-scope fallback. Read paths that carry a caller's session identity
-// resolve through this: an unbound session must fail closed to global rows
-//, never inherit a module scope that belongs to another workspace (or
-// is null, which the ambient reader has always read as "everything").
+// Use only the binding from the event stream or session API.
+// An unbound session can read only global rows. Falling back to module
+// scope could expose another workspace or, for a null scope, every row.
 export function sessionScope(sid?: unknown): RepoScope | undefined {
   if (!isNamedSid(sid)) return undefined;
   return bindingFor(sid)?.scope;

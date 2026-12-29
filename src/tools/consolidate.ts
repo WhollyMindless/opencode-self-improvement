@@ -1,6 +1,4 @@
-// The memory_consolidate tool, extracted from index.ts. Schema, description
-// and handler are byte-identical to the pre-split source; closure access arrives
-// through ToolDeps.
+// memory_consolidate receives its setup dependencies through ToolDeps.
 import type { ToolRegister } from "./deps.ts";
 import { proposeConsolidations } from "../consolidate/propose.ts";
 import { renderProposals } from "../consolidate/render.ts";

@@ -1,6 +1,6 @@
-// Contradiction surface (POC, bench FINDINGS §4). A user-guided row may
-// declare ref (the code symbol its value is about), claim (the user's value)
-// and klass (who holds authority). At render time the plugin reads the code —
+// A user-guided row may declare ref (the code symbol its value is about),
+// claim (the user's value) and klass (who holds authority).
+// At render time the plugin reads the code —
 // bounded, deterministic, NO model call — and a collision renders ONE flagged
 // CONFLICT line whose Action is fixed by the class: behavior class trusts the
 // code, spec class fixes it. Measured twice: a wrong

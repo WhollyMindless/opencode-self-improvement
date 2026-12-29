@@ -1,4 +1,3 @@
-// append — split from src/memory.ts. Declaration bodies are unchanged.
 import { statSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { isAbsolute, join } from "node:path";
@@ -44,7 +43,7 @@ export interface AppendMemoryInput {
   claim?: string;
   klass?: "spec" | "behavior";
   /**
-   * Verbatim user utterance behind a guided row (see model/memory.ts).
+   * Verbatim user utterance behind a guided row (see src/store/model/memory.ts).
    * Normalised by appendMemory; junk drops the field only.
    */
   original?: string;
@@ -57,12 +56,12 @@ export interface AppendMemoryInput {
    */
   verify?: string;
   // "global" for explicit cross-project writes; imports may carry a validated
-  // same-repo origin stamp (see portable.ts). Any missing value is resolved by
+  // same-repo origin stamp (see src/portable/import.ts). Any missing value is resolved by
   // appendMemory against the live repo scope.
   repo?: string;
   repoPath?: string;
   // Which session the write belongs to, when the caller knows it (the gate
-  // threads it from GateContext,). Preferred over the ambient current.
+  // threads it from GateContext). Preferred over the ambient current.
   sessionID?: string;
 }
 
@@ -111,7 +110,7 @@ export class UnresolvedWriterError extends Error {
 // (recall/verify.ts) and never trusts that a writer validated.
 const MAX_VERIFY_CHARS = 256;
 
-function normalizeVerify(verify: unknown): string | undefined {
+export function normalizeVerify(verify: unknown): string | undefined {
   if (typeof verify !== "string") return undefined;
   const v = verify.trim();
   if (!v || v.length > MAX_VERIFY_CHARS) return undefined;
@@ -209,8 +208,8 @@ export async function appendMemory(
     // entirely. Unnamed writers (tools, viewer, restore) keep the
     // ambient binding.
     //
-    // A NAMED session that never resolved a repository is not an unnamed one
-    // falling back to the module scope stamped its rows into whatever
+    // A NAMED session that never resolved a repository is not an unnamed one.
+    // Falling back to the module scope stamped its rows into whatever
     // workspace set up last, and with no module scope at all it stamped nothing
     // — which every reader calls global. Both outcomes publish private content
     // somewhere its owner can no longer see it, so the store refuses the write
@@ -226,7 +225,7 @@ export async function appendMemory(
   }
   // The day file is chosen before the lock because it IS the lock key. A
   // colliding ts is bumped inside that lock, and the bump can cross UTC midnight
-  // — which made more than cosmetic: a supersede addresses a row by the day
+  // and change the lock key. A supersede addresses a row by the day
   // its own ts names, so a row filed under another day is a second, unreachable
   // address for the same identity (two files can then hold the same ts). So when
   // the bumped ts leaves the day, hand the row to the file it names and take that

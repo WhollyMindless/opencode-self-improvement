@@ -1,4 +1,3 @@
-// decay — split from src/portable.ts. Declaration bodies are unchanged.
 import { cmpTs } from "../core/cmp-ts.ts";
 import { loadAll } from "../store/files/load.ts";
 import { type Memory } from "../store/model/memory.ts";
