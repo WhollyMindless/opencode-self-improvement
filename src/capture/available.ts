@@ -1,15 +1,8 @@
 // capture spends its budget on facts the next session cannot obtain any
 // other way.
 //
-// Measured (FINDINGS 2026-11-10, base3 vs base4): reuse does not pay — six pairs,
-// every arm 6/6, median L2/L0 0.98x — while transport does: an empty store 0/5,
-// the same store seeded 5/5. The difference is not "interesting" and not
-// "durable". It is whether the next session could get the fact by itself. Capture
-// had no notion of that question, and at roughly a third of a session's own
-// generation a row that changes nothing is not free.
-//
-// Two availability questions are answerable by a CODE PATH, with no prompt and no
-// model call, which is what criterion 1 demands:
+// Repeating locally available facts costs model output without helping
+// the next session. Check these two sources without a model call.
 //
 //   1. Is this text already in the working tree? A row that restates a tracked
 //      file is readable there by the next session.
@@ -78,7 +71,7 @@ export type AvailabilityVerdict = {
 // nothing but these is a MENTION, and a mention is what the manifest already
 // declares. Everything else is a claim, however short it is — `never` is five
 // characters and it is the entire fact: a length
-// cutoff drops `Never` and refuses the prohibition).
+// cutoff drops `Never` and refuses the prohibition.
 //
 // This is a whitelist for FILLER, which is the only direction a word list can
 // safely go: a word left off it is read as a claim and the row is kept. The
@@ -1136,10 +1129,10 @@ export function availabilityIndex(
       if (needed.length === 0) needed.push(whole);
       // Evidence mirror of `whole` and of its claims, scrubbed WHILE THE
       // TEXT STILL HAS ITS CASE. `norm()` lowercases, and the prefix scrubber in
-      // store/secrets.ts matches `AKIA[A-Z0-9]{16}` case-sensitively, so a span
+      // src/store/secrets.ts matches `AKIA[A-Z0-9]{16}` case-sensitively, so a span
       // normalised before scrubbing keeps a fully recoverable access key: the
-      // logged `akia1234567890abcdef` uppercases straight back to the secret
-      //. Redacting `avail.matched` later cannot recover what
+      // logged `akia1234567890abcdef` uppercases straight back to the secret.
+      // Redacting `avail.matched` later cannot recover what
       // normalisation already destroyed, so this is the only place it can be
       // done. Verdict logic reads `needed`, never these. The refusal cites
       // EVERY claim it credited, so the audit line can replay the decision

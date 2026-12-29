@@ -1,10 +1,10 @@
 // Row-vs-row numeric conflict: a correction must retire the row it
 // corrects IN THE DATA, not only in its wording.
 //
-// R3 (`results-stale-x5/`, values 2150 → 1900) showed the store keeping BOTH
+// A correction from 2150 to 1900 left the store holding both
 // values, the correction winning only because a language model happened to
 // write "this supersedes the earlier 2150 bps figure" and retrieval happened
-// to prefer it. R3c narrowed the real exposure: with a 30-day gap the newer
+// to prefer it. With a 30-day gap the newer
 // row wins 10/10 either order; the failure is the same-instant tie (3/10) and
 // any retrieval that surfaces the stale row alone. GATE-3 rivalry never fires
 // here because it only competes `decision`/`preference` rows, and corrections
@@ -35,7 +35,8 @@
 //      open: tenants, regions, editions, customers). Same-context is now
 //      ESTABLISHED, not looked up: a difference the words cannot explain is
 //      a difference in the fact. Retirement requires the correction to be
-//      the only thing that changed; anything coexisting is the pre-correction//      state — both rows inject, retrieval prefers the newer — never a
+//      the only thing that changed; anything coexisting is the pre-correction
+//      state — both rows inject, retrieval prefers the newer — never a
 //      hidden fact.
 import { USER_GUIDED_TAG, USER_STATED_TAG } from "../core/tags.ts";
 import { STOPWORDS, tokens } from "../core/tokenize.ts";
@@ -215,8 +216,8 @@ function assertedValueSpan(
  * a module-level `g` regex carries `lastIndex` between calls, which made the
  * check depend on which row was checked last.
  *
- * The sign is part of the value: "-5" and "5" disagree ( class — an
- * unsigned extractor grants agreement across a sign flip).
+ * The sign is part of the value. An unsigned extractor would incorrectly
+ * treat "-5" and "5" as equal.
  */
 export function symbolValues(content: string): Map<string, string> {
   const out = new Map<string, string>();

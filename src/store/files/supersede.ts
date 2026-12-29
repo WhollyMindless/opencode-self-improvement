@@ -1,5 +1,3 @@
-// supersede — split from src/memory.ts. Declaration bodies are unchanged.
-
 import { basename } from "node:path";
 import {
   type Fields,

@@ -1,5 +1,3 @@
-// target — split from src/memory.ts. Declaration bodies are unchanged.
-
 import { ISO_TS_RE, type Memory, targetScore } from "../model/memory.ts";
 
 export type TargetResolution =

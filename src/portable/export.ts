@@ -1,7 +1,6 @@
-// export — split from src/portable.ts. Declaration bodies are unchanged.
 // Portability: JSONL export/import of the durable store, plus the
 // stale-open-thread query that backs memory_decay. Import NEVER writes: every
-// row flows through the caller-provided gate callback (index.ts wires it to
+// row flows through the caller-provided gate callback (src/tools/import.ts wires it to
 // runWriteGate), so moving memories between machines cannot bypass the 4-gate
 // moat. Decay is supersede-not-delete and snapshot-first, mirroring prune.
 import { constants } from "node:fs";
@@ -28,7 +27,8 @@ import { fileOwner, portableFiles } from "./files.ts";
 // gate, so it must not be granted by an attacker-chosen field in a
 // hand-written JSONL. The header is friction, not a boundary (anyone can
 // paste one); the real defense against planted content is the injection
-// framing + provenance in inject.ts and the write gates.
+// frame in src/inject/budget.ts, the provenance marker in src/inject/format.ts
+// and the write gates.
 export const EXPORT_HEADER = "opencode-self-improvement";
 
 export const EXPORT_VERSION = 1;
@@ -170,7 +170,7 @@ export async function exportMemories(
   // stored before the write-side redaction existed. Redaction is
   // applied to the value being serialised, never to the row: export stays a
   // read path, and the store remains the byte-of-record for memory_undo.
-  // extends the same rule to the metadata fields: `scope`, `tags` and `kw`
+  // Redact the metadata fields too: `scope`, `tags` and `kw`
   // are free prose a row can carry, and a legacy or hand-edited row can hold a
   // credential in them even though new writes refuse it. `repo`/`repoPath` stay
   // as stored — they are derived stamps, not prose, and rewriting them would

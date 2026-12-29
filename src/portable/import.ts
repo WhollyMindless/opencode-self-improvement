@@ -1,4 +1,3 @@
-// import — split from src/portable.ts. Declaration bodies are unchanged.
 import { readFile } from "node:fs/promises";
 import { allowOutsideStorePaths, memoryRoot } from "../core/config/paths.ts";
 import { resolveContained } from "../store/containment.ts";
@@ -105,7 +104,7 @@ function parseRow(
 }
 
 // Read a JSONL export and run every valid row through `gate`. The CALLER owns
-// promotion (index.ts passes runWriteGate with the "import" tag), so imported
+// promotion (src/tools/import.ts passes runWriteGate with the "import" tag), so imported
 // rows face the same canonical/stale/dedup/ambiguity gates as any other write.
 // Blocked and collapsed rows are normal outcomes, tallied rather than raised.
 // Frontier policy: status="open" exempts a row from ref grounding

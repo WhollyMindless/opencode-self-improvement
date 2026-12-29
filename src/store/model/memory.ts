@@ -1,5 +1,3 @@
-// memory — split from src/memory.ts. Declaration bodies are unchanged.
-
 import { flattenMemoryText } from "../sanitize.ts";
 
 export type MemoryStatus = "open" | "settled";
@@ -85,9 +83,7 @@ export const MAX_ORIGINAL_CHARS = 300;
  * purpose, like the conflict fields: a junk or over-long quote drops the
  * field, never the row. The value must already be whitespace-flattened; the
  * capture runtime verifies it is a true substring of what the model saw, so
- * a stored quote is the user's own words, not the capture model's paraphrase
- * (FINDINGS mystery 2, candidate 4: a paraphrased hint made the bench's
- * exact-text needle miss a row that actually rode).
+ * a stored quote preserves the user's exact words for later matching.
  */
 export function normalizeOriginal(original: unknown): string | undefined {
   if (typeof original !== "string") return undefined;
@@ -147,12 +143,11 @@ export interface Memory {
   // in isVisibleHere().
   repo?: string;
   repoPath?: string;
-  // Contradiction surface (POC, bench FINDINGS §4): a user-guided row may
-  // name the code symbol (ref) its value (claim) is about and who holds
-  // authority (klass). Injection reads the code at render time — deterministically,
-  // no model call — and a collision renders one CONFLICT line whose Action is
-  // fixed by the class: behavior class trusts the code, spec class fixes it.
-  // measured the alternative: a wrong guided row rewrote correct code.
+  // A user-guided row may name the code symbol (ref) its value (claim)
+  // is about and who holds authority (klass). Injection reads the code at
+  // render time without a model call. A collision renders one CONFLICT
+  // line. The behavior class trusts the code and the spec class fixes it.
+  // Without that distinction, a wrong guided row can override correct code.
   ref?: string;
   claim?: string;
   klass?: "spec" | "behavior";

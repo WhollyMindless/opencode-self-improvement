@@ -1,9 +1,9 @@
-// write — split from src/status.ts. Declaration bodies are unchanged.
 // The status hand-off between the two surface halves. The server plugin writes
 // one status file per session on every epoch recompute AND every measured
-// assistant turn (src/index.ts); the terminal plugin (src/tui.tsx) and the
-// memory_status tool consume them. Status files are deliberately NOT .logfmt
-// memory files — loadAll() must never ingest them.
+// assistant turn. The panel (src/adapters/opencode/tui/panel.tsx) reads
+// these files through src/status/index.ts. The memory_status tool builds
+// its report from live state. Keep status files separate from .logfmt
+// memory files so loadAll() never ingests them.
 //
 // Why per-session: the epoch freeze is per-session, so a single global
 // last-writer-wins file let one session's badge show another session's epoch.
@@ -113,7 +113,8 @@ export async function readStatus(
 }
 
 // Newest-first last `limit` write_blocked evidence rows, scanning today and
-// yesterday so a block just before midnight stays visible. (a decision// the lines follow the SAME visibility rule as memory_evidence — a row
+// yesterday so a block just before midnight stays visible.
+// The same visibility rules apply as in memory_evidence. A row
 // stamped to another repository, or private to a named session, is not this
 // surface's data. The default is the historical unfiltered read (ADMIN_READER)
 // for out-of-plugin callers; every plugin-facing surface must pass its own

@@ -1,6 +1,4 @@
-// The memory_import tool, extracted from index.ts. Schema, description
-// and handler are byte-identical to the pre-split source; closure access arrives
-// through ToolDeps.
+// memory_import receives its setup dependencies through ToolDeps.
 import type { ToolRegister } from "./deps.ts";
 import { runWriteGate } from "../gate/gate.ts";
 import { importMemories } from "../portable/import.ts";

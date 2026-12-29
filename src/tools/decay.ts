@@ -1,6 +1,4 @@
-// The memory_decay tool, extracted from index.ts. Schema, description
-// and handler are byte-identical to the pre-split source; closure access arrives
-// through ToolDeps.
+// memory_decay receives its setup dependencies through ToolDeps.
 import type { ToolRegister } from "./deps.ts";
 import { captureEvidenceContext, record } from "../telemetry/record.ts";
 import { snapshotFiles } from "../store/files/snapshots.ts";
@@ -53,7 +51,7 @@ export const register: ToolRegister = (editor, deps) => {
               "Re-run with dryRun=false to supersede them (snapshot first; recoverable via memory_undo).",
           };
         }
-        // Snapshot-before-mutate: the SAME helper prune() uses in memory.ts,
+        // Snapshot-before-mutate: prune() also uses snapshotFiles(),
         // one whole-file copy per affected file, taken before the first
         // mutation. The batch pass snapshots again per file it touches; this
         // pass guarantees a pre-decay copy exists even if a later file fails.

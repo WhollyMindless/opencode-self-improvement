@@ -1,5 +1,3 @@
-// render — split from src/consolidate.ts. Declaration bodies are unchanged.
-
 import {
   absorbAliases,
   consolidationStepKey,

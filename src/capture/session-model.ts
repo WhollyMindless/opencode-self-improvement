@@ -3,9 +3,9 @@
 // already carries the session's actual model — the session.context hook reads
 // event.sessionID and never event.model, and auto-capture required a second
 // config key (captureModel) it could have inherited for free. This module is
-// the seam: events.ts records the ref the host delivered, capture/runtime.ts
+// the seam: events.ts records the ref the host delivered, src/runtime/capture.ts
 // resolves an omitted captureModel through it before falling back to the host
-// default. Module-level like `lastCaptureRun` in runtime.ts: setup runs
+// default. Module-level like `lastCaptureRun` in src/runtime/capture.ts: setup runs
 // for more than one location, and a per-closure map would make those
 // registrations strangers to the model the host just told them.
 export interface SessionModelRef {

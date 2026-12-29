@@ -1,4 +1,3 @@
-// format — split from src/init.ts. Declaration bodies are unchanged.
 // Repository init: renders the runInit summary for the tool reply. The
 // codebase-memory graph line is gone with the graph integration.
 import { type InitSummary } from "./run.ts";

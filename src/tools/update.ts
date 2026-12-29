@@ -1,6 +1,4 @@
-// The memory_update tool, extracted from index.ts. Schema, description
-// and handler are byte-identical to the pre-split source; closure access arrives
-// through ToolDeps.
+// memory_update receives its setup dependencies through ToolDeps.
 
 import { join } from "node:path";
 import { memoryRoot } from "../core/config/paths.ts";
@@ -291,12 +289,9 @@ export const register: ToolRegister = (editor, deps) => {
                 const partial = (result: string, advice = "") => ({
                   content:
                     `memory_update PARTIAL: replacement ${replacement} IS on disk. ${result}.${followUp} ${checkUpdate}${advice}` +
-                    // narrowed a single-row supersede to the day file its ts
-                    // names, so a busy file now faults HERE instead of faulting
-                    // somewhere in the gate's sweep. The gate may still have
-                    // retired OTHER rows at GATE-2 (drift, canonical) before that
-                    // fault — those tombstones are on disk, and a PARTIAL that
-                    // omits them reads as "only the target was touched".
+                    // The gate may already have retired other rows even if
+                    // retiring the target fails. Include those durable changes
+                    // so the caller can reconcile them before retrying.
                     (gateDurable.length > 0
                       ? ` This call had ALREADY retired ${gateDurable.length} other row(s) (${gateDurable.join(
                           ", ",
@@ -337,7 +332,7 @@ export const register: ToolRegister = (editor, deps) => {
                   content: `Remembered: ${args.type} in ${args.scope}${auditCaveat(outcome)}`,
                 };
               if (outcome.action === "collapsed") {
-                // Completion ( convergence): when a retry collapses
+                // When a retry collapses
                 // because an ACTIVE row already holds exactly this content
                 // while the row it NAMES is still active (the supersede
                 // step of an earlier PARTIAL attempt never landed), the

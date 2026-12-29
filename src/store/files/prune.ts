@@ -1,4 +1,3 @@
-// prune — split from src/memory.ts. Declaration bodies are unchanged.
 import { basename, join } from "node:path";
 import { parseLine } from "../../core/logfmt/format.ts";
 import { fileIdentity, writeAtomic } from "../../core/logfmt/publish.ts";
@@ -50,8 +49,8 @@ export async function prune(
     bookkeepingError = bookkeepingError ? `${bookkeepingError}; ${msg}` : msg;
   };
   try {
-    // narrowed the ts-addressed write paths (supersede, clearSuperseded,
-    // releaseQuarantine) to the day file the row's own ts names. This one keeps
+    // A timestamp identifies the day file for supersede, clearSuperseded
+    // and releaseQuarantine. Prune keeps
     // the full sweep on purpose: a forget is addressed by scope/type, not by ts,
     // so the only way to know which files match is to look — and a pre-pass that
     // skipped a file would let a row appended during the forget survive it. The

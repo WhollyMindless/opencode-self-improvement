@@ -1,6 +1,5 @@
-// version — split from src/inject.ts. Declaration bodies are unchanged.
 // Context surfaces: a small system digest, a capped open-thread frontier, and
-// relevance-ranked memory frozen per epoch by src/index.ts. These ride the
+// relevance-ranked memory frozen per epoch by src/inject/epochs.ts. These ride the
 // session context hook's system parts. Contextual pull appends relevant memory
 // to grep/glob/read results. Evidence is never injected.
 import { createHash } from "node:crypto";

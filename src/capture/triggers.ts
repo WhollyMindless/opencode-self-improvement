@@ -439,9 +439,8 @@ export function writeEvidence(sid: string): {
   return { evidenceCalls: [...refs], evidenceCallsCount: s.callsTotal };
 }
 
-// The per-session tool ledger for memory attribution (src/attribution.ts):
-// the retained tail, capped at CALLS_CAP with the oldest calls dropped first
-//, so a resident server bounds memory instead of holding every call.
+// Memory attribution (src/inject/attribution.ts) reads the per-session
+// tool ledger. Drop the oldest calls first to bound it at CALLS_CAP.
 export function callsFor(sid: string): ToolResult[] {
   return session(sid).calls;
 }
