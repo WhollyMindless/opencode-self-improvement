@@ -16,11 +16,16 @@ Capture records the kind of statement, and the verdict follows the class:
 | User describes how working code behaves | `behavior` | Code is the authority; keep the constant and raise the mismatch with the user. |
 | Authority is unclear | Omit `klass` | Keep plain guidance and its staleness caveat; emit no CONFLICT verdict. |
 
-For a unique declaration, the check considers all visible specifications
-before ranking. Even if only one fits, its text and quote give way to the
-clarification request. The stored memories stay intact. Equivalent numeric
-forms such as `50` and `$50.00` agree. The check makes no assumptions about
-units, so `50` and `50 minutes` can trigger a question too.
+For a unique declaration within the scan below, the check considers all
+active specifications visible to the session before ranking. A new requirement
+can invalidate an earlier instruction even if the new row stays out of the
+prompt. Injection, open threads, compaction, recall and contextual pull
+replace disputed prose and quotes with a clarification request. The stored
+memories stay intact, so the question can recur until the conflict is resolved.
+
+For numeric constants, `0.5` and `50%` agree. String versions like `"1.1"` and
+`"1.10"` remain distinct. A missing claim or an unexplained unit difference
+like `50` versus `50 minutes` also warrants a question when specs compete.
 
 ## What the check will read
 

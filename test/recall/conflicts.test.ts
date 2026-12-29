@@ -129,6 +129,24 @@ describe("authority across visible specifications", () => {
 
   test("no authority verdict without an unambiguous declaration", () => {
     expect(render([spec("37"), spec("52")]).size).toBe(0);
+    writeSrc("one.ts", "export const HOLD_MINUTES = 37;");
+    writeSrc("two.ts", "export const HOLD_MINUTES = 52;");
+    expect(render([spec("37"), spec("52")]).size).toBe(0);
+  });
+  test("a missing competing claim cannot authorize an edit, and string versions stay distinct", () => {
+    writeSrc(
+      "warehouse.ts",
+      'export const HOLD_MINUTES = 52; export const VERSION = "1.0";',
+    );
+    const rows = [
+      spec("37"),
+      spec("37", { claim: undefined }),
+      spec("1.1", { ref: "VERSION" }),
+      spec("1.10", { ref: "VERSION" }),
+    ];
+    const rendered = render(rows);
+    for (const m of rows)
+      expect(rendered.get(m)?.content).toContain("Action: ask the user");
   });
 });
 

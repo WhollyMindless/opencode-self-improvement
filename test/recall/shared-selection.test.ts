@@ -17,13 +17,16 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { memoryRoot } from "../../src/core/config/paths.ts";
-import { resetState } from "../../src/core/state.ts";
+import { noteAuthored, resetState } from "../../src/core/state.ts";
 import {
   rememberSessionDir,
   resetSessionScopes,
   setRepoScope,
 } from "../../src/identity/repokey.ts";
 import { contextualPull } from "../../src/inject/pull.ts";
+import { compactionAnchor } from "../../src/inject/anchor.ts";
+import { systemDigest } from "../../src/inject/digest.ts";
+import { createInjectionEpochs } from "../../src/inject/epochs.ts";
 import { selectRelevant } from "../../src/recall/relevant.ts";
 import { appendMemory } from "../../src/store/files/append.ts";
 import { loadAll } from "../../src/store/files/load.ts";
@@ -156,16 +159,101 @@ async function pullOutput(contradictionSurface = true): Promise<string> {
   return out.output;
 }
 describe("one shared model-facing selection path", () => {
-  test("a disputed requirement asks for clarification even when only the obsolete row ranks", async () => {
-    const base = {
-      type: "context" as const,
-      sessionID: SID,
-      scope: "pricing",
-      ref: "fallbackVatBps",
-      klass: "spec" as const,
-    };
+  const requirement = {
+    type: "context" as const,
+    sessionID: SID,
+    scope: "pricing",
+    ref: "fallbackVatBps",
+    klass: "spec" as const,
+  };
+
+  for (const writer of [SID, "ses-sibling"]) {
+    test(`an addition by ${writer} can revoke a frozen instruction without riding`, async () => {
+      rememberSessionDir(writer, repo);
+      await appendMemory({
+        ...requirement,
+        claim: "800",
+        tags: ["user-guided"],
+        content: "Pricing requires fallbackVatBps of 800 for VAT.",
+      });
+      const epochs = createInjectionEpochs({
+        budget: 4000,
+        frontierBudget: 1000,
+        measuredTurns: new Map(),
+        noteHits: async () => {},
+      });
+      async function delivered() {
+        const parts: string[] = [];
+        await epochs.deliver(SID, (part) => parts.push(part));
+        return parts.join("\n");
+      }
+      await epochs.prompt(SID, "VAT pricing");
+      const before = await delivered();
+      expect(before).toContain("fix fallbackVatBps to 800");
+      const unrelated = await appendMemory({
+        ...requirement,
+        sessionID: writer,
+        ref: "OTHER",
+        claim: "2",
+        content: "A separate refund policy.",
+        tags: ["user-guided"],
+      });
+      noteAuthored(writer, unrelated);
+      expect(await delivered()).toBe(before);
+      const competing = await appendMemory({
+        ...requirement,
+        sessionID: writer,
+        claim: "500",
+        content: "The new fiscal policy sets the emergency tax rate at 500.",
+      });
+      noteAuthored(writer, competing);
+      const next = await delivered();
+      expect(next).toContain("Action: ask the user");
+      expect(next).not.toContain("fix fallbackVatBps");
+      if (writer !== SID) expect(next).not.toContain("separate refund policy");
+    });
+  }
+
+  test("open threads, compaction and recall families cannot restore disputed wording", async () => {
+    const prefix = "Pricing rule: the fallback VAT for margin and tax";
     await appendMemory({
-      ...base,
+      ...requirement,
+      status: "open",
+      claim: "800",
+      content: prefix + " — 800 bps.",
+      original: "Set fallbackVatBps to 800.",
+    });
+    await appendMemory({
+      ...requirement,
+      status: "settled",
+      claim: "500",
+      content: prefix + ".",
+      original: "Keep the 500 rate.",
+    });
+    const query = "fallback vat pricing margin tax";
+    expect(await recallOutputWith(query, false)).toContain(
+      "AMBIGUOUS (pricing)",
+    );
+    const parts: string[] = [];
+    await systemDigest({ sessionID: SID }, { system: parts });
+    const anchor = await compactionAnchor(12, SID);
+    expect(await compactionAnchor(12, SID, false)).toContain(
+      "Set fallbackVatBps to 800.",
+    );
+    expect(anchor.match(/Action: ask the user/g)).toHaveLength(2);
+    for (const text of [
+      parts.join("\n"),
+      anchor,
+      await recallOutputWith(query),
+    ]) {
+      expect(text).toContain("Action: ask the user");
+      expect(text).not.toMatch(/800|500|AMBIGUOUS/);
+    }
+  });
+
+  test("a disputed requirement asks for clarification even when only the obsolete row ranks", async () => {
+    await appendMemory({
+      ...requirement,
       content:
         "Legacy checkout pricing requires fallbackVatBps of 800 for VAT.",
       original: "Set fallbackVatBps to 800.",
@@ -173,7 +261,7 @@ describe("one shared model-facing selection path", () => {
       tags: ["user-guided"],
     });
     await appendMemory({
-      ...base,
+      ...requirement,
       content: "The new fiscal policy sets the emergency tax rate at 500.",
       claim: "500",
     });

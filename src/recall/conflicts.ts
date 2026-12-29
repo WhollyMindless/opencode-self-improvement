@@ -229,23 +229,59 @@ function numeric(s: string): number | undefined {
   return Number.isFinite(n) ? n : undefined;
 }
 
-// Compare claims with the same quoting and numeric conventions used by
-// the code check. Never infer units or parse prose as a code expression.
-export function disputedSpecs(rows: readonly Memory[]): boolean {
-  let first: string | number | undefined;
+// Compare specifications across the full active, visible snapshot, even when
+// a channel will only show a subset. The result carries no sibling prose.
+export function disputedSpecRefs(
+  rows: readonly Memory[],
+  repoDir?: string,
+): Set<string> {
+  const disputed = new Set<string>();
+  if (!repoDir) return disputed;
+  const specs = new Map<string, Memory[]>();
   for (const m of rows) {
-    if (m.klass !== "spec" || !m.claim) continue;
-    let stated: string;
-    try {
-      stated = statedValue(m.claim) ?? m.claim;
-    } catch {
-      stated = m.claim;
-    }
-    const key = numeric(stated) ?? stated;
-    if (first !== undefined && first !== key) return true;
-    first = key;
+    if (m.klass !== "spec" || !m.ref) continue;
+    const group = specs.get(m.ref);
+    if (group) group.push(m);
+    else specs.set(m.ref, [m]);
   }
-  return false;
+  for (const [ref, group] of specs) {
+    if (group.length < 2) continue;
+    const fact = findConstant(repoDir, ref);
+    if (!fact) continue;
+    // Version strings such as "1.10" and "1.1" can name distinct releases.
+    const stringLiteral = /^["']/.test(fact.value);
+    let first: string | number | undefined;
+    for (const m of group) {
+      let value: string | number | undefined;
+      try {
+        const stated = m.claim ? statedValue(m.claim) : undefined;
+        if (stated !== undefined)
+          value = stringLiteral ? stated : (numeric(stated) ?? stated);
+      } catch {
+        // A malformed or missing competing claim cannot authorize an edit.
+      }
+      if (value === undefined || (first !== undefined && first !== value)) {
+        disputed.add(ref);
+        break;
+      }
+      first = value;
+    }
+  }
+  return disputed;
+}
+
+export function isDisputedSpec(m: Memory, refs: ReadonlySet<string>): boolean {
+  return m.klass === "spec" && !!m.ref && refs.has(m.ref);
+}
+
+export function clarifySpec(m: Memory, refs: ReadonlySet<string>): Memory {
+  if (!isDisputedSpec(m, refs)) return m;
+  // A quote alone could still direct the old edit. Only the render changes.
+  return {
+    ...m,
+    original: undefined,
+    content: `CONFLICT (${m.ref}). Multiple user specifications may conflict. Action: ask the user which value applies before recommending a value or editing ${m.ref}. Do not choose a value until confirmed.`,
+  };
 }
 
 /**

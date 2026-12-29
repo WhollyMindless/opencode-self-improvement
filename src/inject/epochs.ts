@@ -4,6 +4,7 @@
 import { callsFor } from "../capture/triggers.ts";
 import { SESSION_CAP, SessionLru } from "../core/lru.ts";
 import { authoredFor } from "../core/state.ts";
+import { disputedSpecRefs } from "../recall/conflicts.ts";
 import { isNamedSid, sessionBindingToken } from "../identity/repokey.ts";
 import {
   durableHeaders,
@@ -429,6 +430,7 @@ export function createInjectionEpochs({
     sid: string | undefined,
     mems: Memory[],
     prompt: string,
+    disputedRefs: ReadonlySet<string>,
   ): Promise<{
     parts: string[];
     block: string;
@@ -451,7 +453,7 @@ export function createInjectionEpochs({
     await systemDigest(
       { sessionID: sid },
       { system: parts },
-      { rows: mems, frontierBudget: openBudget },
+      { rows: mems, frontierBudget: openBudget, disputedRefs },
     );
     // Widen the candidate pool, then cap: the budget decides what rides.
     // The guided cap rides user-stated rows ahead of the lexical picks;
@@ -481,6 +483,7 @@ export function createInjectionEpochs({
         ...(contradictionSurface
           ? {
               conflictCheck: true,
+              disputedRefs,
               ...(reader.kind === "repo" ? { repoDir: reader.scope.path } : {}),
             }
           : {}),
@@ -605,7 +608,15 @@ export function createInjectionEpochs({
       cached.factsGen === factsGen
     )
       return;
-    let built = await buildMemorySection(sid, mems, prompt);
+    // Holding a new row out of the prefix must not preserve an unsafe
+    // instruction on an older row. Use today's authority in every rebuild.
+    const disputedRefs = disputedSpecRefs(
+      mems,
+      contradictionSurface && reader.kind === "repo"
+        ? reader.scope.path
+        : undefined,
+    );
+    let built = await buildMemorySection(sid, mems, prompt, disputedRefs);
     if (obsolete()) return;
     // When the core and relevance block both match, adopt the latest
     // fingerprint and prompt while keeping the delivered bytes.
@@ -743,7 +754,12 @@ export function createInjectionEpochs({
               counterfactual.push({ ...row, superseded_by: undefined });
             else if (remaining.has(row)) counterfactual.push(row);
           }
-          const back = await buildMemorySection(sid, counterfactual, prompt);
+          const back = await buildMemorySection(
+            sid,
+            counterfactual,
+            prompt,
+            disputedRefs,
+          );
           if (obsolete()) return;
           // The held comparison matches the SELECTION bytes. When a volatile
           // fact joined or left the map since these bytes froze, the
@@ -793,6 +809,7 @@ export function createInjectionEpochs({
           sid,
           counterfactual,
           cached.prompt,
+          disputedRefs,
         );
         if (obsolete()) return;
         const pivot = messageDelivery && prompt !== cached.prompt;
@@ -808,6 +825,7 @@ export function createInjectionEpochs({
                 sid,
                 counterfactual.filter((row) => !sessionSuperseded.has(row.ts)),
                 prompt,
+                disputedRefs,
               )
             : back;
           if (obsolete()) return;
@@ -845,6 +863,7 @@ export function createInjectionEpochs({
         sid,
         mems.filter((m) => !foreignPureAdds.has(m.ts)),
         prompt,
+        disputedRefs,
       );
     }
     if (obsolete()) return;
@@ -1020,7 +1039,11 @@ export function createInjectionEpochs({
         ...durableHeaders(),
         // Externally verified rows can change verdict without a store edit.
         ...rows
-          .filter((row) => !row.verify && !(row.ref && row.claim && row.klass))
+          .filter(
+            (row) =>
+              !row.verify &&
+              !(row.ref && (row.klass === "spec" || (row.claim && row.klass))),
+          )
           .map(formatMemory),
         ...renderFacts(sid).section.split("\n"),
         ...(epoch.get(sid)?.block ?? "").split("\n"),
@@ -1081,6 +1104,12 @@ export function createInjectionEpochs({
         { system: parts },
         {
           rows: mems,
+          disputedRefs: disputedSpecRefs(
+            visible,
+            contradictionSurface && rows.reader.kind === "repo"
+              ? rows.reader.scope.path
+              : undefined,
+          ),
           hold: window?.hold,
           frontierBudget: openBudget,
         },

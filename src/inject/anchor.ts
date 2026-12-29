@@ -5,6 +5,7 @@ import { readerFromSid, visibleTo } from "../store/model/visibility.ts";
 import { cmpTs } from "../core/cmp-ts.ts";
 import { FRAME, capToBudget } from "./budget.ts";
 import { formatMemory } from "./format.ts";
+import { clarifySpec, disputedSpecRefs } from "../recall/conflicts.ts";
 import { certificatesFor } from "../recall/verify.ts";
 
 // Memory-aware compaction: a durable-memory block pushed onto the
@@ -23,6 +24,7 @@ const ANCHOR_BUDGET = 2500;
 export async function compactionAnchor(
   limit = 12,
   sid?: string,
+  contradictionSurface = true,
 ): Promise<string> {
   // Repo-scoped: model-facing reads see the caller's repo + global rows.
   const reader = readerFromSid(sid);
@@ -44,10 +46,15 @@ export async function compactionAnchor(
   // compaction summary plain. At most `limit` spawns per
   // compaction — the same cost class injection already pays per prompt.
   const repoDir = reader.kind === "repo" ? reader.scope.path : undefined;
-  const verifyRendered = certificatesFor(rows, repoDir);
+  const refs = disputedSpecRefs(
+    mems,
+    contradictionSurface ? repoDir : undefined,
+  );
+  const rendered = rows.map((m) => clarifySpec(m, refs));
+  const verifyRendered = certificatesFor(rendered, repoDir);
   const block =
     `## Durable memory to preserve in this summary${FRAME}\n` +
     "Preserve these facts verbatim (dates, commands, ids) in the compaction summary:\n" +
-    rows.map((m) => formatMemory(verifyRendered.get(m) ?? m)).join("\n");
+    rendered.map((m) => formatMemory(verifyRendered.get(m) ?? m)).join("\n");
   return capToBudget(block, ANCHOR_BUDGET);
 }

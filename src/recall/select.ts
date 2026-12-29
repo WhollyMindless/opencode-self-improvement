@@ -11,13 +11,15 @@ import type { Memory } from "../store/model/memory.ts";
 import { type Reader, isVisibleTo } from "../store/model/visibility.ts";
 import {
   conflictLine,
-  disputedSpecs,
+  clarifySpec,
+  disputedSpecRefs,
   findConstant,
   valuesAgree,
 } from "./conflicts.ts";
 import { certificatesFor } from "./verify.ts";
 
 export interface ModelFacingSelection {
+  disputedRefs: ReadonlySet<string>;
   /** The rows a model-facing read may render, in store order. */
   rows: Memory[];
   /**
@@ -35,6 +37,8 @@ export interface ModelFacingSelection {
 }
 
 export interface ModelFacingOptions {
+  /** Full visible snapshot, before an epoch holds back new additions. */
+  disputedRefs?: ReadonlySet<string>;
   /**
    * Repo directory the code check reads — the caller's OWN repo (its reader's
    * scope), never an ambient one. Absent means no conflict check: contradicted
@@ -68,34 +72,20 @@ export function modelFacingRows(
   // it.
   const kept = rows.filter((m) => isInjectable(m) && isVisibleTo(m, reader));
   // Contradiction surface: a bounded, deterministic code read — no model call.
-  // Decide authority before any channel narrows the rows by rank or budget.
-  // A unique declaration in this repo is one target across topic scopes.
   const conflict = new Map<Memory, Memory>();
-  if (opts.conflictCheck && opts.repoDir) {
-    const byRef = new Map<string, Memory[]>();
+  const repoDir = opts.conflictCheck ? opts.repoDir : undefined;
+  const disputedRefs = opts.disputedRefs ?? disputedSpecRefs(kept, repoDir);
+  if (repoDir) {
     for (const m of kept) {
-      if (!m.ref || !m.claim || !m.klass) continue;
-      const group = byRef.get(m.ref);
-      if (group) group.push(m);
-      else byRef.set(m.ref, [m]);
-    }
-    for (const [ref, group] of byRef) {
-      const fact = findConstant(opts.repoDir, ref);
-      if (!fact) continue;
-      const disputed = group.length > 1 && disputedSpecs(group);
-      for (const m of group) {
-        if (disputed && m.klass === "spec") {
-          // A lone quote could still tell the model to commit the old value.
-          // Withhold it only on this render, leaving the stored row intact.
-          conflict.set(m, {
-            ...m,
-            original: undefined,
-            content: `CONFLICT (${ref}). Multiple user specifications may conflict. Action: ask the user which value applies before recommending a value or editing ${ref}. Do not choose a value until confirmed.`,
-          });
-        } else if (m.claim && valuesAgree(m.claim, fact.value) === false) {
-          conflict.set(m, { ...m, content: conflictLine(m, fact) });
-        }
+      const clarified = clarifySpec(m, disputedRefs);
+      if (clarified !== m) {
+        conflict.set(m, clarified);
+        continue;
       }
+      if (!m.ref || !m.claim || !m.klass) continue;
+      const fact = findConstant(repoDir, m.ref);
+      if (!fact || valuesAgree(m.claim, fact.value) !== false) continue;
+      conflict.set(m, { ...m, content: conflictLine(m, fact) });
     }
   }
   // Verified tier: the same certificatesFor every channel already shared,
@@ -106,5 +96,5 @@ export function modelFacingRows(
     opts.repoDir,
     (m) => conflict.get(m) ?? m,
   );
-  return { rows: kept, conflict, verified };
+  return { rows: kept, conflict, verified, disputedRefs };
 }

@@ -86,6 +86,7 @@ export interface SelectOptions {
    * Detection is a bounded file scan — deterministic, no model.
    */
   conflictCheck?: boolean;
+  disputedRefs?: ReadonlySet<string>;
   /**
    * Repo directory the code check reads. Absent (or a non-repo reader) means
    * no check: rows render plainly, exactly as before the feature.
@@ -198,6 +199,7 @@ export async function selectRelevant(
     {
       repoDir: opts?.repoDir,
       conflictCheck: opts?.conflictCheck,
+      disputedRefs: opts?.disputedRefs,
     },
   );
   const mems = sel.rows;
