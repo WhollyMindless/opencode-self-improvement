@@ -11,10 +11,11 @@ import { cmpTs } from "../core/cmp-ts.ts";
 import { formatMemory } from "./format.ts";
 
 // Deterministic fingerprint of the rows that can affect injection. Hash the
-// exact rendered row plus its full id, in load order: content edits, blocklist
-// changes and supersession all invalidate an epoch, while evidence, hidden
-// rows and non-rendered metadata do not. This is only a linear hash over rows
-// loadAll() already had to read and parse for the request.
+// rendered row, full id and search aliases in load order. An incomplete
+// consolidation can change aliases without retiring the other row.
+// This does not track changes to other unrendered metadata.
+// The epoch still compares rendered bytes before crediting a new delivery.
+// Keep the original encoding for rows without aliases.
 export async function storeVersion(
   rows?: Memory[],
   sid?: string,
@@ -28,7 +29,14 @@ export async function storeVersion(
   const hash = createHash("sha256");
   for (const m of mems) {
     if (cmpTs(m.ts, max) > 0) max = m.ts;
-    hash.update(JSON.stringify([m.ts, formatMemory(m)]));
+    const line = formatMemory(m);
+    hash.update(
+      JSON.stringify(
+        m.kw?.length || m.files?.length
+          ? [m.ts, line, m.kw, m.files]
+          : [m.ts, line],
+      ),
+    );
     hash.update("\n");
   }
   return `${mems.length}:${max}:${hash.digest("hex")}`;

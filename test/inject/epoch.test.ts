@@ -1850,6 +1850,48 @@ describe("frontierBudget", () => {
 });
 
 describe("storeVersion", () => {
+  for (const [field, query] of [
+    ["kw", "zephyrlane marigold"],
+    ["files", "src/zephyrlane.ts"],
+  ] as const) {
+    test(`repeated prompts follow ${field} changes without crediting identical bytes twice`, async () => {
+      const sid = "ses-alias";
+      rememberSessionDir(sid, liveRoot);
+      const content =
+        "The staging API rate limit is 120 requests per minute per key.";
+      const ts = seed("pattern", "api", content, { status: "settled" });
+      const file = join(memoryRoot(), `${ts.split("T")[0]}.logfmt`);
+      const row = parseLine(readFileSync(file, "utf8").trim());
+      // Model the alias write when retirement fails. A normal retirement
+      // already changes the active row set and forces a refresh.
+      const replaceKeys = (keys?: string) =>
+        writeFileSync(file, `${formatLine({ ...row, [field]: keys })}\n`);
+      let credits = 0;
+      const sessions = testEpochs(async () => {
+        credits++;
+      });
+      const deliver = async () => {
+        await sessions.prompt(sid, query);
+        const parts: string[] = [];
+        await sessions.deliver(sid, (text) => parts.push(text));
+        return parts
+          .filter((text) => text.includes("## Relevant durable memory"))
+          .join("");
+      };
+      expect(await deliver()).not.toContain(content);
+      replaceKeys(query);
+      const added = await deliver();
+      expect(added).toContain(content);
+      const before = { credits, events: epochRecomputes(sid).length };
+      expect(credits).toBeGreaterThan(0);
+      replaceKeys(`${query},unrelated.txt`);
+      expect(await deliver()).toBe(added);
+      expect({ credits, events: epochRecomputes(sid).length }).toEqual(before);
+      replaceKeys();
+      expect(await deliver()).not.toContain(content);
+    });
+  }
+
   test("stable for unchanged rows; changes when visible content changes", async () => {
     expect(await storeVersion()).toBe("0:"); // empty store
     const ts = seed("pattern", "s", "one durable fact");
