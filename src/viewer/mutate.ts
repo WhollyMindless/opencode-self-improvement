@@ -125,7 +125,7 @@ export async function editMemory(input: EditInput): Promise<MutationResult> {
       throw new Error("The original was removed or superseded during the edit");
   } catch (err) {
     throw new Error(
-      `viewer edit PARTIAL: replacement ${newTs} IS on disk; original ${input.ts} ${retired.includes(input.ts) ? "IS retired" : "was NOT retired by this edit"}. Stopped: ${String(err)}. Inspect the rows or use memory_undo before retrying.`,
+      `viewer edit PARTIAL: replacement ${newTs} IS on disk; original ${input.ts} ${retired.includes(input.ts) ? "IS retired" : "was NOT retired by this edit"}. Stopped: ${String(err)}. Refresh and inspect the original and replacement before retrying.`,
     );
   }
   await audit("edited", target, input.ts, newTs, input.reason);
