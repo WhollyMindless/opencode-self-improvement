@@ -9,10 +9,18 @@
 import { isInjectable } from "../store/model/predicates.ts";
 import type { Memory } from "../store/model/memory.ts";
 import { type Reader, isVisibleTo } from "../store/model/visibility.ts";
-import { conflictLine, findConstant, valuesAgree } from "./conflicts.ts";
+import {
+  conflictLine,
+  clarifySpec,
+  disputedSpecRefs,
+  isDisputedSpec,
+  findConstant,
+  valuesAgree,
+} from "./conflicts.ts";
 import { certificatesFor } from "./verify.ts";
 
 export interface ModelFacingSelection {
+  disputedRefs: ReadonlySet<string>;
   /** The rows a model-facing read may render, in store order. */
   rows: Memory[];
   /**
@@ -30,6 +38,8 @@ export interface ModelFacingSelection {
 }
 
 export interface ModelFacingOptions {
+  /** Full visible snapshot, before an epoch holds back new additions. */
+  disputedRefs?: ReadonlySet<string>;
   /**
    * Repo directory the code check reads — the caller's OWN repo (its reader's
    * scope), never an ambient one. Absent means no conflict check: contradicted
@@ -63,14 +73,18 @@ export function modelFacingRows(
   // it.
   const kept = rows.filter((m) => isInjectable(m) && isVisibleTo(m, reader));
   // Contradiction surface: a bounded, deterministic code read — no model call.
-  // Only a definite collision replaces the rendered text; a missing constant,
-  // an undecidable claim or an agreeing value leaves the row plain — fail-open
-  // to the row, never fail-shut on a channel.
   const conflict = new Map<Memory, Memory>();
-  if (opts.conflictCheck && opts.repoDir) {
+  const repoDir = opts.conflictCheck ? opts.repoDir : undefined;
+  const disputedRefs = opts.disputedRefs ?? disputedSpecRefs(kept, repoDir);
+  if (repoDir) {
     for (const m of kept) {
+      const clarified = clarifySpec(m, disputedRefs);
+      if (clarified !== m) {
+        conflict.set(m, clarified);
+        continue;
+      }
       if (!m.ref || !m.claim || !m.klass) continue;
-      const fact = findConstant(opts.repoDir, m.ref);
+      const fact = findConstant(repoDir, m.ref);
       if (!fact || valuesAgree(m.claim, fact.value) !== false) continue;
       conflict.set(m, { ...m, content: conflictLine(m, fact) });
     }
@@ -79,9 +93,12 @@ export function modelFacingRows(
   // composed over the conflict copies here once — a site that renders a copied
   // row can no longer mis-key the map and drop the vouch.
   const verified = certificatesFor(
-    kept,
+    // A certificate can vouch for a premise, never settle competing intent.
+    disputedRefs.size
+      ? kept.filter((m) => !isDisputedSpec(m, disputedRefs))
+      : kept,
     opts.repoDir,
     (m) => conflict.get(m) ?? m,
   );
-  return { rows: kept, conflict, verified };
+  return { rows: kept, conflict, verified, disputedRefs };
 }

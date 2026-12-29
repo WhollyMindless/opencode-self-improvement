@@ -26,6 +26,7 @@ import {
   valuesAgree,
 } from "../../src/recall/conflicts.ts";
 import { selectRelevant } from "../../src/recall/relevant.ts";
+import { modelFacingRows } from "../../src/recall/select.ts";
 import { appendMemory } from "../../src/store/files/append.ts";
 import { loadAll } from "../../src/store/files/load.ts";
 import {
@@ -66,6 +67,104 @@ function row(over: Partial<Memory>): Memory {
     ...over,
   };
 }
+
+describe("authority across visible specifications", () => {
+  function spec(claim: string, over: Partial<Memory> = {}) {
+    return row({ ref: "HOLD_MINUTES", klass: "spec", claim, ...over });
+  }
+  function render(rows: Memory[]) {
+    return modelFacingRows(
+      rows,
+      { kind: "repo", scope: { key: "mine", path: repo } },
+      {
+        conflictCheck: true,
+        repoDir: repo,
+      },
+    ).conflict;
+  }
+
+  test("neither order, code agreement nor a unit suffix settles competing requirements", () => {
+    writeSrc("warehouse.ts", "export const HOLD_MINUTES = 52;");
+    for (const claim of ["52", "52 minutes", "60"]) {
+      const a = spec("37", { repo: "mine" });
+      const b = spec(claim, { scope: "warehouse", tags: ["user-guided"] });
+      for (const rows of [
+        [a, b],
+        [b, a],
+      ]) {
+        const rendered = render(rows);
+        for (const m of rows) {
+          expect(rendered.get(m)?.content).toContain("Action: ask the user");
+          expect(rendered.get(m)?.content).toContain("before");
+        }
+      }
+    }
+  });
+
+  test("only competing, visible specs for this constant can block its verdict", () => {
+    writeSrc(
+      "warehouse.ts",
+      "export const HOLD_MINUTES = 52; export const OTHER = 1;",
+    );
+    const a = spec("37");
+    const equivalent = spec('"$37.00"');
+    const behavior = spec("41", { klass: "behavior" });
+    const other = spec("52", { ref: "OTHER" });
+    const rendered = render([
+      a,
+      equivalent,
+      behavior,
+      other,
+      spec("52", { repo: "foreign" }),
+      spec("52", { tags: ["quarantine"] }),
+      spec("52", { superseded_by: "newer" }),
+      spec("52", { klass: undefined }),
+    ]);
+    expect(rendered.size).toBe(4);
+    expect(rendered.get(a)?.content).toContain("fix HOLD_MINUTES to 37");
+    expect(rendered.get(equivalent)?.content).toContain("the code is the bug");
+    expect(rendered.get(behavior)?.content).toContain("trust the code");
+    expect(rendered.get(other)?.content).toContain("fix OTHER to 52");
+  });
+
+  test("no authority verdict without an unambiguous declaration", () => {
+    expect(render([spec("37"), spec("52")]).size).toBe(0);
+    writeSrc("one.ts", "export const HOLD_MINUTES = 37;");
+    writeSrc("two.ts", "export const HOLD_MINUTES = 52;");
+    expect(render([spec("37"), spec("52")]).size).toBe(0);
+  });
+  test("rounding two claims to the same number cannot authorize an edit", () => {
+    writeSrc("warehouse.ts", "export const HOLD_MINUTES = 0;");
+    const rows = [spec("9007199254740992"), spec("9007199254740993")];
+    const rendered = render(rows);
+    for (const m of rows)
+      expect(rendered.get(m)?.content).toContain("Action: ask the user");
+  });
+  test("decimal scale, currency formatting and percent equivalents agree", () => {
+    writeSrc("warehouse.ts", "export const HOLD_MINUTES = 1;");
+    const rows = ["0.5", "50%", "+5e-1", '"$0.500"'].map((value) =>
+      spec(value),
+    );
+    const rendered = render(rows);
+    for (const m of rows)
+      expect(rendered.get(m)?.content).toContain("the code is the bug");
+  });
+  test("a missing competing claim cannot authorize an edit, and string versions stay distinct", () => {
+    writeSrc(
+      "warehouse.ts",
+      'export const HOLD_MINUTES = 52; export const VERSION = "1.0";',
+    );
+    const rows = [
+      spec("37"),
+      spec("37", { claim: undefined }),
+      spec("1.1", { ref: "VERSION" }),
+      spec("1.10", { ref: "VERSION" }),
+    ];
+    const rendered = render(rows);
+    for (const m of rows)
+      expect(rendered.get(m)?.content).toContain("Action: ask the user");
+  });
+});
 
 describe("findConstant (deterministic code read)", () => {
   test("explicit opt-out does not load the source parser", () => {

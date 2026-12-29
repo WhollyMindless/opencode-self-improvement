@@ -17,13 +17,16 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { memoryRoot } from "../../src/core/config/paths.ts";
-import { resetState } from "../../src/core/state.ts";
+import { noteAuthored, resetState } from "../../src/core/state.ts";
 import {
   rememberSessionDir,
   resetSessionScopes,
   setRepoScope,
 } from "../../src/identity/repokey.ts";
 import { contextualPull } from "../../src/inject/pull.ts";
+import { compactionAnchor } from "../../src/inject/anchor.ts";
+import { systemDigest } from "../../src/inject/digest.ts";
+import { createInjectionEpochs } from "../../src/inject/epochs.ts";
 import { selectRelevant } from "../../src/recall/relevant.ts";
 import { appendMemory } from "../../src/store/files/append.ts";
 import { loadAll } from "../../src/store/files/load.ts";
@@ -156,6 +159,157 @@ async function pullOutput(contradictionSurface = true): Promise<string> {
   return out.output;
 }
 describe("one shared model-facing selection path", () => {
+  const requirement = {
+    type: "context" as const,
+    sessionID: SID,
+    scope: "pricing",
+    ref: "fallbackVatBps",
+    klass: "spec" as const,
+  };
+
+  for (const writer of [SID, "ses-sibling"]) {
+    test(`an addition by ${writer} can revoke a frozen instruction without riding`, async () => {
+      rememberSessionDir(writer, repo);
+      await appendMemory({
+        ...requirement,
+        claim: "800",
+        tags: ["user-guided"],
+        content: "Pricing requires fallbackVatBps of 800 for VAT.",
+      });
+      const epochs = createInjectionEpochs({
+        budget: 4000,
+        frontierBudget: 1000,
+        measuredTurns: new Map(),
+        noteHits: async () => {},
+      });
+      async function delivered() {
+        const parts: string[] = [];
+        await epochs.deliver(SID, (part) => parts.push(part));
+        return parts.join("\n");
+      }
+      await epochs.prompt(SID, "VAT pricing");
+      const before = await delivered();
+      expect(before).toContain("fix fallbackVatBps to 800");
+      const previous = before.slice(
+        before.indexOf("## Relevant durable memory"),
+      );
+      // An overlapping request can replay history without refreshing the epoch.
+      async function canReplay() {
+        const replay = await epochs.deliver(SID, () => {}, false, true);
+        return replay.isRelevanceLive(previous);
+      }
+      expect(await canReplay()).toBe(true);
+      const unrelated = await appendMemory({
+        ...requirement,
+        sessionID: writer,
+        ref: "OTHER",
+        claim: "2",
+        content: "A separate refund policy.",
+        tags: ["user-guided"],
+      });
+      noteAuthored(writer, unrelated);
+      expect(await delivered()).toBe(before);
+      const competing = await appendMemory({
+        ...requirement,
+        sessionID: writer,
+        claim: "500",
+        content: "The new fiscal policy sets the emergency tax rate at 500.",
+      });
+      noteAuthored(writer, competing);
+      expect(await canReplay()).toBe(false);
+      const next = await delivered();
+      expect(next).toContain("Action: ask the user");
+      expect(next).not.toContain("fix fallbackVatBps");
+      if (writer !== SID) expect(next).not.toContain("separate refund policy");
+    });
+  }
+
+  test("open threads, compaction and recall families cannot restore disputed wording", async () => {
+    process.env.OPENCODE_MEMORY_ALLOW_CERT_EXEC = "1";
+    mkdirSync(memoryRoot(), { recursive: true });
+    writeFileSync(
+      join(memoryRoot(), "old.sh"),
+      "#!/bin/sh\necho 800\nexit 1\n",
+    );
+    writeFileSync(join(memoryRoot(), "new.sh"), "#!/bin/sh\nexit 0\n");
+    const prefix = "Pricing rule: the fallback VAT for margin and tax";
+    await appendMemory({
+      ...requirement,
+      status: "open",
+      claim: "800",
+      verify: "old.sh",
+      content: prefix + " — 800 bps.",
+      original: "Set fallbackVatBps to 800.",
+    });
+    await appendMemory({
+      ...requirement,
+      status: "settled",
+      claim: "500",
+      verify: "new.sh",
+      content: prefix + ".",
+      original: "Keep the 500 rate.",
+    });
+    const query = "fallback vat pricing margin tax";
+    expect(await recallOutputWith(query, false)).toContain(
+      "AMBIGUOUS (pricing)",
+    );
+    const parts: string[] = [];
+    await systemDigest({ sessionID: SID }, { system: parts });
+    const anchor = await compactionAnchor(12, SID);
+    expect(await compactionAnchor(12, SID, false)).toContain(
+      "Set fallbackVatBps to 800.",
+    );
+    expect(anchor.match(/Action: ask the user/g)).toHaveLength(2);
+    for (const text of [
+      parts.join("\n"),
+      anchor,
+      await recallOutputWith(query),
+    ]) {
+      expect(text).toContain("Action: ask the user");
+      expect(text).not.toMatch(/800|500|AMBIGUOUS|STALE|\[code-checked\]/);
+    }
+  });
+
+  test("a disputed requirement asks for clarification even when only the obsolete row ranks", async () => {
+    await appendMemory({
+      ...requirement,
+      content:
+        "Legacy checkout pricing requires fallbackVatBps of 800 for VAT.",
+      original: "Set fallbackVatBps to 800.",
+      claim: "800",
+      tags: ["user-guided"],
+    });
+    await appendMemory({
+      ...requirement,
+      content: "The new fiscal policy sets the emergency tax rate at 500.",
+      claim: "500",
+    });
+    const one = await selectRelevant(
+      "legacy checkout pricing",
+      1,
+      undefined,
+      undefined,
+      SID,
+      {
+        conflictCheck: true,
+        repoDir: repo,
+      },
+    );
+    expect(one.shown.map((m) => m.claim)).toEqual(["800"]);
+    for (const text of [
+      one.block,
+      await injectionBlock(),
+      await recallOutput(),
+      await pullOutput(),
+    ]) {
+      expect(text).toContain("CONFLICT (fallbackVatBps)");
+      expect(text).toContain("Action: ask the user");
+      expect(text).not.toContain("the code is the bug");
+      expect(text).not.toContain("800");
+    }
+    expect(await recallOutput(false)).toContain("Set fallbackVatBps to 800.");
+  });
+
   test("no channel renders a withheld or contradicted row plain", async () => {
     await seed();
     const channels: Array<[string, string]> = [
