@@ -389,7 +389,7 @@ describe("legitimate hold", () => {
           expect(seat.starts).toHaveLength(0);
         }
       } finally {
-        await releaseSeatClaim(holder.claimId);
+        await releaseSeatClaim(holder);
         vi.advanceTimersByTime(250);
         await watchdog.wait("same trigger to finish after seat release", pass);
       }
@@ -538,7 +538,7 @@ describe("session eviction during a model call", () => {
         if (ending === "host_cancelled") expect(seat.ends).toHaveLength(0);
         const next = await probe();
         expect(next.outcome).toBe("admitted");
-        if (next.outcome === "admitted") await releaseSeatClaim(next.claimId);
+        if (next.outcome === "admitted") await releaseSeatClaim(next);
         expect(claims[0]?.expires_at).toBeGreaterThan(Date.now());
       } finally {
         park.release();
@@ -979,10 +979,10 @@ describe("idle and compaction on one session", () => {
 });
 
 describe("gate connection lifecycle", () => {
-  async function expectSkippedRelease(claimId: string) {
+  async function expectSkippedRelease(claim: gate.SeatClaim) {
     const warn = spyOn(console, "warn").mockImplementation(() => {});
     try {
-      await releaseSeatClaim(claimId);
+      await releaseSeatClaim(claim);
       expect(warn.mock.calls).toHaveLength(1);
       expect(warn.mock.calls[0]?.[0]).toMatch(
         /seat claim release skipped.*no cached connection.*expir/i,
@@ -1011,13 +1011,13 @@ describe("gate connection lifecycle", () => {
         process.env.OPENCODE_MEMORY_DIR = join(root, `other-${i}`);
         const other = await admitCaptureSeat(options);
         if (other.outcome !== "admitted") throw new Error(other.outcome);
-        await releaseSeatClaim(other.claimId);
+        await releaseSeatClaim(other);
       }
     } finally {
       process.env.OPENCODE_MEMORY_DIR = memory;
     }
     expect(heldGateDatabases()).not.toContain(gateDbPath());
-    await expectSkippedRelease(first.claimId);
+    await expectSkippedRelease(first);
     expect(readClaims()).toEqual(claims);
   });
 
@@ -1035,7 +1035,7 @@ describe("gate connection lifecycle", () => {
       waitBudgetMs: 0,
     });
     expect(admission.outcome).toBe("admitted");
-    await releaseSeatClaim((admission as { claimId: string }).claimId);
+    await releaseSeatClaim(admission as gate.SeatClaim);
 
     // The claim is gone...
     expect(readClaims()).toEqual([]);
@@ -1089,7 +1089,7 @@ describe("gate connection lifecycle", () => {
     // closing the connection does not delete rows. (The file goes with the
     // store root; a live claim's TTL owns any recovery.)
     expect(removeStore(join(root, "memory"))).toBe(true);
-    await expectSkippedRelease((admission as { claimId: string }).claimId);
+    await expectSkippedRelease(admission as gate.SeatClaim);
     expect(existsSync(join(root, "memory"))).toBe(false);
   });
 });
