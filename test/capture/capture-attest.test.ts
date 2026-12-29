@@ -64,7 +64,11 @@ describe("ledger attestation", () => {
       ),
     ).toEqual({ attested: true, via: "ledger" });
     expect(
-      guidedAttestation({ ...base, guided: true, claim: "8.25" }, ""),
+      guidedAttestation(
+        { ...base, guided: true, claim: "8.25" },
+        "",
+        "The rate is 8.25.",
+      ),
     ).toEqual({ attested: true, via: "value" });
     expect(guidedAttestation({ ...base, guided: true }, "bun test")).toEqual({
       attested: true,
@@ -77,6 +81,95 @@ describe("ledger attestation", () => {
       attested: true,
       via: "undecidable",
     });
+  });
+  test.each([
+    ["47", "147", false],
+    ["47", "47_000", false],
+    ["47", "−47", false],
+    ["0x47", "0x83", false],
+    ["1.4.4", "1.4.3", false],
+    ["1.4.4", "1.4.4", true],
+    ["127.0.0.2", "127.0.0.1", false],
+    ["v47", "v83", false],
+    ["v83", "v83", true],
+    ["5000", "5,000", true],
+    ["5,000", "5000", true],
+    ["$47", "4700%", false],
+    ["$ 0.47", "47%", false],
+    ["47%", "$ 0.47", false],
+    ["4700%", "€ 47", false],
+    ["£47", "£ 47", true],
+    ["47", "47\u202f000", false],
+    ["47000", "47\u00a0000", true],
+    ["47 percent", "47\u00a0percent", true],
+    ["1.4.4-beta.1", "1.4.4-beta.2", false],
+    ["1.4.4+rc.1", "1.4.4+rc.2", false],
+    ["30", "30s", true],
+    ["30ms", "30s", false],
+    ["10MB", "10 MB", true],
+    ["8.25%", "8.25\npercent", true],
+    ["1..47", "1..83", false],
+    ["47", "-47", false],
+    ["47", "47.5", false],
+    ["47", "47%", false],
+    ["47", "47,000", false],
+    ["47", "v47", false],
+    ["47", "47", true],
+    ["0.025", "2.5 percent", true],
+    ["2.5%", "0.025", true],
+    ["9007199254740993", "9007199254740992", false],
+  ] as const)(
+    "check the whole claim %s against %s even with a ledger hit",
+    (claim, stated, supported) => {
+      const candidate = {
+        type: "context",
+        scope: "run",
+        content: "Use bun for builds.",
+        guided: true,
+        claim,
+        kw: ["bun"],
+      };
+      expect(
+        guidedAttestation(candidate, "bun test", `The limit is ${stated}.`)
+          .attested,
+      ).toBe(supported);
+    },
+  );
+  test("a real quote cannot vouch for extra numbers or a partial literal", () => {
+    const row = {
+      type: "context",
+      scope: "run",
+      content: "Set the limit to 47.",
+      guided: true,
+      original: "47",
+      claim: "47",
+    };
+    expect(guidedAttestation(row, "", "Use 147.").attested).toBe(false);
+    expect(
+      guidedAttestation(
+        {
+          ...row,
+          original: "Use 47%.",
+          content: "Percent for LABEL must be 47%.",
+        },
+        "",
+        "Use 47%.",
+      ).attested,
+    ).toBe(false);
+    expect(
+      guidedAttestation(
+        { ...row, original: "Use 83." },
+        "",
+        "Use 83. Keep 47 retries.",
+      ).attested,
+    ).toBe(false);
+    expect(
+      guidedAttestation({ ...row, content: "Use 47 and 83." }, "", "Use 47.")
+        .attested,
+    ).toBe(false);
+    expect(
+      guidedAttestation({ ...row, original: undefined }, "", "").attested,
+    ).toBe(false);
   });
   test("a guided row naming nothing the session used is refused", () => {
     expect(

@@ -17,10 +17,8 @@
 // So the tag is earned by CHECKABILITY, not by attribution. A guided row keeps
 // it when it carries a handle a later session can verify outside the prose:
 //
-//   - a value. A number, in the user's own words or in the declared claim. The
-//     contradiction surface already code-checks these against the tree, and a
-//     rate, a limit or a requirement is the kind of thing only the user can
-//     supply.
+//   - a value. For unclassified guidance, numbers in the distilled prose
+//     and claim must also occur in the user's words.
 //   - a name the session used. One of the candidate's declared retrieval
 //     keywords appears in the tool ledger, so the convention was exercised, not
 //     merely asserted. "we use bun here" is confirmable by a `bun` command;
@@ -38,6 +36,7 @@
 // can grant the tag again. A wrong grant costs every later session and puts an
 // unchecked sentence in the lane this store has measured being obeyed over the
 // code.
+import { claimKey } from "../core/claim-key.ts";
 import { userSpecified } from "./spec-source.ts";
 import type { CaptureCandidate } from "./prompt.ts";
 
@@ -68,9 +67,75 @@ export function ledgerText(calls: readonly LedgerEntry[]): string {
   return parts.join(" ");
 }
 
-/** A stated number: the user supplied a value, which is checkable by definition. */
+/** Cheap screen for a possible number, including digits in names. */
 export function statesValue(text: string): boolean {
   return /\d/.test(text);
+}
+
+// Keep version strings, numeric suffixes and unfamiliar forms such as
+// 0x83 intact. A shared prefix is not evidence for a different number.
+function values(text: string): string[] {
+  // Use the same spacing for a turn and its normalized quote.
+  // Grouping separators and currency markers belong to the literal.
+  const literals = text
+    .replace(/\s+/g, " ")
+    .match(
+      /(?<![\w.])[+−-]?(?:\p{Sc} *)?v?(?:\d{1,3}(?:[, ]\d{3}(?!\d))+|\d+|\.\d+)\w*(?:(?:\.{1,2}|[+-])\w+)*(?: *%| +percent\b)?/giu,
+    );
+  return (literals ?? []).map((s) =>
+    s.replace(/[ ,]/g, "").replace(/percent$/i, "%"),
+  );
+}
+
+// A model may expand "30s" to "30 seconds". Allow a bare number
+// on either side without treating "30ms" and "30s" as interchangeable.
+function quantity(value: string): string | undefined {
+  return /^([+-]?\d+(?:\.\d+)?)(?:ms|s|min|h|KB|MB|GB|px)$/i.exec(value)?.[1];
+}
+
+// Accept equivalent decimal and percentage spellings only when one
+// explicitly says percent. Keep currencies and version numbers literal.
+function includesValues(text: string, proposed: string[]): boolean {
+  const source = new Set(values(text));
+  const missing = proposed.filter((v) => !source.has(v));
+  if (!missing.length) return true;
+  const quantities = new Set<string>();
+  const decimals = new Set<string>();
+  const percentages = new Set<string>();
+  for (const v of source) {
+    if (/\p{Sc}/u.test(v)) continue;
+    const bare = quantity(v);
+    if (bare) quantities.add(bare);
+    (v.endsWith("%") ? percentages : decimals).add(claimKey(v, false));
+  }
+  return missing.every((v) => {
+    if (/\p{Sc}/u.test(v)) return false;
+    const bare = quantity(v);
+    if (bare) return source.has(bare);
+    if (quantities.has(v)) return true;
+    const key = claimKey(v, false);
+    return percentages.has(key) || (v.endsWith("%") && decimals.has(key));
+  });
+}
+
+// Check the fields independently so prose starting with "percent" cannot
+// change the meaning of a preceding claim. Classified rows have their own
+// authority rules. A keyword match cannot supply a missing user value.
+export function guidedValues(
+  candidate: CaptureCandidate,
+  userText: string,
+  quote?: string,
+): "unsupported" | "supported" | "none" {
+  if (candidate.klass) return "none";
+  const proposed = [
+    ...values(candidate.claim ?? ""),
+    ...values(candidate.content),
+  ];
+  if (!proposed.length) return "none";
+  return (!quote || includesValues(quote, proposed)) &&
+    includesValues(userText, proposed)
+    ? "supported"
+    : "unsupported";
 }
 
 // Word-boundary test on a haystack with no `\b`: `_` is a word character here
@@ -120,14 +185,20 @@ export type AttestVerdict =
 export function guidedAttestation(
   candidate: CaptureCandidate,
   ledger: string,
+  userText = "",
 ): AttestVerdict {
   if (candidate.guided !== true) return { attested: true, via: "undecidable" };
-  // A value is a NUMBER. `claim` is contractually the user's value, but it
-  // arrives from the model, so it earns the grant only by stating a figure the
-  // contradiction surface can actually compare — prose in that field is the same
-  // unchecked sentence as prose anywhere else.
-  const words = `${candidate.claim ?? ""} ${candidate.original ?? ""} ${candidate.content}`;
-  if (statesValue(words)) return { attested: true, via: "value" };
+  // Check the user turns too, since a substring quote can cut a larger
+  // number short.
+  const evidence = guidedValues(candidate, userText, candidate.original);
+  if (evidence === "unsupported") return { attested: false };
+  if (
+    evidence === "supported" ||
+    statesValue(candidate.original ?? "") ||
+    (candidate.klass &&
+      statesValue(`${candidate.claim ?? ""} ${candidate.content}`))
+  )
+    return { attested: true, via: "value" };
   if (!candidate.kw || !candidate.kw.length)
     return { attested: true, via: "undecidable" };
   // No ledger means no window into what the session did, not a session that did
@@ -164,7 +235,8 @@ export function withholdUngroundedGuidance(
         !c.guided ||
         !userSpecified(c.ref, c.claim, userText) ||
         (c.original && !userSpecified(c.ref, c.claim, c.original)));
-    if (!unsupported && guidedAttestation(c, ledger).attested) continue;
+    if (!unsupported && guidedAttestation(c, ledger, userText).attested)
+      continue;
     // A verbatim rule still stands on its own even when the model
     // attached an unsupported classification to it.
     const verbatim =

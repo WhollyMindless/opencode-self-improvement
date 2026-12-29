@@ -50,6 +50,22 @@ a full user statement stored verbatim can keep its tag without a code verdict. T
 still apply to the prose.
 This check does not reclassify existing rows.
 
+## Numbers in unclassified guidance
+
+A model can omit the class and even the comparison fields. Before giving
+that prose priority in future sessions, capture checks that the numbers in
+the prose and claim occur in user turns and in the retained quote, if any.
+For example, a quote saying `83` cannot support a proposed `47`. An explicit
+percentage can match its decimal equivalent. A missing value removes the
+priority, quote and comparison fields. Ordinary capture checks still apply.
+
+This checks numeric evidence only. A matching number could refer to
+another setting or use different units. An extra line number or a
+changed spelling like `v1.4.4` to `1.4.4` can cost a row its priority. The
+ordinary code check can then refuse the row if it contradicts the tree.
+Matching a number supplies no conflict verdict and cannot establish a
+specification. Existing rows and classified claims are unchanged.
+
 ## What the check will read
 
 One thing: a unique top-level `const` with a literal value. Comments, string
