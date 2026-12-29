@@ -22,6 +22,9 @@ import type { ToolRegister } from "./deps.ts";
 import { UpdateArgs, validated } from "./schema.ts";
 import { UNVERIFIED_QUOTE, userSaid } from "./user-quote.ts";
 
+const CHECK_UPDATE =
+  "Check current memories with memory_recall and the available history with memory_evidence before retrying.";
+
 export const register: ToolRegister = (editor, deps) => {
   const {
     toolIds,
@@ -35,7 +38,7 @@ export const register: ToolRegister = (editor, deps) => {
     validated(UpdateArgs, {
       name: "memory_update",
       description:
-        "Update an existing memory (gated like remember; the prior entry is superseded, not erased). `query` selects which row to update: its exact id (ts), a clock fragment (e.g. HH:MM:SS.mmm), or a unique substring of its content. Omitting `query` targets the most recent active row of scope+type. An unmatched or ambiguous `query` fails closed and writes nothing. A prose edit carries over everything the call does not name — ordinary tags, issue, keywords, status, and the row's repository. Capture-only guidance provenance is removed from replacements. Naming a row that was already updated to exactly this content (metadata included) reports the duplicate; if its live successor holds the prose and only the metadata you name differs, the successor is updated. A failure after the write is reported as PARTIAL: the replacement is durable and memory_undo merge/force restores the old row.",
+        "Update an existing memory (gated like remember; the prior entry is superseded, not erased). `query` selects which row to update: its exact id (ts), a clock fragment (e.g. HH:MM:SS.mmm), or a unique substring of its content. Omitting `query` targets the most recent active row of scope+type. An unmatched or ambiguous `query` fails closed and writes nothing. A prose edit carries over everything the call does not name — ordinary tags, issue, keywords, status, and the row's repository. Capture-only guidance provenance is removed from replacements. Naming a row that was already updated to exactly this content (metadata included) reports the duplicate; if its live successor holds the prose and only the metadata you name differs, the successor is updated. On PARTIAL, check what changed before retrying. memory_undo restores file snapshots and can affect other rows.",
       async execute(args, context): Promise<{ content: string }> {
         const { sid } = toolIds(context);
         await bindSessionIdentity(sid);
@@ -234,14 +237,15 @@ export const register: ToolRegister = (editor, deps) => {
                 mutated = true;
                 const replacement = outcome.ts;
                 const retired = target.ts;
-                // The merge_review PARTIAL shape (156e887) applied to
-                // update: the replacement IS durable, so the message says
-                // exactly which follow-up step failed and what a retry does
-                // ( — never claim "Nothing was written" from here).
-                const partial = (why: string) => ({
+                // Appending, retiring the target and recording the audit can
+                // succeed independently. A retry re-resolves the target.
+                const audit =
+                  outcome.evidenceError !== undefined
+                    ? ` The write_promoted audit line was not recorded (${outcome.evidenceError}).`
+                    : "";
+                const partial = (result: string, advice: string) => ({
                   content:
-                    `memory_update PARTIAL: replacement ${replacement} IS on disk (memory_undo merge or force ` +
-                    `restores ${retired}), but ${why}. Re-running this update reports the duplicate.` +
+                    `memory_update PARTIAL: replacement ${replacement} IS on disk. ${result}.${audit} ${advice}` +
                     // narrowed a single-row supersede to the day file its ts
                     // names, so a busy file now faults HERE instead of faulting
                     // somewhere in the gate's sweep. The gate may still have
@@ -265,23 +269,20 @@ export const register: ToolRegister = (editor, deps) => {
                   });
                 } catch (err) {
                   return partial(
-                    `retiring ${retired} failed: ${err instanceof Error && err.message ? err.message : String(err)}`,
+                    `Retiring ${retired} failed: ${err instanceof Error && err.message ? err.message : String(err)}`,
+                    CHECK_UPDATE,
                   );
                 }
                 if (!retiredNow) {
-                  // merge_review checks exactly this boolean (156e887);
-                  // "Updated (superseded X)" cannot be printed over a
-                  // retirement a parallel supersession performed — that
-                  // pointer names a DIFFERENT successor, and the confident
-                  // line would hide a second active row.
                   return partial(
-                    `${retired} had ALREADY been retired by another supersession while this call ran — ` +
-                      `it points at that successor, not at ${replacement}; check memory_evidence`,
+                    `This call did not retire ${retired}. Another writer may have chosen a different successor`,
+                    CHECK_UPDATE,
                   );
                 }
-                if (outcome.evidenceError !== undefined) {
+                if (audit) {
                   return partial(
-                    `its write_promoted audit line was not recorded (${outcome.evidenceError})`,
+                    `This call retired ${retired}`,
+                    "No retry is needed to save this update.",
                   );
                 }
                 const written =
@@ -447,12 +448,13 @@ export const register: ToolRegister = (editor, deps) => {
           return {
             content: mutated
               ? `memory_update PARTIAL: a step after the durable write failed: ${msg}. ` +
-                "Re-running this update reports the duplicate; inspect with memory_evidence."
+                CHECK_UPDATE
               : gateDurable.length > 0
                 ? `memory_update PARTIAL: ${msg} No replacement was written, but this call had ALREADY retired ` +
                   `${gateDurable.length} row(s) (${gateDurable.join(", ")}): those retirements ARE on ` +
                   "disk and their audit lines may not all have landed. Re-running this update will not undo " +
-                  "them — reconcile with memory_evidence / memory_undo before retrying."
+                  "them. " +
+                  CHECK_UPDATE
                 : `memory_update blocked: ${msg} Nothing was written.`,
           };
         }

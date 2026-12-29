@@ -54,4 +54,10 @@ A prose edit carries the previous row's ordinary tags, issue link, retrieval key
 
 Naming a row that an earlier update already superseded reports the duplicate when the live successor already holds exactly that content. When only the metadata you named differs, the update runs against the successor instead of dead-ending.
 
-If a failure happens after the new row is already durable, the reply says `PARTIAL`. The message names what failed, the replacement stands on disk, and `memory_undo` (merge or force) brings the old row back.
+## Recovering from a partial update
+
+Read the `PARTIAL` reply before retrying. If the replacement is on disk and the old row was retired, a missing `write_promoted` audit entry does not require another write.
+
+If retirement failed or another writer changed the target, check current memories with `memory_recall` and available history with `memory_evidence`. A retry looks up the target again. It can finish a pending retirement, but it can also find no match if another writer retired the row in favor of a different successor. Check any other retirements listed in the reply even if no replacement was written.
+
+To correct the text again, verify the current row and pass its exact ID to `memory_update`. Use `memory_undo` only for file snapshot recovery. Merging can leave the correction active, and forcing a snapshot taken between the append and retirement can make both versions active. A restore can also affect unrelated rows in the same file.

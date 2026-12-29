@@ -171,9 +171,8 @@ describe("the row an update replaces is retired BY the update", () => {
         return record(...args);
       },
     );
-    let out: { content: string };
-    try {
-      out = await pa.tools.memory_update.execute(
+    const update = () =>
+      pa.tools.memory_update.execute(
         {
           type: "context",
           scope: "planning",
@@ -183,13 +182,32 @@ describe("the row an update replaces is retired BY the update", () => {
         },
         ctx("ses-race"),
       );
+    let out: { content: string };
+    try {
+      out = await update();
     } finally {
       spy.mockRestore();
     }
     expect(fired).toBe(true);
     expect(out.content).toMatch(/PARTIAL/);
     expect(out.content).toMatch(/IS on disk/);
-    expect(out.content).not.toMatch(/Nothing was written/);
+    expect(out.content).not.toMatch(
+      /Nothing was written|memory_undo|reports the duplicate/,
+    );
+    expect(out.content).toContain(`did not retire ${T}`);
+    expect(out.content).toContain("memory_recall");
+    const rows = await active();
+    expect(rows).toHaveLength(2);
+    const replacement = rows.find((m) => m.content.endsWith("every morning"));
+    if (!replacement)
+      throw new Error("Missing replacement after concurrent edit");
+    expect(out.content).toContain(replacement.ts);
+    expect((await loadAll()).find((m) => m.ts === T)?.superseded_by).toBe(D);
+    // The named row points elsewhere. Retrying cannot find our replacement.
+    expect((await update()).content).toContain("no active context row");
+    expect((await active()).map((m) => m.ts).sort()).toEqual(
+      [D, replacement.ts].sort(),
+    );
   });
 
   test("a messageless or non-Error audit fault cannot report a clean Updated", async () => {
@@ -470,7 +488,10 @@ describe("the successor verdict tells the truth about content and metadata", () 
       spy.mockRestore();
     }
     expect(first.content).toMatch(/PARTIAL/);
-    expect(first.content).toMatch(/merge or force/);
+    expect(first.content).toContain(`Retiring ${T} failed`);
+    expect(first.content).toContain("memory_recall");
+    expect(first.content).not.toMatch(/memory_undo|reports the duplicate/);
+    expect(await active()).toHaveLength(2);
     const retry = await pa.tools.memory_update.execute(
       {
         type: "context",
