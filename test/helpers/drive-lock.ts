@@ -6,7 +6,7 @@ import { setImmediate as nextTurn } from "node:timers/promises";
 // Yield to I/O between timers so each retry sees its own scheduled instant.
 export async function driveLock<T>(
   acquire: () => Promise<T>,
-  beforeTimer?: (attempt: number) => void,
+  beforeTimer?: (attempt: number) => void | Promise<void>,
 ) {
   const watchdog = AbortSignal.timeout(10_000);
   vi.useFakeTimers();
@@ -30,7 +30,9 @@ export async function driveLock<T>(
         );
       if (!done && vi.getTimerCount()) {
         timerSteps++;
-        beforeTimer?.(timerSteps);
+        // A real holder may need to exit before the next virtual retry.
+        const ready = beforeTimer?.(timerSteps);
+        if (ready) await ready;
         vi.advanceTimersToNextTimer();
       }
     }

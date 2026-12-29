@@ -120,3 +120,8 @@ are documented in [ADR 0004](../adr/0004-viewer-startup-token.md).
 The viewer is a trusted admin seat. Its edits and deleted-entry restores skip the
 model-facing grounding and deduplication gates but honor the same value
 rejections: [docs/internals/import-quarantine.md](../internals/import-quarantine.md).
+
+Restoring a deleted entry brings back the saved memory without the user's
+verbatim quote (`original`). The deletion log omits that field, and the viewer
+ignores quotes supplied by the client. A pre-deletion snapshot can still
+contain the quote. Restoring one entry does not read that snapshot.

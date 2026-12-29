@@ -106,6 +106,29 @@ an `auto_capture_refused` reason; queue overflow and unavailable subscriptions a
 reported as skips. Evidence remains best-effort on unwritable disks. Status uses
 explicit terminal reasons when present and retains inference for legacy records.
 
+## Relevance delivery evidence
+
+For a named session, `relevance_delivered` records the current relevance block
+handed to the host. Each request can produce one best-effort event, including
+repeats of a frozen block. It cannot confirm provider receipt. Query
+`memory_evidence` with `ev="relevance_delivered"` and the desired date.
+
+- `channel=system` follows successful system appends. On the user channel,
+  OpenCode calls the optional `ContextEvent.confirmRelevance` with the current
+  block after updating outgoing messages. A suppressed update gets no
+  receipt even if older history contains the same text. A missing event
+  alone cannot establish non-delivery. Other message adapters may omit
+  the callback and evidence writes are best-effort.
+- `mode=block` includes facts-only blocks. `empty` means selection produced
+  no block. `digest_only` means no relevance selection rode this request.
+- `ids` lists the durable row timestamps that fit the frozen block.
+  `sessionFacts` counts volatile facts. `utf8Bytes` measures the whole
+  relevance block including facts, excluding message wrappers, replayed
+  history and the standing digest. Open-thread delivery remains separate.
+
+The event follows existing evidence visibility rules. It omits prompts,
+memory text, session fact text and content hashes.
+
 ## Capabilities and attribution
 
 The useful baseline is tools, resolved ownership, prompt observations and
