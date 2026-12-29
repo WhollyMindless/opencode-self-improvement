@@ -11,9 +11,25 @@ Capture records the kind of statement, and the verdict follows the class:
 
 | Captured statement | Class | Verdict on a detected conflict |
 | --- | --- | --- |
-| User states the required value for a declared constant | `spec` | The user is the authority; change the constant to the stated requirement. |
+| User states an uncontested requirement for a declared constant | `spec` | Change the constant to the stated requirement. |
+| Active, visible requirements for that constant differ | `spec` | Ask the user which value applies before recommending or making a change. |
 | User describes how working code behaves | `behavior` | Code is the authority; keep the constant and raise the mismatch with the user. |
 | Authority is unclear | Omit `klass` | Keep plain guidance and its staleness caveat; emit no CONFLICT verdict. |
+
+For a unique declaration within the scan below, the check considers all
+active specifications visible to the session before ranking. A new requirement
+can invalidate an earlier instruction even if the new row stays out of the
+prompt. Injection, open threads, compaction, recall and contextual pull
+replace disputed prose and quotes with a clarification request. The stored
+memories stay intact, so the question can recur until the conflict is resolved.
+Retire the obsolete row after confirming the requirement. Rewriting the
+current row alone can drop its classification and leave the obsolete one
+as the only specification. The check applies when rendering memory. A tool
+result already handed to the host remains part of its history.
+
+For numeric constants, `0.5` and `50%` agree. String versions like `"1.1"` and
+`"1.10"` remain distinct. A missing claim or an unexplained unit difference
+like `50` versus `50 minutes` also warrants a question when specs compete.
 
 ## What the check will read
 
@@ -24,7 +40,7 @@ and depth 3, preferring `src/`, and it does not follow source links or resolve
 imports.
 
 Anything it cannot settle — an ambiguous declaration, unreadable or invalid
-source, an exhausted budget, a claim outside its reach — keeps the plain
+source, an exhausted budget, a lone claim outside its reach — keeps the plain
 guidance and its staleness caveat and emits no verdict. The JavaScript/TypeScript
 parser loads only when a row needs a code check; an explicit opt-out never
 loads it. Use attribution keeps the stored row's identity and prose while

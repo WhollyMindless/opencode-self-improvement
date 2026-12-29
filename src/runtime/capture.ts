@@ -102,6 +102,7 @@ import {
   describeGateError,
   GLOBAL_SEAT_KEY,
   releaseSeatClaim,
+  type SeatClaim,
 } from "../capture/seat-gate.ts";
 import {
   conversationTurns,
@@ -477,9 +478,8 @@ export function configureAutoCapture(
         inProviderCall?: boolean;
         /** The seat claim this pass holds, once admitted through the
          * cross-process gate. Released in the finally below — on every exit
-         * path, including a throw, so a claim is never stranded on a pass
-         * that ended. */
-        seatClaim?: string;
+         * path, including a throw. A busy release can finish in the background. */
+        seatClaim?: SeatClaim;
         live?: LiveCapture;
         consumed?: LiveWindow;
       };
@@ -1011,7 +1011,7 @@ export function configureAutoCapture(
             // fire time, and refunding it would re-open event-loop churn.
             return;
           } else {
-            pass.seatClaim = admission.claimId;
+            pass.seatClaim = admission;
           }
           // Both continuing paths awaited inside the gate block — the wait
           // itself, or the fail-open rendering — and this is a new await
