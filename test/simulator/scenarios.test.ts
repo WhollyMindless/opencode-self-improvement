@@ -213,7 +213,7 @@ test("a fresh host sees the saved fact and an unconfirmed capture after forced e
     expect(health.lastTerminal).toBeUndefined();
     expect(
       (await resumed.invoke("reader", "memory_status", {})).content,
-    ).toInclude("reached the model call but recorded no verdict");
+    ).toInclude("reached adapter preparation but recorded no capture outcome");
   });
 }, 30000);
 

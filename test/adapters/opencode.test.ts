@@ -108,6 +108,39 @@ describe("OpenCode tool and identity adapter", () => {
     expect(await host.directories.fromSession?.("s")).toBeUndefined();
   });
 
+  test("userMessages returns only text the user typed in their own session", async () => {
+    let row: unknown = { id: "s" };
+    const attached = (body: string) => `<file name="n.txt">\n${body}\n</file>`;
+    const ctx: PluginCtx = {
+      session: {
+        async hook() {},
+        get: async () => row,
+        context: async () => [
+          { type: "user", text: "First." },
+          { type: "assistant", content: [{ type: "text", text: "agent" }] },
+          { type: "synthetic", text: "background result" },
+          { type: "compaction", summary: "user said so" },
+          {
+            type: "user",
+            text: `Read these.\n\n${attached("a </file> b")}\n${attached("c")}`,
+          },
+        ],
+      },
+    };
+    const host = createOpenCodeHost(ctx);
+    const typed = await host.userMessages?.("s");
+    expect(typed?.map((text) => text.trim())).toEqual([
+      "First.",
+      "Read these.",
+    ]);
+    row = { data: { id: "s", parentID: "parent" } };
+    expect(await host.userMessages?.("s")).toBeUndefined();
+    row = undefined;
+    expect(await host.userMessages?.("s")).toBeUndefined();
+    ctx.session = undefined;
+    expect(await host.userMessages?.("s")).toBeUndefined();
+  });
+
   test("lookup and registration failures reach the caller without fabricated success", async () => {
     const failure = new Error("host unavailable");
     const host = createOpenCodeHost({

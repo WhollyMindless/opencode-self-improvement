@@ -11,7 +11,10 @@ import {
   parseGenerateSampling,
   toCaptureGenerateOptions,
 } from "../host/sampling.ts";
+import { observeInference, selectedModel } from "../telemetry/inference.ts";
+import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
+import { isDeepStrictEqual } from "node:util";
 import {
   CaptureRequestError,
   captureRequestTimeout,
@@ -19,6 +22,7 @@ import {
 } from "../capture/request.ts";
 import { cmpTs } from "../core/cmp-ts.ts";
 import { evidenceDir } from "../core/config/paths.ts";
+import type { guarded as Guarded } from "../core/hooks.ts";
 import { session, setCurrent } from "../core/state.ts";
 import {
   AUTO_CAPTURE_TAG,
@@ -32,6 +36,7 @@ import {
   writeTarget,
 } from "../identity/repokey.ts";
 import { loadAll } from "../store/files/load.ts";
+import { StoreBusyError } from "../store/lock.ts";
 import { isInjectable } from "../store/model/predicates.ts";
 import {
   type Reader,
@@ -42,25 +47,19 @@ import { quarantineCandidate } from "../store/quarantine/quarantine.ts";
 import { flattenMemoryText } from "../store/sanitize.ts";
 import { redactSecrets } from "../store/secrets.ts";
 import {
+  captureEvidenceContext,
   recordBestEffort,
   recordCaptureLagBestEffort,
   recordSyncBestEffort,
   safeErrorMessage,
 } from "../telemetry/record.ts";
-import {
-  type AvailabilityIndex,
-  availabilityIndex,
-} from "../capture/available.ts";
 import { ledgerText, withholdUngroundedGuidance } from "../capture/attest.ts";
 import {
   parseCandidatesDecoded,
   parseModelRef,
 } from "../capture/candidates.ts";
 import { touchedFiles } from "../capture/triggers.ts";
-import {
-  claimVerdictFromContent,
-  materializePremiseCertificate,
-} from "../capture/checked.ts";
+import { materializePremiseCertificate } from "../capture/checked.ts";
 import {
   findGuidedQuotes,
   mergeGuidedCandidates,
@@ -68,27 +67,26 @@ import {
   validateGuidedQuotes,
 } from "../capture/guided-rules.ts";
 import {
-  buildAttestedCommands,
-  fixClaimEnabled,
-  unverifiedFixClaim,
-} from "./fix-claim.ts";
+  checkCandidate,
+  checkCitations,
+  createAvailabilityTracker,
+  type RefusalReceipt,
+} from "./candidate-checks.ts";
+import { buildAttestedCommands, fixClaimEnabled } from "./fix-claim.ts";
+import { citableEvidence } from "../capture/citations.ts";
 import { lagSince } from "../capture/lag.ts";
 import {
   advanceCaptureCursor,
-  attestedGateFailures,
-  attestedFindings,
   captureCursor,
   captureSignalSince,
   deltaMessages,
   guidedStatementInWindow,
+  offerEvidence,
+  hasLateCaptureEvidence,
   prefixFingerprint,
   transcriptReplaced,
 } from "../capture/policy.ts";
-import {
-  buildCapturePrompt,
-  MAX_FINDING_CITATION_CHARS,
-  MAX_FINDING_COMMAND_CHARS,
-} from "../capture/prompt.ts";
+import { buildCapturePrompt } from "../capture/prompt.ts";
 import {
   classifyProviderRefusal,
   PERMANENT_REFUSAL_REASONS,
@@ -112,13 +110,10 @@ import {
 } from "./transcript.ts";
 
 interface CaptureDependencies {
+  subscriptionFailed?: (subsystem: "capture") => void;
   instanceDir: string | undefined;
   gateContext: (sid?: string) => GateContext;
-  guarded: (
-    name: string,
-    fn: () => Promise<void>,
-    reportable?: () => boolean,
-  ) => Promise<void>;
+  guarded: typeof Guarded;
   /**
    * Fix A (FINDINGS 2026-11-08 §4b): called after a guided row is promoted,
    * so every tracked session recomputes its epoch and the NEXT request of
@@ -216,6 +211,25 @@ type TurnCadenceEntry = {
 
 const activeCadence = new Map<string, TurnCadenceEntry>();
 const turnCadenceState = new Map<string, TurnCadenceEntry>();
+
+// Idle and cadence read the same live session, even across registrations.
+// Keep only active passes. A later, non-overlapping trigger remains independent.
+type LiveWindow = {
+  turn: number;
+  model: string;
+  calls: number;
+  messages: CaptureTranscript;
+  policy: readonly unknown[];
+  order: number;
+  cursor: ReturnType<typeof captureCursor>;
+};
+type LiveCapture = {
+  key: object | string;
+  done: PromiseWithResolvers<LiveWindow | undefined>;
+  waiters: number;
+};
+const liveCaptures = new Map<object | string, LiveCapture>();
+let captureOrder = 0;
 
 function turnCadenceEntry(sid: string): TurnCadenceEntry {
   let entry = activeCadence.get(sid) ?? turnCadenceState.get(sid);
@@ -326,7 +340,13 @@ const SEAT_ADMISSION_WAIT_FRACTION = 0.5;
 export function configureAutoCapture(
   host: MemoryCaptureHost,
   options: Record<string, unknown>,
-  { instanceDir, gateContext, guarded, onGuidedPromoted }: CaptureDependencies,
+  {
+    instanceDir,
+    gateContext,
+    guarded,
+    onGuidedPromoted,
+    subscriptionFailed,
+  }: CaptureDependencies,
 ) {
   let onCompactCapture: CompactCapture | undefined;
   let onTurnCapture: TurnCapture | undefined;
@@ -378,65 +398,27 @@ export function configureAutoCapture(
     // capture instead of re-reading the whole session every time.
     const captureOnSignal = options.captureOnSignal === true;
     const captureDelta = options.captureDelta === true;
+    // `checkOptions` has already made both counts non-negative integers. An
+    // invalid value arrives here as 0, with its warning reported.
+    //
     // Turn-cadence trigger: fire a capture pass every N usage receipts
     // that are new to the session's accounting, per session. Default on at
     // 5, the cadence the knob was benchmarked at, so auto-capture is
     // observable mid-run; a headless run delivers its single turn-end
     // event only at process exit, where the pass is cut off before it
-    // finishes. An explicit 0 stays the off switch.
-    const turnCadenceRaw = options.captureEveryNTurns;
-    // A positive integer or nothing. Booleans are excluded on purpose:
-    // Number(true) is 1, the most aggressive cadence there is, and a typo
-    // must not buy it. A numeric string is accepted like every other
-    // numeric option. An explicit invalid value still fails closed to off
-    // with one warning - a visible off, like an explicit 0 - and never
-    // substitutes the default silently, the captureModel rule above:
-    // guessing what the user typed is worse than the tax it replaces.
-    const turnCadenceValue =
-      typeof turnCadenceRaw === "number" ||
-      (typeof turnCadenceRaw === "string" && turnCadenceRaw.trim() !== "")
-        ? Number(turnCadenceRaw)
-        : Number.NaN;
+    // finishes. 0 is the off switch.
     const captureEveryNTurns =
-      turnCadenceRaw === undefined
-        ? 5
-        : Number.isSafeInteger(turnCadenceValue) && turnCadenceValue > 0
-          ? turnCadenceValue
-          : 0;
-    if (
-      turnCadenceRaw !== undefined &&
-      turnCadenceRaw !== 0 &&
-      !captureEveryNTurns
-    ) {
-      console.warn(
-        "[opencode-self-improvement] captureEveryNTurns is not a positive integer. Turn-cadence capture is off.",
-      );
-    }
+      (options.captureEveryNTurns as number | undefined) ?? 5;
     const modelRef = omitted ? null : parseModelRef(captureModelOpt);
     // Cross-process seat gate: the bound on concurrent capture passes per
     // seat across EVERY process sharing this store root. Default 1 — the
     // owner's shape is three terminals on one local seat. 0 is unlimited
-    // (today's behavior, the gate never touches the database). The gate keys
+    // (the gate never touches the database), and so is an invalid value: the
+    // gate's failure mode must never be "capture stops". The gate keys
     // on the resolved model ref and applies uniformly: no endpoint is ever
-    // classified, because the plugin layer cannot see one. An explicit but
-    // INVALID value disables the gate with one startup warning rather than
-    // guessing — the gate's failure mode must never be "capture stops", so
-    // invalid means unlimited, the same direction a mechanism failure takes.
-    const seatLimitRaw = options.captureSeatLimit;
-    const seatLimitValue =
-      typeof seatLimitRaw === "number" ||
-      (typeof seatLimitRaw === "string" && seatLimitRaw.trim() !== "")
-        ? Number(seatLimitRaw)
-        : Number.NaN;
-    const seatLimitValid =
-      Number.isSafeInteger(seatLimitValue) && seatLimitValue >= 0;
+    // classified, because the plugin layer cannot see one.
     const captureSeatLimit =
-      seatLimitRaw === undefined ? 1 : seatLimitValid ? seatLimitValue : 0;
-    if (seatLimitRaw !== undefined && !seatLimitValid) {
-      console.warn(
-        "[opencode-self-improvement] captureSeatLimit is not a non-negative integer. The cross-process seat gate is off (every capture pass runs ungated).",
-      );
-    }
+      (options.captureSeatLimit as number | undefined) ?? 1;
     if (!omitted && !modelRef) {
       // Invalid explicit model: skip registering the whole subscription
       // rather than guess (and warn once, at setup).
@@ -462,6 +444,13 @@ export function configureAutoCapture(
           ? source
           : "host_resolved";
       settings = { requestTimeoutMs, captureEveryNTurns, lookupSource };
+      const windowPolicy = [
+        captureDelta,
+        captureOnSignal,
+        captureMax,
+        guidedRules,
+        captureGenerateOptions,
+      ];
       const inFlight = new Set<Promise<unknown>>();
       let turnEndSeen = 0;
       let passesStarted = 0;
@@ -492,6 +481,8 @@ export function configureAutoCapture(
          * path, including a throw, so a claim is never stranded on a pass
          * that ended. */
         seatClaim?: string;
+        live?: LiveCapture;
+        consumed?: LiveWindow;
       };
       async function runPass(
         sid: string,
@@ -538,11 +529,6 @@ export function configureAutoCapture(
             pass,
           );
         } catch (error) {
-          // Classify BEFORE the bucket decision: a provider refusal names
-          // its own condition; an error that matches no pattern stays in
-          // capture_threw, and only a classified refusal may suppress.
-          const mirrored =
-            error instanceof CaptureRequestError ? "" : safeErrorMessage(error);
           // Only what the provider call itself threw is a provider refusal:
           // a transcript-read or preparation failure never reached the
           // provider, and blaming its credentials for that would suspend a
@@ -550,7 +536,7 @@ export function configureAutoCapture(
           const refusal =
             !pass.inProviderCall || error instanceof CaptureRequestError
               ? null
-              : classifyProviderRefusal(mirrored);
+              : classifyProviderRefusal(safeErrorMessage(error));
           reason =
             error instanceof CaptureRequestError
               ? error.reason
@@ -558,14 +544,7 @@ export function configureAutoCapture(
           // Include preparation failures, even when generation never started.
           await recordBestEffort(
             "auto_capture_refused",
-            {
-              session: sid,
-              trigger,
-              reason,
-              ...(error instanceof CaptureRequestError
-                ? {}
-                : { error: mirrored }),
-            },
+            { session: sid, trigger, reason },
             true,
             sid,
             gate.evidenceContext,
@@ -584,16 +563,19 @@ export function configureAutoCapture(
           if (!(error instanceof CaptureRequestError)) {
             if (trigger === "compaction") throw error;
             console.warn(
-              `[opencode-self-improvement] auto-capture (${trigger}) hook failed (ignored): ${mirrored}`,
+              `[opencode-self-improvement] auto-capture (${trigger}) hook failed (ignored): ${reason}`,
             );
           }
         } finally {
           pass.request.finish();
-          if (pass.seatClaim !== undefined) {
-            // Release the seat claim on EVERY exit path — completion, skip,
-            // throw — so a finished pass never costs the seat a TTL window.
-            // Best-effort inside: a refused release expires on its own.
-            await releaseSeatClaim(pass.seatClaim);
+          try {
+            if (pass.seatClaim !== undefined)
+              await releaseSeatClaim(pass.seatClaim);
+          } finally {
+            if (pass.live) {
+              liveCaptures.delete(pass.live.key);
+              pass.live.done.resolve(pass.consumed);
+            }
           }
           if (pass.started)
             await recordBestEffort(
@@ -640,7 +622,13 @@ export function configureAutoCapture(
         // no-op there). SYNC only: a lookup call here would break the
         // zero-token promise of the capture tests.
         bindSessionProvisional(sid, instanceDir);
-        return gateContext(sid);
+        const gate = gateContext(sid);
+        // Every line this pass writes names it, the write gate's included.
+        gate.evidenceContext = Object.freeze({
+          ...(gate.evidenceContext ?? captureEvidenceContext(sid)),
+          pass: randomUUID(),
+        });
+        return gate;
       }
 
       // ONE capture pass, shared by both triggers. `seeded` is a transcript
@@ -659,6 +647,8 @@ export function configureAutoCapture(
         pass: CapturePass,
       ): Promise<void> {
         const captureGate = gate;
+        // A compaction seed is already frozen when model lookup begins.
+        const seedOrder = seeded.length >= 200 ? ++captureOrder : undefined;
         const binding = sessionBindingToken(sid);
         const bindingChanged = () => {
           if (sessionBindingToken(sid) === binding) return false;
@@ -672,16 +662,62 @@ export function configureAutoCapture(
           return true;
         };
         const captureReader = captureGate.reader ?? readerFromSid(sid);
-        // Completion advances only to the turn this pass describes, even when
-        // default-model lookup or generation allows later turns to arrive.
-        const turnAtStart = session(sid).turns;
         // resolve the model BEFORE any skip so every capture evidence
         // line below can carry model= (cost attributable to a named model —
         // the real answer to the cost-surprise concern that justified the
         // required captureModel). Resolution itself is token-free.
-        // Freeze the source with the selection. The session may change while
-        // the host resolves its default or the pass waits for a seat.
+        // Freeze the inherited model before waiting on another pass.
         const inherited = modelRef ? null : sessionModel(sid);
+        // Wait before reading the cursor or taking a seat. Cancellation and
+        // timeout belong to this waiter and cannot release another pass.
+        // Compaction owns a separate, pre-replacement transcript.
+        let seatWaitBudgetMs = Math.floor(
+          requestTimeoutMs * SEAT_ADMISSION_WAIT_FRACTION,
+        );
+        let prior: LiveWindow | undefined;
+        if (trigger !== "compaction") {
+          const key = binding ?? sid;
+          for (;;) {
+            const active = liveCaptures.get(key);
+            if (!active) break;
+            const started = performance.now();
+            recordSyncBestEffort(
+              "auto_capture_deferred",
+              {
+                session: sid,
+                trigger,
+                reason: "session_busy",
+                wait_budget_ms: seatWaitBudgetMs,
+                wait_ms: seatWaitBudgetMs,
+              },
+              true,
+              sid,
+              captureGate.evidenceContext,
+            );
+            active.waiters++;
+            try {
+              const result = await pass.request.waitForAdmission(
+                active.done.promise,
+                seatWaitBudgetMs,
+              );
+              seatWaitBudgetMs -= Math.ceil(performance.now() - started);
+              if (result === null || seatWaitBudgetMs <= 0 || bindingChanged())
+                return;
+              prior = result;
+            } finally {
+              active.waiters--;
+            }
+          }
+          pass.live = {
+            key,
+            done: Promise.withResolvers<LiveWindow | undefined>(),
+            waiters: 0,
+          };
+          liveCaptures.set(key, pass.live);
+        }
+        // The waiter's window starts after admission. Later turns during
+        // lookup or generation still belong to a subsequent pass.
+        const turnAtStart = session(sid).turns;
         const model =
           modelRef ??
           inherited ??
@@ -691,12 +727,13 @@ export function configureAutoCapture(
         pass.model = model ?? undefined;
         // Ownership is frozen, but the transcript has not been read yet.
         if (bindingChanged()) return;
-        const modelTag = model ? modelRefTag(model) : undefined;
+        // Sanitize evidence only. The SDK and refusal key keep the exact ref.
+        const modelTag = model ? selectedModel(modelRefTag(model)) : undefined;
         // an instance with no workspace cannot say which repository the
         // mined rows belong to, and rows with no owner are exactly what the
         // store refuses. Skip BEFORE the model call — no tokens spent on a
         // capture that cannot be stored — and leave the reason in evidence.
-        if (!writeTarget(sid).ok) {
+        if (!(captureGate.writeAt ?? writeTarget(sid)).ok) {
           await recordBestEffort(
             "auto_capture_refused",
             { session: sid, trigger, ...(modelTag ? { model: modelTag } : {}) },
@@ -739,23 +776,46 @@ export function configureAutoCapture(
         // detecting it needs the messages. The read is a local host call;
         // the expensive artifact the gate saves — the capture model call —
         // is still saved.
-        const cursor = captureCursor(sid);
+        // Compaction can finish ahead of a live pass, even with a shorter transcript.
+        const order = seedOrder ?? ++captureOrder;
+        const policy = [...windowPolicy, host.captureProfile?.(model)];
+        const overlap =
+          prior &&
+          prior.model === modelTag &&
+          isDeepStrictEqual(prior.policy, policy)
+            ? prior
+            : undefined;
+        const latest = captureCursor(sid);
+        // Reopen only the live owner's advance. A compaction that
+        // superseded it keeps its own cursor.
+        const cursor =
+          prior && !overlap && latest.order === prior.order
+            ? prior.cursor
+            : latest;
+        // Compaction may have already captured a failure that arrived
+        // after the live prompt. Use both prompt boundaries for this waiter.
+        const newerSeed =
+          prior && (latest.order ?? 0) > prior.order ? latest : undefined;
+        // Only the same ledger can reuse a lifetime count. Without turn
+        // tracking ordinary passes still need unlisted entries beyond the cap.
+        const currentLedger = session(sid);
+        const sinceCalls = overlap
+          ? Math.max(overlap.calls, newerSeed?.calls ?? 0)
+          : currentLedger.turns === 0
+            ? undefined
+            : cursor.ledger && cursor.ledger.deref() !== currentLedger
+              ? 0
+              : cursor.calls;
+        const reopen = prior && !overlap ? prior.order : undefined;
         let transcript = seeded;
         let msgs = seededMsgs;
         // The array AS READ, before any delta slice: the cursor's fingerprint
         // covers the consumed prefix of that array, not of the window.
         let readMsgs = seededMsgs;
-        // A seeded compaction payload is the pre-compaction window the hook
-        // deliberately handed over (the Compaction Cliff: one round retains 53%
-        // of exact-wording rules), so it is mined whole and the cursor is not
-        // consulted — which also means the cursor advances TO its length, never
-        // past it by the old count.
-        const minedWhole = seededMsgs !== undefined;
-        // True when the context is no longer the array the cursor counted
-        // the offset names a transcript that does not exist, so
-        // the window below is the whole context, mined from the beginning.
+        // A compaction seed is mined whole. Live reads check whether
+        // the current transcript still contains the consumed prefix.
         let deltaRestart = false;
-        if (transcript.length < 200) {
+        if (seedOrder === undefined) {
           msgs = await pass.request.run(() => readTranscript(sid));
           if (bindingChanged()) return;
           readMsgs = msgs;
@@ -771,7 +831,12 @@ export function configureAutoCapture(
           }
         }
         if (captureOnSignal) {
-          let verdict = captureSignalSince(session(sid), cursor.turn);
+          let verdict = captureSignalSince(
+            session(sid),
+            cursor.turn,
+            sinceCalls,
+            reopen,
+          );
           if (
             !verdict.ok &&
             guidedStatementInWindow(
@@ -797,6 +862,23 @@ export function configureAutoCapture(
             return; // nothing durable this window; the cursor does NOT advance
           }
         }
+        const freshEvidence =
+          sinceCalls !== undefined &&
+          hasLateCaptureEvidence(session(sid), sinceCalls);
+        // Late tool evidence may have no new text. Reuse context only
+        // after the signal check so old guidance cannot trigger a pass.
+        if (
+          captureDelta &&
+          !deltaRestart &&
+          overlap &&
+          freshEvidence &&
+          transcript.length < 200
+        ) {
+          msgs = transcriptReplaced(readMsgs, overlap.cursor)
+            ? readMsgs
+            : deltaMessages(readMsgs, overlap.cursor.msgs);
+          transcript = flattenTranscript(msgs);
+        }
         if (transcript.length < 200) {
           // This return used to be silent, and that silence is why a dead
           // auto-capture looked like a working one: "the transcript was too
@@ -818,6 +900,37 @@ export function configureAutoCapture(
           );
           return; // too thin to mine reliably
         }
+        // Compare the unsliced transcript. A newer compaction can
+        // change the shared cursor without changing either live read.
+        const sameRead =
+          prior &&
+          readMsgs &&
+          prior.messages.length === readMsgs.length &&
+          prior.messages.every(
+            (m, i) =>
+              m.role === readMsgs[i].role && m.text === readMsgs[i].text,
+          );
+        if (
+          overlap &&
+          sameRead &&
+          !freshEvidence &&
+          overlap.turn === session(sid).turns
+        ) {
+          pass.consumed = overlap;
+          await recordBestEffort(
+            "auto_capture_skipped",
+            {
+              session: sid,
+              trigger,
+              reason: "overlapping_capture",
+              model: modelTag,
+            },
+            true,
+            sid,
+            captureGate.evidenceContext,
+          );
+          return;
+        }
         // The cross-process seat gate. Every decision above is in-process:
         // this pass can still wait for a seat the OTHER processes of this
         // store root are already using. The key is a CONSTANT — one seat
@@ -829,17 +942,11 @@ export function configureAutoCapture(
         // gate no longer consumes it. Placement is after every skip
         // decision — a deduped, cooled-down, suspended, model-less, or thin
         // pass returns above and cannot consume a slot — and before the
-        // auto_capture_start receipt: the receipt still means exactly one
-        // thing, the pass reached the model call, and a gated pass must not
-        // write it. A deferred pass keeps its window: the cursor advances
-        // only on a completed pass, so the next trigger mines everything
-        // since the last real pass. The condition is the limit alone: the
-        // no-model skip above guarantees a resolved model, and the key does
-        // not read it.
+        // auto_capture_start receipt. A gated pass cannot start preparation
+        // in the adapter or write that receipt. A deferred pass keeps its
+        // window. Only a completed pass advances the cursor for the next
+        // trigger, which mines everything since the last real pass.
         if (captureSeatLimit > 0) {
-          const seatWaitBudgetMs = Math.floor(
-            requestTimeoutMs * SEAT_ADMISSION_WAIT_FRACTION,
-          );
           const admission = await admitCaptureSeat({
             seatKey: GLOBAL_SEAT_KEY,
             limit: captureSeatLimit,
@@ -943,57 +1050,23 @@ export function configureAutoCapture(
         // not `[]`, means "this caller does not know about lessons" and leaves
         // the prompt byte-identical to before; an empty array is a statement
         // that nothing failed, and the prompt says so.
-        const attested = attestedGateFailures(session(sid), cursor.turn).map(
-          (f) =>
-            // Ledger args are raw tool input. A failing
-            // `bun test --token=sk-...` put the credential verbatim into the
-            // ATTESTED FAILURES block — the transcript scrub does not cover
-            // this input. Redact at construction, so the prompt renders the
-            // safe string AND the citation check compares against the same
-            // representation the model was shown (docs/adr/0006).
-            redactSecrets(f.arg ? `${f.cmd} — ${f.arg}` : f.cmd),
+        const promptLedger = session(sid);
+        const { callsTotal, turns } = promptLedger;
+        const evidence = offerEvidence(
+          promptLedger,
+          cursor.turn,
+          sinceCalls,
+          reopen,
         );
-        // A lesson citation must copy a COMPLETE displayed field. Substring
-        // presence cannot establish that the cited command ran:
-        // `includes("tsc")` accepted a lesson citing `tsc` when the only
-        // failure was `bun test --test-name-pattern tsc`. The list renders
-        // `cmd — arg`; membership is tested against each whole entry, its
-        // cmd, and its arg — never a fragment. `tsc` is none of those for
-        // that failure and is refused; the cmd-only citation the prompt's own
-        // example uses still passes.
-        const lessonSet = new Set<string>();
-        for (const f of attested) {
-          lessonSet.add(normWs(f).toLowerCase());
-          const sep = f.lastIndexOf(" — ");
-          if (sep > 0) {
-            lessonSet.add(normWs(f.slice(0, sep)).toLowerCase());
-            lessonSet.add(normWs(f.slice(sep + 3)).toLowerCase());
-          }
-        }
-        // Redact and flatten complete ledger fields before truncating them.
-        // The displayed observation is also the exact citation key.
-        const findings = attestedFindings(session(sid), cursor.turn).map(
-          ({ finding, arg }) => ({
-            observation: flattenMemoryText(redactSecrets(finding))
-              .trim()
-              .slice(0, MAX_FINDING_CITATION_CHARS)
-              .trimEnd(),
-            command: flattenMemoryText(redactSecrets(arg ?? ""))
-              .trim()
-              .slice(0, MAX_FINDING_COMMAND_CHARS)
-              .trimEnd(),
-          }),
-        );
-        const findingSet = new Set(findings.map((f) => f.observation));
+        const citable = citableEvidence(evidence);
         // Fix-claim verification: whole-field membership keys of every
         // PASS run's recorded arg in this session's ledger. Built once per pass
         // so a fix-claim row can be checked against the repo's own verdict, not
         // the model's retelling. Gated on the escape hatch so a disabled rule
         // pays nothing.
-        const fixClaimOn = fixClaimEnabled();
-        const fixAttested = fixClaimOn
+        const fixAttested = fixClaimEnabled()
           ? buildAttestedCommands(session(sid).calls)
-          : new Set<string>();
+          : undefined;
         // Hoisted so its length can be billed below.
         // Redact the COMPLETE transcript, THEN apply the character budget
         //. Cropping first can start the window INSIDE a credential:
@@ -1005,27 +1078,13 @@ export function configureAutoCapture(
           captureMax,
           redactSecrets(userProse).slice(-1500),
           knownRows,
-          attested,
-          findings,
+          citable.failures,
+          citable.findings,
         );
         const promptChars = capturePrompt.length;
-        // The receipt that a capture pass began, written SYNCHRONOUSLY at the
-        // last point before the model call — after every skip decision, so a turn
-        // that deliberately skipped (no signal, thin transcript) records
-        // `auto_capture_skipped` and never this line. `auto_capture_start` means
-        // exactly one thing: the pass reached the model call. It must not be
-        // async: an async write here yields the event loop several times and
-        // measurably shrinks the window the model call has to finish before the
-        // host exits. It sits after the context read and the known-rows read on
-        // purpose, so a start line with no `capture_cost` is a pass cut AT the
-        // model call — the state otherwise byte-identical to "disabled" or "ran
-        // and found nothing." The cost of that placement: a pass cut DURING the
-        // context read or the known-rows read, before this line, still leaves no
-        // trace, so that band is silent by design (see the evidence doc). The
-        // write is best-effort: an unwritable evidence log (read-only mount,
-        // foreign owner, ENOSPC) must never abort the pass before its model
-        // call — observability cannot be allowed to cause the loss it exists to
-        // detect.
+        // A capture start records admission. Adapter preflight can still
+        // fail before the first SDK invocation. Keep this synchronous so a
+        // fast host exit cannot preempt the receipt at an extra await.
         const modelSource = modelRef
           ? "explicit"
           : inherited
@@ -1056,20 +1115,33 @@ export function configureAutoCapture(
         // answer is not a refusal either. run() throws nothing but
         // CaptureRequestError outside the callback.
         pass.inProviderCall = true;
-        const text = await pass.request.run((signal) =>
-          generateText({
-            sessionID: sid,
-            model,
-            prompt: capturePrompt,
-            signal,
-            // Undefined unless a valid generateOverrides lock rides the
-            // omitted route: hosts that cannot use it ignore it, hosts that
-            // can translate it to their generation vocabulary.
-            options: captureGenerateOptions,
-          }),
+        const finishInference = observeInference(
+          pass.request.signal,
+          trigger,
+          modelTag,
+          captureGate.evidenceContext ?? captureEvidenceContext(sid),
         );
+        let text: string;
+        try {
+          text = await pass.request.run((signal) =>
+            generateText({
+              sessionID: sid,
+              model,
+              prompt: capturePrompt,
+              signal,
+              // Undefined unless a valid generateOverrides lock rides the
+              // omitted route: hosts that cannot use it ignore it, hosts that
+              // can translate it to their generation vocabulary.
+              options: captureGenerateOptions,
+            }),
+          );
+        } catch (error) {
+          finishInference(false, error);
+          throw error;
+        }
         pass.inProviderCall = false;
         pass.request.finish();
+        const attempt = finishInference(true);
         // bill our own call. `generate.text` resolves to `{ text }` and
         // nothing else — no `usage`, no `tokens` (probed against the running
         // host) — and capture is not part of any session's event stream, so a
@@ -1080,6 +1152,7 @@ export function configureAutoCapture(
         await recordBestEffort(
           "capture_cost",
           {
+            attempt,
             session: sid,
             trigger,
             prompt_chars: promptChars,
@@ -1099,6 +1172,7 @@ export function configureAutoCapture(
         // scanner whether a span closed — a closed span is not an answer
         // (`Draft [analysis].` closes and decodes to nothing).
         let { candidates, decoded } = parseCandidatesDecoded(text, captureMax);
+        let writeFailed = false;
         // Deterministic guided pre-pass (POC, FINDINGS 2026-11-08 §4, option
         // `captureGuidedRules`): the user's own lines decide what is guided —
         // the model phrases it but cannot veto it, and a quote the user never
@@ -1208,256 +1282,58 @@ export function configureAutoCapture(
             sid,
             captureGate.evidenceContext,
           );
-        // availability before authority. A candidate that restates a
-        // tracked file, or names a command the project already declares, is
-        // readable by the next session without a row — and capture costs about a
-        // third of a session's own generation.
-        //
-        // Built on FIRST USE, not on every pass. The build is a
-        // synchronous `git ls-files` plus a read of every tracked text file —
-        // measured here at 108 ms for 218 files and 2.11 MB — and the pass that
-        // needs it least is the one that would pay for it: a model answer of
-        // `[]` still scanned the tree. One build per pass is kept, so the cost is
-        // now bounded by the candidates that exist.
-        let availableIndex: AvailabilityIndex | undefined;
-        let availableMs = 0;
-        const availability = (): AvailabilityIndex => {
-          if (!availableIndex) {
-            const t0 = Date.now();
-            availableIndex = availabilityIndex(
-              captureReader.kind === "repo"
-                ? captureReader.scope.path
-                : undefined,
-            );
-            availableMs = Date.now() - t0;
-          }
-          return availableIndex;
-        };
-        // S1 (learn-from-failure): a row that CITES a failing command is
-        // claiming to be a lesson, and the claim is checked against the ledger,
-        // not against the model's retelling. ReMe (Findings ACL 2026) found
-        // selective addition beats full addition because one failed trajectory
-        // rarely carries enough context for a correct analysis — so the way
-        // this feature fails is by storing a wrong rule, and a rule about a
-        // failure that never happened (or that the agent already fixed) is the
-        // worst version of it: it rides every later session as an instruction.
-        //
-        // The gate is monotone. Only a row carrying `failure` makes the claim,
-        // so an ordinary `blocker` note — a type this capture path has always
-        // written — is untouched. Refusing every uncited blocker would delete
-        // rows the store has always kept, and a provenance fix does not buy a
-        // recall loss here.
-        //
-        // The findings gate extends the same contract to `finding` citations: a `learning` row
-        // that cites an attested finding is checked against the findings
-        // recorded from the tool ledger, with the same whole-field membership
-        // and the same monotone contract — a row without the field is
-        // untouched.
-        let lessonsKept = 0;
-        let lessonsRefused = 0;
-        let findingsKept = 0;
-        let findingsRefused = 0;
-        // `availVerdicts` counts candidates the availability check matched;
-        // `restatements` counts candidates refused because of it. Two numbers
-        // because they answer different questions — one about the check, one
-        // about the store — and a future consequence that is not refusal must
-        // not silently reuse the count.
-        let availVerdicts = 0;
+        const recordCheck = (
+          event:
+            | RefusalReceipt["event"]
+            | "auto_capture_lessons"
+            | "auto_capture_findings",
+          fields: Record<string, unknown>,
+        ) =>
+          recordBestEffort(
+            event,
+            {
+              session: sid,
+              trigger,
+              ...fields,
+              ...(modelTag ? { model: modelTag } : {}),
+            },
+            false,
+            sid,
+            captureGate.evidenceContext,
+          );
+        const cited = checkCitations(candidates, citable);
+        candidates = cited.kept;
+        // A pass that cites nothing writes neither line.
+        if (cited.lessons.kept || cited.lessons.refused)
+          await recordCheck("auto_capture_lessons", {
+            ...cited.lessons,
+            attested: citable.failures.length,
+          });
+        if (cited.findings.kept || cited.findings.refused)
+          await recordCheck("auto_capture_findings", {
+            ...cited.findings,
+            attested: citable.findings.length,
+          });
+        const tracker = createAvailabilityTracker(
+          captureReader.kind === "repo" ? captureReader.scope.path : undefined,
+        );
         let restatements = 0;
-        candidates = candidates.filter((c) => {
-          if (c.failure !== undefined) {
-            const cite = normWs(c.failure).toLowerCase();
-            if (cite && lessonSet.has(cite)) {
-              lessonsKept++;
-              return true;
-            }
-            lessonsRefused++;
-            return false;
-          }
-          if (c.finding !== undefined) {
-            if (c.finding !== null && findingSet.has(c.finding)) {
-              findingsKept++;
-              return true;
-            }
-            findingsRefused++;
-            return false;
-          }
-          return true;
-        });
-        if (lessonsKept || lessonsRefused)
-          await recordBestEffort(
-            "auto_capture_lessons",
-            {
-              session: sid,
-              trigger,
-              kept: lessonsKept,
-              refused: lessonsRefused,
-              attested: attested.length,
-              ...(modelTag ? { model: modelTag } : {}),
-            },
-            false,
-            sid,
-            captureGate.evidenceContext,
-          );
-        // The findings receipt mirrors auto_capture_lessons — attested
-        // is the size of the rendered block, kept/refused count the citation
-        // verdicts. A pass with no finding citations writes no line, exactly
-        // like the lessons line.
-        if (findingsKept || findingsRefused)
-          await recordBestEffort(
-            "auto_capture_findings",
-            {
-              session: sid,
-              trigger,
-              kept: findingsKept,
-              refused: findingsRefused,
-              attested: findings.length,
-              ...(modelTag ? { model: modelTag } : {}),
-            },
-            false,
-            sid,
-            captureGate.evidenceContext,
-          );
         for (const c of candidates) {
-          // Fix-claim enforcement: a decision/learning row that asserts a
-          // fix must cite a verification that actually passed in this session's
-          // ledger. Checked FIRST so a compound row (fix-asserting and
-          // order-shaped) records unverified_fix_claim here — the gate's order
-          // rule never sees a row this path refuses. Monotone: a row with no
-          // fix-asserting shape, or one that cites no command, is untouched.
-          // The refusal is a capture receipt, not a write_blocked line: the gate
-          // never sees these rows, so this line IS the refusal record, the same
-          // channel lessons/findings restatements use.
-          if (fixClaimOn && (c.type === "decision" || c.type === "learning")) {
-            const unverified = unverifiedFixClaim(c.content, fixAttested);
-            if (unverified) {
-              await recordBestEffort(
-                "auto_capture_fix_claim",
-                {
-                  session: sid,
-                  trigger,
-                  type: c.type,
-                  scope: redactSecrets(c.scope),
-                  reason: "unverified_fix_claim",
-                  // The unattested command, flattened so model prose cannot put
-                  // a control character into the day log (same discipline as the
-                  // restatement receipt's `matched`).
-                  missing: flattenMemoryText(unverified.missing),
-                  // The whole candidate, redacted then flattened: this line IS
-                  // the refusal record, so the audit line alone must be able to
-                  // replay the refused row (same discipline as the restatement
-                  // receipt's `content`).
-                  content: flattenMemoryText(redactSecrets(c.content)),
-                  ...(modelTag ? { model: modelTag } : {}),
-                },
-                false,
-                sid,
-                captureGate.evidenceContext,
-              );
-              continue;
-            }
-          }
-          // A candidate the working tree already states, or whose only content
-          // is a command the project already declares, is REFUSED here — before
-          // the gate, before the store. The next session can read it from the
-          // file named in the refusal line, so the row buys nothing, and a
-          // capture pass costs about a third of a session's own generation.
-          //
-          // The refusal is the hardened matcher's, not the original rule's: it
-          // fires only when EVERY assertion in the candidate is restatable
-          // verbatim modulo formatting, in a sentence of the same polarity,
-          // with no figure the tree does not carry. Every uncertainty — no
-          // git, an unreadable file, a byte cap, a dropped negation, one new
-          // number, one new clause — keeps the candidate. Fail-open is what
-          // protects the transport case: a fact the tree does not hold cannot
-          // match, so the store keeps everything only the store can carry. A
-          // wrong keep costs one redundant row; a wrong refusal costs a fact,
-          // and that is the direction the matcher's vetoes exist to make rare.
-          // History: docs/adr/.
-          const avail = availability().check(c.content);
-          if (avail) {
-            availVerdicts++;
-            restatements++;
-            await recordBestEffort(
-              "auto_capture_restatable",
-              {
-                session: sid,
-                trigger,
-                type: c.type,
-                scope: redactSecrets(c.scope),
-                reason: avail.reason,
-                where: avail.where,
-                // `matched` is a slice of the CANDIDATE, not of the tree, so it
-                // carries model prose too: measured, `Ship with \`npm run deploy\`.<NUL>`
-                // yields `matched` ending in the NUL. Flattened for the reason
-                // below.
-                matched: flattenMemoryText(avail.matched),
-                // The whole candidate: the refusal is a judgement about the
-                // tree, so the audit line alone must be able to replay or
-                // rebuild it. This line IS the refusal record — a restatable
-                // candidate never reaches the gate, so there is no adjacent
-                // `auto_capture_<action>` line for it, and `restatements` on
-                // the scan line counts exactly these.
-                //
-                // Both free-text fields here are flattened, which nothing else on
-                // this path does: `candidates.ts` checks type and scope for control
-                // characters but not content, `scrubFields` only redacts
-                // credentials, and the logfmt writer escapes `\ " \n \r \t` and
-                // nothing else. Without this, a NUL or U+2028 from model prose
-                // lands raw in the day log and `memory_evidence` hands it straight
-                // back to a model. Redact FIRST: flattening a PEM body would break
-                // the pattern that recognises it. The systemic version — flattening
-                // every string field in `scrubFields` — is deliberately NOT done
-                // here, because it would change the meaning of existing audit
-                // lines that carry multi-line values.
-                content: flattenMemoryText(redactSecrets(c.content)),
-                ...(c.guided ? { guided: true } : {}),
-                ...(modelTag ? { model: modelTag } : {}),
-              },
-              false,
-              sid,
-              captureGate.evidenceContext,
-            );
+          const checked = checkCandidate(c, tracker, fixAttested);
+          if ("refusal" in checked) {
+            const { event, fields } = checked.refusal;
+            if (event === "auto_capture_restatable") restatements++;
+            await recordCheck(event, fields);
             continue;
           }
-          // a numeric claim capture INFERRED (the user did not state
-          // it) that names a constant the tree also names is checked before it
-          // is stored. Only a contradiction refuses; "undecidable" is the
-          // transport case and keeps the row, labelled.
-          const claimRepoDir =
-            captureReader.kind === "repo"
-              ? captureReader.scope.path
-              : undefined;
-          const claim = c.guided
-            ? { verdict: "undecidable" as const }
-            : claimVerdictFromContent(claimRepoDir, c.content);
-          const verdict = claim.verdict;
-          if (verdict === "contradicts") {
-            await recordBestEffort(
-              "auto_capture_contradiction",
-              {
-                session: sid,
-                trigger,
-                type: c.type,
-                scope: redactSecrets(c.scope),
-                reason: "claim_contradicts_tree",
-                where: claim.ref ?? "",
-                matched: claim.claim ?? "",
-                ...(modelTag ? { model: modelTag } : {}),
-              },
-              false,
-              sid,
-              captureGate.evidenceContext,
-            );
-            continue;
-          }
+          const { claim } = checked;
           // Verified-tier writer: an agreed numeric claim also
           // earns a render-time premise certificate — the engine materialises
           // the check script (catalog: numeric-claim) and the row carries its
           // store-relative reference. A claim outside the catalog keeps the
           // row plain; the write choke point validates whatever rides through.
           const premiseCert = materializePremiseCertificate(
-            claimRepoDir,
+            tracker.repoDir,
             claim,
           );
           const original = c.original;
@@ -1488,7 +1364,7 @@ export function configureAutoCapture(
                   // numeric claim that agreed with the tree. Absent everywhere
                   // else, which is what makes `[unverified]` mean something
                   // instead of decorate everything.
-                  ...(verdict === "agrees" ? [CODE_CHECKED_TAG] : []),
+                  ...(claim.verdict === "agrees" ? [CODE_CHECKED_TAG] : []),
                   ...(trigger === "compaction" ? [CAPTURE_COMPACT_TAG] : []),
                   ...(c.guided ? [USER_GUIDED_TAG] : []),
                 ],
@@ -1496,6 +1372,7 @@ export function configureAutoCapture(
               { ...captureGate, durable },
             );
           } catch (err) {
+            writeFailed = true;
             // A refused write must not disappear into the hook's fail-soft
             // wrapper. Preserve any earlier gate retirements in the receipt.
             await recordBestEffort(
@@ -1505,7 +1382,8 @@ export function configureAutoCapture(
                 trigger,
                 type: c.type,
                 scope: redactSecrets(c.scope),
-                reason: String(err),
+                reason:
+                  err instanceof StoreBusyError ? "store_busy" : "write_failed",
                 retired: durable.join(",") || undefined,
                 model: modelTag,
               },
@@ -1575,29 +1453,23 @@ export function configureAutoCapture(
         // that separates a dead matcher from an honest one: `verdicts=0` at
         // `candidates>0`, across passes, is matcher death, and an empty
         // session — no candidates, no line — never produces it. When the
-        // index was never built (a pass abandoned before its first
-        // candidate), the read fields are zero and `tracked=false` says so.
-        if (availableIndex || candidates.length) {
-          const scan = availableIndex
-            ? availableIndex.scanned()
-            : { files: 0, bytes: 0, tracked: false, capped: false };
+        // index was never built (every row was refused as an unverified fix
+        // first), the read fields are zero and `tracked=false` says so.
+        if (candidates.length) {
+          const { verdicts, ...read } = tracker.scan();
           await recordBestEffort(
             "auto_capture_scan",
             {
               session: sid,
               trigger,
               candidates: candidates.length,
-              files: scan.files,
-              bytes: scan.bytes,
-              ms: availableMs,
-              tracked: scan.tracked,
-              capped: scan.capped,
+              ...read,
               // `verdicts` counts candidates the check matched, `restatements`
               // candidates refused as restatements. Equal while refusal is the
               // verdict's only consequence; kept apart because they count the
               // check and the store's fate, and a future consequence that is
               // not refusal must not silently reuse the count.
-              verdicts: availVerdicts,
+              verdicts,
               restatements,
               ...(modelTag ? { model: modelTag } : {}),
             },
@@ -1633,26 +1505,37 @@ export function configureAutoCapture(
           captureGate.evidenceContext,
           modelTag,
         );
-        // the window is consumed. Advance when a capture RAN, whatever it
-        // found — zero candidates is an answer, and re-mining an answered
-        // window every turn is precisely the cost this cursor exists to remove.
-        // A skip returns early and leaves the cursor where it was, so the next
-        // signal-bearing turn still mines everything since the last real pass.
+        // Only an already waiting trigger can retry an unusable answer.
+        // Otherwise even a model that always returns prose consumes its window.
+        const handled = decoded && !writeFailed;
+        if (pass.live?.waiters && !handled) return;
+        if (sessionBindingToken(sid) !== binding) return;
+        if (handled) evidence.answered(order);
         if (captureDelta || captureOnSignal) {
-          // A window is consumed by the pass that mined it. A seeded payload or
-          // a replaced transcript IS the whole window, so the cursor becomes its
-          // length; an ordinary delta window sits AFTER what was mined before.
-          const total = !Array.isArray(msgs)
-            ? cursor.msgs
-            : minedWhole || deltaRestart || !captureDelta
-              ? msgs.length
-              : cursor.msgs + msgs.length;
+          // A different model can need its own pass over unchanged text.
+          // Only a changed live read can replace a newer seed's prefix.
+          const preserve = sameRead ? newerSeed : undefined;
+          const total = preserve?.msgs ?? readMsgs?.length ?? cursor.msgs;
           advanceCaptureCursor(
             sid,
             total,
-            turnAtStart,
-            prefixFingerprint(readMsgs, total),
+            Math.max(turnAtStart, preserve?.turn ?? 0),
+            preserve ? preserve.fp : prefixFingerprint(readMsgs, total),
+            order,
+            handled ? callsTotal : undefined,
+            promptLedger,
           );
+        }
+        if (handled && pass.live && readMsgs && modelTag) {
+          pass.consumed = {
+            turn: turns,
+            calls: callsTotal,
+            model: modelTag,
+            messages: readMsgs,
+            policy,
+            order,
+            cursor,
+          };
         }
       }
 
@@ -1720,31 +1603,17 @@ export function configureAutoCapture(
               );
               opGate = bindCapture(sid);
               await track(runPass(sid, "idle", opGate));
-            } catch (err) {
-              // Teardown is not a capture failure: after cleanup the store may
-              // be gone, and a receipt here would be the ENOENT noise
-              // reports. Admitted-pass failures have already recorded their outcome.
+            } catch {
               if (controller.signal.aborted) return;
-              // The console line is the primary trace and the receipt is the
-              // copy: when the evidence log is the broken channel, the receipt
-              // below cannot land and the underlying failure would vanish with
-              // it — the counter names only the receipt event, not its cause.
-              // ONE rendering feeds both, so the two channels of this one
-              // failure cannot diverge in what they expose.
-              const failure = safeErrorMessage(err);
               console.warn(
-                `[opencode-self-improvement] auto-capture (idle) hook failed (ignored): ${failure}`,
+                "[opencode-self-improvement] auto-capture (idle) hook failed (ignored): capture_threw",
               );
-              // Fail-closed for the SESSION, never silent in the store: the
-              // same silence that hid the 2.2.5 shape break would make a
-              // throwing capture indistinguishable from one that never ran.
               await recordBestEffort(
                 "auto_capture_refused",
                 {
                   session: sid ?? "?",
                   trigger: "idle",
                   reason: "capture_threw",
-                  error: failure,
                 },
                 true,
                 sid,
@@ -1767,6 +1636,7 @@ export function configureAutoCapture(
           console.warn(
             `[opencode-self-improvement] auto-capture (idle) subscription failed (ignored): ${safeErrorMessage(err)}`,
           );
+          subscriptionFailed?.("capture");
         }
       })();
       captureCleanup = async () => {
@@ -1831,8 +1701,11 @@ export function configureAutoCapture(
           // before guarded() starts awaiting.
           const opGate = bindCapture(sid);
           return track(
-            guarded("session.compaction (auto-capture)", () =>
-              runPass(sid, "compaction", opGate, messages),
+            guarded(
+              "session.compaction (auto-capture)",
+              () => runPass(sid, "compaction", opGate, messages),
+              undefined,
+              "capture_failed",
             ),
           );
         };
@@ -1863,8 +1736,7 @@ export function configureAutoCapture(
       // is in flight, from any registration. A usage event delivered after
       // the pass completes is counted like any other, so at cadence 1 a
       // late event can schedule the next pass; that is the most aggressive
-      // setting this knob offers, and the reason the parse above accepts a
-      // positive integer and nothing else.
+      // setting this knob offers.
       if (captureEveryNTurns > 0) {
         const isFreshUsage = (sid: string, usage: SessionUsage): boolean => {
           const { seen } = turnCadenceEntry(sid);
@@ -1916,12 +1788,6 @@ export function configureAutoCapture(
         };
       }
     }
-  } else if (options.captureOnCompact === true) {
-    // autoCapture is the master switch, so an explicit false wins over a
-    // compaction trigger that was never turned off.
-    console.warn(
-      "[opencode-self-improvement] captureOnCompact is on but autoCapture is false; compaction capture stays disabled (autoCapture is the master switch).",
-    );
   }
   return { onCompactCapture, onTurnCapture, cleanup: captureCleanup, settings };
 }

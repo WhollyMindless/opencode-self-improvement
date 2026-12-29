@@ -111,7 +111,7 @@ function readStampFile(key: string): InitStamp | null {
  * day files, so the row's own day is not enough — the following day has to be
  * read too, or that migration is silently lost every night around midnight.
  */
-function auditDays(ts: string): string[] {
+export function auditDays(ts: string): string[] {
   const day = /^(\d{4}-\d{2}-\d{2})T/.exec(ts)?.[1];
   if (!day) return [];
   const next = new Date(`${day}T12:00:00.000Z`);
@@ -203,7 +203,7 @@ export interface StampRead {
  * caller already holds (its write target), so a normal init pays no second pair
  * of git probes; with neither, identity is resolved from `root`.
  *
- * Order: the file, then one audited legacy row (honoured once, then migrated).
+ * Read the file first, then try to migrate one audited legacy row.
  * Returns `stamp: null` when neither applies.
  */
 export async function readStamp(
@@ -220,11 +220,14 @@ export async function readStamp(
   const legacy = await legacyStampRow(scope, reader);
   if (!legacy) return { stamp: null, key, migrated: false };
   const stampError = writeStampFile(key, scope, root, legacy.head, legacy.ts);
+  // A failed copy leaves the row as the only source for the next init.
+  if (stampError !== undefined) {
+    return { stamp: legacy, key, migrated: false, stampError };
+  }
   return {
     stamp: legacy,
     key,
     migrated: true,
-    ...(stampError ? { stampError } : {}),
     ...(await retireLegacyStampRow(legacy.ts)),
   };
 }
@@ -241,7 +244,7 @@ export async function readStamp(
  * not land — the operator hears which half failed instead of reading a clean
  * migration.
  */
-async function retireLegacyStampRow(
+export async function retireLegacyStampRow(
   ts: string,
 ): Promise<{ retireError?: string }> {
   try {

@@ -8,7 +8,12 @@ const plugin: Plugin = {
   id: "opencode-self-improvement",
   async setup(raw) {
     const ctx: PluginCtx = raw;
-    const runtime = await setupMemory(createOpenCodeMemoryHost(ctx), {
+    let invalidCaptureOptions = false;
+    const host = createOpenCodeMemoryHost(ctx, () => {
+      invalidCaptureOptions = true;
+    });
+    const runtime = await setupMemory(host, {
+      invalidCaptureOptions,
       directory: ctx.location?.directory,
       options: ctx.options,
     });

@@ -539,63 +539,83 @@ describe("capture cost policy", () => {
       captureOnCompact: true,
     });
     const sid = "ses-seedcursor";
-    // A reply the host repeats verbatim: the assistant text cannot be what
-    // tells one transcript from the next.
-    const reply = {
-      type: "assistant",
-      text: longText("Done. The change is committed."),
-    };
-    loaded.capture.context.messages = [
-      { type: "user", text: longText("ALPHA-request fix pricing") },
-      reply,
-    ];
-    loaded.capture.generate.response = "[]";
-    await loaded.sessionHooks.prompt?.({
-      sessionID: sid,
-      prompt: { text: longText("ALPHA") },
-    });
-    loaded.capture.events.push(turnEnd(sid));
-    await waitFor(() => loaded.capture.generate.calls.length === 1);
-
-    // The hook hands over the pre-compaction window whole: four messages, all
-    // four mined. The cursor becomes 4 — adding the prior 2 to it claims six
-    // messages were consumed when only four exist.
-    const four = [
-      { type: "user", text: longText("GAMMA-request one") },
-      reply,
-      { type: "user", text: longText("GAMMA-request two") },
-      reply,
-    ];
-    resetCaptureCooldowns();
-    await loaded.sessionHooks.compaction?.({
-      sessionID: sid,
-      system: [],
-      messages: four,
-    });
-    await waitFor(() => loaded.capture.generate.calls.length === 2);
-
-    // The post-compaction transcript: the four mined messages plus two new ones.
-    resetCaptureCooldowns();
-    loaded.capture.context.messages = [
-      ...four,
-      { type: "user", text: longText("BETA-request fix shipping") },
-      {
+    // The compaction hook returns before capture commits its cursor.
+    // Start each new window only after the preceding pass finishes.
+    async function waitForPass(trigger: "idle" | "compaction") {
+      const finish = await waitFor(
+        () =>
+          evidence().find(
+            (line) =>
+              line.session === sid &&
+              line.ev === "auto_capture_finish" &&
+              line.trigger === trigger,
+          ),
+        { message: `${trigger} capture finish for ${sid}` },
+      );
+      expect(finish.reason).toBe("completed");
+    }
+    try {
+      // A reply the host repeats verbatim: the assistant text cannot be what
+      // tells one transcript from the next.
+      const reply = {
         type: "assistant",
-        content: [
-          { type: "text", text: longText("BETA-answer free at 100.00") },
-        ],
-      },
-    ];
-    await loaded.sessionHooks.prompt?.({
-      sessionID: sid,
-      prompt: { text: longText("BETA") },
-    });
-    loaded.capture.events.push(turnEnd(sid));
-    await waitFor(() => loaded.capture.generate.calls.length === 3);
-    const third = String(loaded.capture.generate.calls[2].prompt);
-    expect(third).toInclude("BETA-request");
-    expect(third).not.toInclude("GAMMA-request");
-    await loaded.cleanup();
+        text: longText("Done. The change is committed."),
+      };
+      loaded.capture.context.messages = [
+        { type: "user", text: longText("ALPHA-request fix pricing") },
+        reply,
+      ];
+      loaded.capture.generate.response = "[]";
+      await loaded.sessionHooks.prompt?.({
+        sessionID: sid,
+        prompt: { text: longText("ALPHA") },
+      });
+      loaded.capture.events.push(turnEnd(sid));
+      await waitForPass("idle");
+      expect(loaded.capture.generate.calls).toHaveLength(1);
+
+      // The hook hands over the pre-compaction window whole: four messages, all
+      // four mined. The cursor becomes 4 — adding the prior 2 to it claims six
+      // messages were consumed when only four exist.
+      const four = [
+        { type: "user", text: longText("GAMMA-request one") },
+        reply,
+        { type: "user", text: longText("GAMMA-request two") },
+        reply,
+      ];
+      resetCaptureCooldowns();
+      await loaded.sessionHooks.compaction?.({
+        sessionID: sid,
+        system: [],
+        messages: four,
+      });
+      await waitForPass("compaction");
+      expect(loaded.capture.generate.calls).toHaveLength(2);
+
+      // The post-compaction transcript: the four mined messages plus two new ones.
+      resetCaptureCooldowns();
+      loaded.capture.context.messages = [
+        ...four,
+        { type: "user", text: longText("BETA-request fix shipping") },
+        {
+          type: "assistant",
+          content: [
+            { type: "text", text: longText("BETA-answer free at 100.00") },
+          ],
+        },
+      ];
+      await loaded.sessionHooks.prompt?.({
+        sessionID: sid,
+        prompt: { text: longText("BETA") },
+      });
+      loaded.capture.events.push(turnEnd(sid));
+      await waitFor(() => loaded.capture.generate.calls.length === 3);
+      const third = String(loaded.capture.generate.calls[2].prompt);
+      expect(third).toInclude("BETA-request");
+      expect(third).not.toInclude("GAMMA-request");
+    } finally {
+      await loaded.cleanup();
+    }
   });
 
   // the boundary message alone is not the boundary. An ordinary

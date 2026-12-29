@@ -17,6 +17,8 @@
 // everywhere — which keeps every upgrade non-breaking.
 import { createHash } from "node:crypto";
 import { lstatSync, realpathSync, statSync } from "node:fs";
+import { dirname, isAbsolute, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import { runCommandSync } from "../core/runtime/proc.ts";
 import { SESSION_CAP } from "../core/lru.ts";
 
@@ -168,6 +170,83 @@ export function normalizeDirPath(p: string): string {
   return r || "/";
 }
 
+// Probe the nearest available path so disconnecting an origin doesn't
+// change the key on a folding volume. Check parents too, since a folding
+// leaf can still have case-sensitive ancestors.
+function foldsLocalOrigin(path: string): boolean {
+  let actual = statOrNull(path);
+  while (!actual) {
+    const parent = dirname(path);
+    if (parent === path) break;
+    path = parent;
+    actual = statOrNull(path);
+  }
+  const fold = isCaseInsensitivePath(path);
+  if (fold === null)
+    return process.platform === "win32" || process.platform === "darwin";
+  if (!fold || !actual || actual.ino === 0) return false;
+  // Avoid expansions such as ß to SS, which are different filenames.
+  const upper = path.replace(/./gu, (c) =>
+    c.toUpperCase().length === c.length ? c.toUpperCase() : c,
+  );
+  return [path.toLowerCase(), upper].every((spelling) => {
+    const st = statOrNull(spelling);
+    return st?.dev === actual.dev && st.ino === actual.ino;
+  });
+}
+
+// A local origin is relative to its worktree. Keep hosted URLs and scp
+// syntax on the existing transport-independent path.
+function originIdentity(remote: string, worktree: string): string {
+  let local: string;
+  if (/^file:\/\//i.test(remote)) {
+    try {
+      // Git treats ? and # as filename characters and lets the filesystem
+      // follow symlinks before "..". URL parsing would discard both details.
+      if (process.platform === "win32") {
+        local = fileURLToPath(
+          remote.replaceAll("#", "%23").replaceAll("?", "%3F"),
+        );
+      } else {
+        const path = /^file:\/\/(?:localhost)?(\/.*)$/i.exec(remote)?.[1];
+        if (!path) return `local\0${remote}`;
+        local = decodeURIComponent(path);
+      }
+    } catch {
+      return `local\0${remote}`;
+    }
+  } else if (!isAbsolute(remote) && /^[^/]+:/.test(remote)) {
+    return normalizeRemote(remote);
+  } else {
+    // POSIX resolves symlinks before a following "..". path.resolve
+    // would erase that part of the origin before the filesystem sees it.
+    local =
+      process.platform === "win32"
+        ? resolve(worktree, remote)
+        : isAbsolute(remote)
+          ? remote
+          : `${worktree}/${remote}`;
+  }
+
+  // A remote can name a Windows network share. Do not make filesystem
+  // requests to it just to derive the repository key.
+  if (process.platform === "win32" && /^[\\/]{2}/.test(local))
+    return normalizeRemote(remote);
+
+  // Git accepts a missing suffix when only the .git directory exists.
+  if (!statOrNull(local) && statOrNull(local + ".git")?.isDirectory())
+    local += ".git";
+  if (foldsLocalOrigin(local)) return normalizeRemote(remote);
+  // Namespace BOTH spellings, including the lowercase one. Otherwise the
+  // old shared key would grant one repository access to the other's rows.
+  try {
+    local = realpathSync.native(local);
+  } catch {
+    // An unavailable origin still has a case-preserving absolute path.
+  }
+  return `local\0${local}`;
+}
+
 // Resolve the current repo from any start dir (never throws; a non-git dir
 // simply scopes by the hash of its own normalized path).
 export function resolveRepo(startDir: string): RepoScope {
@@ -176,7 +255,7 @@ export function resolveRepo(startDir: string): RepoScope {
   const remote = git(["git", "remote", "get-url", "origin"], path);
   const key = remote
     ? createHash("sha1")
-        .update(normalizeRemote(remote))
+        .update(originIdentity(remote, path))
         .digest("hex")
         .slice(0, 12)
     : createHash("sha1")
@@ -192,7 +271,20 @@ export function resolveRepo(startDir: string): RepoScope {
 // drift: a long-lived server must not grow this with every session
 // ever seen.
 const byDir = new Map<string, RepoScope>();
-const bySession = new Map<string, { dir: string; scope: RepoScope }>();
+const bySession = new Map<
+  string,
+  { dir: string; scope: RepoScope; provisional: boolean }
+>();
+
+// Refresh recency without replacing the token held by an in-flight capture.
+function bindingFor(sid: string) {
+  const entry = bySession.get(sid);
+  if (entry) {
+    bySession.delete(sid);
+    bySession.set(sid, entry);
+  }
+  return entry;
+}
 
 /** Opaque binding identity, replaced even when a session moves away and back. */
 export function sessionBindingToken(sid: string): object | undefined {
@@ -209,10 +301,16 @@ function scopeForDir(dir: string): RepoScope {
 }
 
 export function rememberSessionDir(sid: string, dir: string): void {
-  provisional.delete(sid);
-  const prev = bySession.get(sid);
-  if (prev && prev.dir === dir) return;
-  bySession.set(sid, { dir, scope: scopeForDir(dir) });
+  setBinding(sid, dir, false);
+}
+
+function setBinding(sid: string, dir: string, provisional: boolean): void {
+  const prev = bindingFor(sid);
+  if (prev?.dir === dir) {
+    prev.provisional = provisional;
+    return;
+  }
+  bySession.set(sid, { dir, scope: scopeForDir(dir), provisional });
   while (bySession.size > SESSION_CAP)
     bySession.delete(bySession.keys().next().value as string);
 }
@@ -223,35 +321,40 @@ export function rememberSessionDir(sid: string, dir: string): void {
 // far as the flow can know (never the module scope, which belongs to whoever
 // loaded LAST, residual multi-setup gap). Real identity from the event
 // stream or the session-row API always replaces a provisional binding.
-const provisional = new Set<string>();
-
 export function bindSessionProvisional(
   sid: string,
   dir: string | undefined,
 ): void {
   if (!sid || sid === "?" || !dir || bySession.has(sid)) return;
-  rememberSessionDir(sid, dir);
-  provisional.add(sid);
+  setBinding(sid, dir, true);
+}
+
+// A host's own answer that may be out of date: better than a guess at this
+// workspace, never better than a firm binding.
+export function bindSessionStandIn(sid: string, dir: string): void {
+  if (sessionDirFirm(sid)) return;
+  setBinding(sid, dir, true);
 }
 
 // sessionDir, but only when the binding is FIRM (learned from the session's
 // own events or the session row) — the guard for lookups that must not stop
 // early on a provisional guess.
 export function sessionDirFirm(sid?: string): string | undefined {
-  if (sid && provisional.has(sid)) return undefined;
-  return sessionDir(sid);
+  if (!isNamedSid(sid)) return undefined;
+  const entry = bindingFor(sid);
+  return entry?.provisional ? undefined : entry?.dir;
 }
 
 export function sessionDir(sid?: string): string | undefined {
   if (!sid || sid === "?") return undefined;
-  return bySession.get(sid)?.dir;
+  return bindingFor(sid)?.dir;
 }
 
 // The scope a write/read belongs to: the session's when known, else the
 // module scope (null = unscoped process = global rows).
 export function repoScopeFor(sid?: string): RepoScope | null {
   if (sid && sid !== "?") {
-    const e = bySession.get(sid);
+    const e = bindingFor(sid);
     if (e) return e.scope;
   }
   return current;
@@ -264,7 +367,7 @@ export function repoScopeFor(sid?: string): RepoScope | null {
 // is null, which the ambient reader has always read as "everything").
 export function sessionScope(sid?: unknown): RepoScope | undefined {
   if (!isNamedSid(sid)) return undefined;
-  return bySession.get(sid)?.scope;
+  return bindingFor(sid)?.scope;
 }
 
 /** Did the host actually name a session? ("?" and absent mean nobody.) */
@@ -297,5 +400,4 @@ export function writeTarget(sid?: unknown): WriteTarget {
 export function resetSessionScopes(): void {
   bySession.clear();
   byDir.clear();
-  provisional.clear();
 }

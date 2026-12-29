@@ -12,11 +12,12 @@ import {
 import type { guarded as Guarded } from "../core/hooks.ts";
 import { peekTurn, setCurrent } from "../core/state.ts";
 import type { CompactCapture, TurnCapture } from "../host/capture.ts";
-import type { MemoryLifecycleHost } from "../host/lifecycle.ts";
-import {
-  bindSessionProvisional,
-  rememberSessionDir,
-} from "../identity/repokey.ts";
+import type {
+  CompactionEvent,
+  LifecycleDiagnostics,
+  MemoryLifecycleHost,
+} from "../host/lifecycle.ts";
+import { bindSessionProvisional } from "../identity/repokey.ts";
 import { compactionAnchor } from "../inject/anchor.ts";
 import type { createInjectionEpochs } from "../inject/epochs.ts";
 import { formatMemory } from "../inject/format.ts";
@@ -51,7 +52,9 @@ export interface RideAt {
   turnKey?: string;
 }
 
-interface HookDependencies {
+interface HookDependencies extends LifecycleDiagnostics {
+  subscriptionFailed?: (subsystem: "lifecycle") => void;
+  observeCompaction?: (phase: CompactionEvent["phase"]) => void;
   guarded: typeof Guarded;
   sessions: ReturnType<typeof createInjectionEpochs>;
   instanceDir: string | undefined;
@@ -64,7 +67,10 @@ interface HookDependencies {
     at?: RideAt,
   ) => Promise<void>;
   bindSessionIdentity: (sid: string | undefined) => Promise<void>;
-  bindSessionFromApi: (sid: string | undefined) => Promise<void>;
+  bindSessionFromApi: (
+    sid: string | undefined,
+    directory?: string,
+  ) => Promise<void>;
   measuredTurns: Map<string, Measured>;
   flushStatus: (sid: string) => Promise<void>;
   /** Which tool results may carry a pull and what they search. */
@@ -104,6 +110,9 @@ async function reportPullLosses(losses: PullLoss[]): Promise<void> {
 export async function registerHooks(
   host: MemoryLifecycleHost,
   {
+    observeCompaction,
+    subscriptionFailed,
+    samplingWarning,
     guarded,
     sessions,
     instanceDir,
@@ -124,6 +133,7 @@ export async function registerHooks(
 
   // Bookkeeping: track the active session/tool/call before a tool runs.
   return host.register({
+    samplingWarning,
     beforeTool: (event) =>
       guarded("tool.execute.before", async () => {
         setCurrent({
@@ -339,6 +349,7 @@ export async function registerHooks(
     // while it still exists, BEFORE the summarizer replaces it.
     compact: (event) =>
       guarded("session.compaction (onCompacting)", async () => {
+        observeCompaction?.(event.phase);
         const sid =
           typeof event?.sessionID === "string" ? event.sessionID : undefined;
         setCurrent({ sessionID: event?.sessionID });
@@ -369,8 +380,7 @@ export async function registerHooks(
       }),
 
     identity: ({ sessionID: sid, directory: dir }) => {
-      if (dir !== undefined) rememberSessionDir(sid, dir);
-      else void guarded("session bind (api)", () => bindSessionFromApi(sid));
+      void guarded("session bind (api)", () => bindSessionFromApi(sid, dir));
     },
     usage: async (usage) => {
       const { sessionID } = usage;
@@ -420,6 +430,7 @@ export async function registerHooks(
       console.warn(
         `[opencode-self-improvement] lifecycle subscription or cleanup failed (ignored): ${safeErrorMessage(err)}`,
       );
+      subscriptionFailed?.("lifecycle");
     },
   });
 }

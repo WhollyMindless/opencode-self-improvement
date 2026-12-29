@@ -77,6 +77,9 @@ directories are covered automatically.
 - **Shutdown:** stop admission synchronously, release registrations and join the
   cleanup promise when the host permits it. Disposal awaits every admitted pass
   and its terminal evidence; no teardown duration decides whether a row survives.
+  An admitted pass can still send its request during shutdown. The runtime passes
+  `lifecycle.dispose` a promise that settles when all passes have ended. Keep any
+  hook that changes capture requests in place until then.
   The request owns `captureRequestTimeoutMs` (default 60,000 ms, a positive integer),
   covering host lookup/transcript reads and isolated generation. Its signal reaches
   the provider API. A legacy SDK that drops the signal may continue remote work,
@@ -143,14 +146,58 @@ runtime binds attribution at callback entry and retains it across awaits. Global
 and per-harness statistics use the same store; attribution never partitions
 ownership. Historical unattributed records count as OpenCode for compatibility.
 
+### What setup can verify
+
+After the version check, `setupMemory` checks the original host before wrapping
+its methods for attribution. Every host needs callable `tools.registerTools`
+and `lifecycle.register`, even when a degraded host registers nothing.
+`tools.directories` may be empty. Both directory lookups and `installCommands`
+must be callable if supplied. Directory lookup and identity events are independent.
+
+Some hosts attach APIs or replace `tools.directories` during registration.
+Once registration returns, setup requires a callable `dispose` and checks the
+current directory port and its optional methods. Session lookups keep using
+that validated object. Firm bindings from before that point stand. A lookup
+still pending on a method the host kept is awaited. If it finds nothing, a
+prompt or tool call waiting on it, or the next one, asks once more. An answer
+from a replaced method on the same port is only a guess: the next prompt or
+tool call asks the replacement. Setup also validates all non-capture
+declarations before starting capture or recording startup.
+A failed lookup check or declaration mismatch releases the registration.
+The contract provides no rollback for commands or tools already installed.
+
+Both compaction modes use `LifecycleHandlers.compact`. An omitted phase means
+`combined` and either `prepare` or `complete` means `split`. If registration
+delivers a compaction event, setup rejects a conflicting declaration, including
+`unavailable`. With no event, the registration alone cannot distinguish the
+modes. After setup the engine compares each phase with the live declaration
+and warns once per conflicting pair per runtime. An unreadable declaration
+also warns once. The actual phase still controls capture, anchor delivery and
+bookkeeping. Host conformance tests establish phase pairing, order and cancellation.
+
+`MemoryRuntime.capabilities` exposes live values for adapter inspection.
+Apart from observed compaction phases, setup checks the shape of non-capture
+declarations. A host can still report `tools: false` while registering tools.
+Conformance tests against the host must verify the remaining guarantees.
+
+- A tool registry can defer its editor callback until first use. Verify the
+  installed definitions and their execution there.
+- Identity, usage, tool and prompt events and all context surfaces share one
+  lifecycle registration. Test their subscription, decoding, writable sinks
+  and outgoing observations independently. `LifecycleHandlers.error` reports
+  failures and does not establish successful subscription.
+- Check cache placement on actual requests and cooperative and forced shutdown
+  in the host process. A disposer alone cannot establish that cleanup is joined.
+  Capture lifetime verification is a separate check.
+
 ## Tool obligations
 
 No shared tool handler imports a vendor SDK. These obligations remain shared:
 
 | Tool | Required context or behavior |
 | --- | --- |
-| `memory_remember` | Writer ownership and normalized engagement evidence. |
-| `memory_update` | Stable reader/writer identity throughout replacement and gates. |
+| `memory_remember` | Writer ownership, normalized engagement evidence and optional `userMessages`. |
+| `memory_update` | Stable reader/writer identity throughout replacement and gates, and optional `userMessages`. |
 | `memory_forget` | Selector, reason and project/global authorization. |
 | `memory_recall` | Reader identity and call ID for visibility and use accounting. |
 | `memory_list` | Shared inventory/filter semantics; listing is not injection. |
@@ -163,6 +210,12 @@ No shared tool handler imports a vendor SDK. These obligations remain shared:
 | `memory_consolidate` | Shared store analysis, without a host model call. |
 | `memory_init` | Actual local project tree for script discovery and git stamps. |
 | `memory_status` | All hosts use the shared tool description and normalize usage and context evidence. Aggregate counts span repositories in the same store. |
+
+`tools.userMessages` returns what the user typed in a session, one entry per
+message. It is the only evidence that tags a memory `user-stated`, so an adapter
+must leave out attached files, injected context and prompts an agent wrote.
+Return undefined when the host cannot tell. Without this method every memory
+faces the ordinary gates, including one the user asked for.
 
 Remaining inherited assumptions include engagement tools named
 `read/grep/glob/edit/write/bash/shell`, their command/path/query arguments and exit

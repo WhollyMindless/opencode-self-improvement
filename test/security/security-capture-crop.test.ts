@@ -20,8 +20,8 @@ import {
 import { resetCaptureCooldowns } from "../../src/index.ts";
 import { appendMemory } from "../../src/store/files/append.ts";
 import { type LoadedPlugin, loadPlugin } from "../harness.ts";
-import { sleep } from "../helpers/logfmt.ts";
 import { removeStore } from "../helpers/remove-store.ts";
+import { waitFor } from "../helpers/wait-for.ts";
 
 let root: string;
 let plugin: LoadedPlugin | undefined;
@@ -57,14 +57,6 @@ afterEach(async () => {
   removeStore(root);
 });
 
-async function waitFor(cond: () => boolean, timeoutMs = 2000): Promise<void> {
-  const start = Date.now();
-  while (!cond()) {
-    if (Date.now() - start > timeoutMs) throw new Error("waitFor timed out");
-    await sleep(5);
-  }
-}
-
 async function capturePromptFor(
   sid: string,
   messages: unknown,
@@ -79,7 +71,9 @@ async function capturePromptFor(
     system: [],
     messages,
   });
-  await waitFor(() => plugin!.capture.generate.calls.length === 1);
+  await waitFor(() => plugin!.capture.generate.calls.length === 1, {
+    message: `capture generation for ${sid}`,
+  });
   return plugin.capture.generate.calls[0]!.prompt;
 }
 

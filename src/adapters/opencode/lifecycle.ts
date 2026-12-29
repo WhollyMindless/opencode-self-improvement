@@ -56,23 +56,33 @@ export function createOpenCodeLifecycle(
       const deliveredRelevance: RelevanceDeliveries = new Map();
       const pending = new Map<ContextEvent, unknown>();
       const compacting = new Map<string, number>();
-      const hooks: Array<{ dispose?: () => Promise<void> | void }> = [];
+      type Hook = { dispose?: () => Promise<void> | void };
+      const hooks: Hook[] = [];
+      let samplingHook: Hook | void;
+      let samplingOff = false;
       let cleanup: Promise<void> | undefined;
       const registration = {
-        dispose(): Promise<void> {
+        dispose(capturesDone?: Promise<unknown>): Promise<void> {
           if (cleanup) return cleanup;
           controller.abort();
+          // A running capture can still send its request during shutdown.
+          const removeSampling = async () => {
+            await Promise.allSettled([capturesDone]);
+            samplingOff = true;
+            await samplingHook?.dispose?.();
+          };
           cleanup = (async () => {
-            const results = await Promise.allSettled(
-              hooks.reverse().map(async (hook) => hook.dispose?.()),
-            );
+            const results = await Promise.allSettled([
+              ...hooks.reverse().map(async (hook) => hook.dispose?.()),
+              removeSampling(),
+            ]);
             for (const result of results)
               if (result.status === "rejected") handlers.error(result.reason);
           })();
           return cleanup;
         },
       };
-      const keep = (hook: { dispose?: () => Promise<void> | void } | void) => {
+      const keep = (hook: Hook | void) => {
         if (hook) hooks.push(hook);
       };
       try {
@@ -222,9 +232,10 @@ export function createOpenCodeLifecycle(
       if (sampling || entries.size) {
         let warnedSigned = false;
         try {
-          keep(
-            await ctx.session?.hook("http.request", async (raw: any) => {
-              if (controller.signal.aborted) return;
+          samplingHook = await ctx.session?.hook(
+            "http.request",
+            async (raw: any) => {
+              if (samplingOff) return;
               if (raw?.kind !== "generate") return;
               // Use the host ref on this request. A wire model name may be
               // an alias, and concurrent sessions can use different models.
@@ -247,6 +258,7 @@ export function createOpenCodeLifecycle(
                   console.warn(
                     "[opencode-self-improvement] capture sampling skipped for AWS-signed requests.",
                   );
+                  handlers.samplingWarning?.("signed_request");
                 }
                 return;
               }
@@ -274,13 +286,14 @@ export function createOpenCodeLifecycle(
                 signal: raw.request.signal,
                 body: JSON.stringify(patched),
               });
-            }),
+            },
           );
         } catch (error) {
           entries.clear();
           console.warn(
             `[opencode-self-improvement] generateOverrides/captureOptions: http.request hook registration failed, the generate sampling rewrite is off: ${error instanceof Error ? error.message : String(error)}`,
           );
+          handlers.samplingWarning?.("registration_failed");
         }
       }
       if (ctx.event?.subscribe) {

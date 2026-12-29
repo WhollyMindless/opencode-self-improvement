@@ -9,24 +9,26 @@ import {
   describe,
   expect,
   setSystemTime,
+  spyOn,
   test,
 } from "bun:test";
 import {
-  chmodSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
   readFileSync,
+  unlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { memoryRoot } from "../../src/core/config/paths.ts";
+import { snapshotDir } from "../../src/core/config/paths.ts";
 import { resetState } from "../../src/core/state.ts";
-import { detectScripts } from "../../src/init/detect.ts";
+import { runWriteGate } from "../../src/gate/gate.ts";
+import * as detect from "../../src/init/detect.ts";
 import { formatInit } from "../../src/init/format.ts";
 import { type InitSummary, runInit } from "../../src/init/run.ts";
-import { stampDir } from "../../src/init/stamp.ts";
+import { stampDir, stampKey } from "../../src/init/stamp.ts";
 import { selectRelevant } from "../../src/recall/relevant.ts";
 import { appendMemory } from "../../src/store/files/append.ts";
 import { loadAll } from "../../src/store/files/load.ts";
@@ -135,16 +137,18 @@ describe("memory_init", () => {
       join(dir, "package.json"),
       `\uFEFF${JSON.stringify({ scripts: { test: "vitest run" } })}`,
     );
-    const found = await detectScripts(dir);
+    const found = await detect.detectScripts(dir);
     expect(found.some((r) => r.key === "test")).toBe(true);
   });
 
-  test("a directory name matching an injection pattern quarantines the script row", async () => {
+  test("a directory name matching an injection pattern quarantines both script rows", async () => {
     const nasty = join(root, "eval (x)");
     mkdirSync(nasty, { recursive: true });
     writeFileSync(
       join(nasty, "package.json"),
-      JSON.stringify({ scripts: { test: "vitest run" } }),
+      JSON.stringify({
+        scripts: { test: "vitest run", "test:unit": "vitest unit" },
+      }),
     );
     const loaded = await loadPlugin(nasty);
     const runInitTool = loaded.tool!.memory_init as never as {
@@ -156,7 +160,7 @@ describe("memory_init", () => {
     const rows = (await loadAll()).filter(
       (m) => isActive(m) && m.type === "pattern",
     );
-    expect(rows.length).toBeGreaterThan(0);
+    expect(rows).toHaveLength(2);
     for (const row of rows) {
       const tags = row.tags ?? [];
       expect(tags).toContain("quarantine");
@@ -186,6 +190,87 @@ describe("memory_init", () => {
     const out = await init.execute({ force: true });
     expect(out).not.toContain("Already initialized");
     expect(out).toContain("written=0");
+  });
+});
+
+describe("package script identity", () => {
+  function manifest(keys: string[]) {
+    writeFileSync(
+      join(fixture, "package.json"),
+      JSON.stringify({
+        scripts: Object.fromEntries(keys.map((key) => [key, "bun test"])),
+      }),
+    );
+  }
+
+  const command = (key: string) =>
+    `repo ${key} command: run "npm run ${key}" from the repo root (package.json).`;
+  const active = async () =>
+    (await loadAll())
+      .filter(isActive)
+      .map((m) => m.content)
+      .sort();
+
+  for (const order of ["base first", "variants first"]) {
+    test(`retains distinct commands with ${order} and collapses repeats`, async () => {
+      const keys = [
+        "test",
+        "test:unit",
+        "test:e2e",
+        "lint",
+        "lint:fix",
+        "build",
+        "build:prod",
+      ];
+      if (order === "variants first") keys.reverse();
+      manifest(["test invalid", ...keys]);
+      const first = await runInit({ liveRoot: fixture });
+      expect(first.scripts.map((s) => s.key)).toEqual(keys);
+      expect(first).toMatchObject({ written: 7, collapsed: 0, blocked: 0 });
+      expect(await active()).toEqual(keys.map(command).sort());
+
+      manifest(keys.reverse());
+      const again = await runInit({ liveRoot: fixture, force: true });
+      expect(again).toMatchObject({ written: 0, collapsed: 7, blocked: 0 });
+      expect(await active()).toEqual(keys.map(command).sort());
+    });
+  }
+
+  test("a forced run adds a missing variant of a stored script", async () => {
+    manifest(["test"]);
+    await runInit({ liveRoot: fixture });
+    manifest(["test:unit", "test"]);
+    const next = await runInit({ liveRoot: fixture, force: true });
+    expect(next).toMatchObject({ written: 1, collapsed: 1, blocked: 0 });
+    expect(await active()).toEqual([command("test"), command("test:unit")]);
+  });
+
+  test("an ordinary memory with the same text still competes", async () => {
+    manifest(["test", "test:unit"]);
+    await appendMemory({
+      type: "pattern",
+      scope: "repo",
+      content: command("test"),
+    });
+    const next = await runInit({ liveRoot: fixture, force: true });
+    expect(next).toMatchObject({ written: 0, collapsed: 1, blocked: 1 });
+    expect(await active()).toEqual([command("test")]);
+  });
+
+  test("manual and auto-capture writes still face the overlap check", async () => {
+    manifest(["test"]);
+    await runInit({ liveRoot: fixture });
+    for (const tags of [[], ["auto-capture"], ["init", "package.json"]]) {
+      const outcome = await runWriteGate(
+        { type: "pattern", scope: "repo", content: command("test:unit"), tags },
+        { liveRoot: fixture, evidenceCalls: [], hasGateCheck: true },
+      );
+      expect(outcome).toMatchObject({
+        action: "blocked",
+        reason: "superseded_overlap",
+      });
+    }
+    expect(await active()).toEqual([command("test")]);
   });
 });
 
@@ -240,6 +325,16 @@ describe("init internals", () => {
       blocked: 0,
     };
     expect(formatInit(s)).toContain("Initialized x");
+    const prior = { ...s, stampTs: "2026-01-01T00:00:00.000Z" };
+    const retry = formatInit({ ...prior, stampError: "write failed" });
+    expect(retry).toContain("/repo-init force");
+    expect(retry).not.toContain("init will run again");
+    const refused = formatInit({
+      ...prior,
+      stampRetireError: "retirement failed",
+    });
+    expect(refused).toContain("Legacy stamp row NOT retired");
+    expect(refused).not.toContain("Run init again");
     const real = await runInit({ liveRoot: fixture, force: true });
     expect(formatInit(real)).toContain("Memories: written=");
   });
@@ -386,30 +481,6 @@ describe("legacy init-stamp rows are inert, and a migration reports what it did"
     return ts;
   }
 
-  /**
-   * True when the deliberately-unwritable stamp directory still took a write:
-   * this environment ignores the mode, so the fault under test cannot be
-   * produced here and the test that needs it must say so rather than pass.
-   */
-  function stampDirWritable(): boolean {
-    try {
-      writeFileSync(join(stampDir(), "probe"), "x");
-      return true;
-    } catch {
-      return false;
-    }
-  }
-
-  /** Same probe for the store root: true when this environment ignores 0500. */
-  function storeRootWritable(): boolean {
-    try {
-      writeFileSync(join(memoryRoot(), "probe.logfmt"), "x\n");
-      return true;
-    } catch {
-      return false;
-    }
-  }
-
   test("a legacy stamp row cannot ride the injection block or recall", async () => {
     const ts = await appendMemory({
       type: "context",
@@ -461,6 +532,84 @@ describe("legacy init-stamp rows are inert, and a migration reports what it did"
     expect(row?.superseded_by).toBe("init-stamp-file");
   });
 
+  test("a failed stamp copy keeps the audited row for the next init", async () => {
+    const ts = await legacyStamp("Init stamp: repo=repo, head=-, scripts=2");
+    // A file in the directory slot blocks the copy even on Windows or as root.
+    writeFileSync(stampDir(), "blocked");
+    const failed = await runInit({ liveRoot: fixture });
+    expect(failed.skipped).toBe(true);
+    expect(failed.stampMigrated).toBeUndefined();
+    expect(formatInit(failed)).toContain("the migration will be retried");
+    expect(failed.stampRetireError).toBeUndefined();
+    const pending = (await loadAll()).find((m) => m.ts === ts);
+    expect(pending && isActive(pending)).toBe(true);
+    expect(pending && isInjectable(pending)).toBe(false);
+
+    unlinkSync(stampDir());
+    const retried = await runInit({ liveRoot: fixture });
+    expect(retried.skipped).toBe(true);
+    expect(retried.scripts).toEqual([]);
+    expect(retried.written).toBe(0);
+    expect(formatInit(retried)).toContain("stamp migrated from a store row");
+    const files = readdirSync(stampDir());
+    expect(files).toHaveLength(1);
+    const stamp = JSON.parse(readFileSync(join(stampDir(), files[0]), "utf8"));
+    expect(stamp.ts).toBe(ts);
+    const retired = (await loadAll()).find((m) => m.ts === ts);
+    expect(retired?.superseded_by).toBe("init-stamp-file");
+
+    const next = await runInit({ liveRoot: fixture });
+    expect(next.skipped).toBe(true);
+    expect(next.stampTs).toBe(ts);
+    expect(next.stampMigrated).toBeUndefined();
+  });
+
+  test("a fresh stamp on a changed head retires the row after a transient copy failure", async () => {
+    const ts = await legacyStamp(
+      "Init stamp: repo=repo, head=deadbee, scripts=2",
+      "deadbee",
+    );
+    writeFileSync(stampDir(), "blocked");
+    // Detection runs after the attempted migration and before the fresh stamp.
+    const original = detect.detectScripts;
+    const probe = spyOn(detect, "detectScripts").mockImplementationOnce(
+      async (dir) => {
+        unlinkSync(stampDir());
+        return original(dir);
+      },
+    );
+    try {
+      const s = await runInit({ liveRoot: fixture });
+      expect(probe).toHaveBeenCalledTimes(1);
+      expect(s.skipped).toBe(false);
+      expect(s.stampError).toBeUndefined();
+      const row = (await loadAll()).find((m) => m.ts === ts);
+      expect(row?.superseded_by).toBe("init-stamp-file");
+      expect(formatInit(s)).not.toContain("stamp migrated from a store row");
+      const next = await runInit({ liveRoot: fixture });
+      expect(next.skipped).toBe(true);
+      expect(next.stampTs).toBe(s.stampTs);
+    } finally {
+      probe.mockRestore();
+    }
+  });
+
+  test("forced init reports a pending migration if neither stamp write succeeds", async () => {
+    const ts = await legacyStamp("Init stamp: repo=repo, head=-, scripts=2");
+    writeFileSync(stampDir(), "blocked");
+    const s = await runInit({ liveRoot: fixture, force: true });
+    expect(s.skipped).toBe(false);
+    expect(s.stampError).toBeTruthy();
+    expect(formatInit(s)).toContain("the migration will be retried");
+    expect(formatInit(s)).toContain("if HEAD differs from the stored stamp");
+    expect(formatInit(s)).not.toContain("init will run again");
+    unlinkSync(stampDir());
+    const retry = await runInit({ liveRoot: fixture });
+    expect(retry.skipped).toBe(true);
+    expect(retry.stampTs).toBe(ts);
+    expect(retry.stampMigrated).toBe(true);
+  });
+
   test("a row naming a head the audit line does not name does not suppress init", async () => {
     // The row names the CURRENT head ("-" — the fixture is not a git repo); the
     // audit line names another. Pairing on the millisecond alone let that row
@@ -477,85 +626,67 @@ describe("legacy init-stamp rows are inert, and a migration reports what it did"
     expect(stamp.head).toBe("-");
   });
 
-  test.skipIf(process.platform === "win32")(
-    "a migration whose file write fails is reported, not claimed",
-    async () => {
-      await legacyStamp("Init stamp: repo=repo, head=-, scripts=2");
-      mkdirSync(stampDir(), { recursive: true });
-      chmodSync(stampDir(), 0o500);
-      try {
-        // Establish the fault before asserting the report. Where the mode is
-        // ignored (running as root) the write succeeds and there is nothing to
-        // report — but a MISSING report where the write really did fail is the
-        // bug, so the test must not treat a silent summary as "skipped".
-        if (stampDirWritable()) return;
-        const s = await runInit({ liveRoot: fixture });
-        // The row is still honoured, so this run stays idempotent — but nothing
-        // was copied, and the reply has to say so instead of claiming a
-        // migration .
-        expect(s.stampError).toBeTruthy();
-        expect(s.skipped).toBe(true);
-        expect(readdirSync(stampDir())).toEqual([]);
-        const out = formatInit(s);
-        expect(out).toInclude("stamp NOT recorded");
-        expect(out).toContain("the copy to the stamp file failed");
-        expect(out).toContain("the migration will be retried");
-        expect(out).not.toContain("stamp migrated from a store row");
-      } finally {
-        chmodSync(stampDir(), 0o700);
-      }
-    },
-  );
+  // A directory at the stamp file path blocks publication even
+  // as root or on Windows, where chmod may still allow a write.
+  function blockStampFile() {
+    const name = `${stampKey(fixture)}.json`;
+    mkdirSync(join(stampDir(), name), { recursive: true });
+    return name;
+  }
 
-  test.skipIf(process.platform === "win32")(
-    "a retirement that does not land is reported, and the migration survives",
-    async () => {
-      // The store root holds the day files and the store lock, so refusing
-      // writes there fails `markSuperseded` while leaving the stamp directory
-      // (already created, and a sibling) writable — exactly the half-fault this
-      // path has to name.
-      const ts = await legacyStamp("Init stamp: repo=repo, head=-, scripts=2");
-      mkdirSync(stampDir(), { recursive: true });
-      chmodSync(memoryRoot(), 0o500);
-      try {
-        if (storeRootWritable()) return; // environment ignores the mode
-        const s = await runInit({ liveRoot: fixture });
-        expect(s.stampRetireError).toBeTruthy();
-        // The migration is not lost: the copy landed before the retirement was
-        // attempted, so init is still idempotent and says nothing about a stamp
-        // fault of its own.
-        expect(s.skipped).toBe(true);
-        expect(s.stampError).toBeUndefined();
-        expect(readdirSync(stampDir()).length).toBe(1);
-        const out = formatInit(s);
-        expect(out).toContain("Already initialized");
-        expect(out).toContain("Legacy stamp row NOT retired");
-        expect(out).toContain(ts);
-      } finally {
-        chmodSync(memoryRoot(), 0o700);
-      }
-    },
-  );
+  test("a migration whose file write fails is reported, not claimed", async () => {
+    await legacyStamp("Init stamp: repo=repo, head=-, scripts=2");
+    const blocked = blockStampFile();
+    const s = await runInit({ liveRoot: fixture });
+    expect(s.stampError).toBeTruthy();
+    expect(s.skipped).toBe(true);
+    expect(
+      readdirSync(stampDir()).filter((name) => name.endsWith(".json")),
+    ).toEqual([blocked]);
+    expect(readdirSync(join(stampDir(), blocked))).toEqual([]);
+    const out = formatInit(s);
+    expect(out).toInclude("stamp NOT recorded");
+    expect(out).toContain("the copy to the stamp file failed");
+    expect(out).toContain("the migration will be retried");
+    expect(out).not.toContain("stamp migrated from a store row");
+  });
 
-  test.skipIf(process.platform === "win32")(
-    "a stamp write failure on the run path is reported (#374 claim 6)",
-    async () => {
-      mkdirSync(stampDir(), { recursive: true });
-      chmodSync(stampDir(), 0o500);
-      try {
-        if (stampDirWritable()) return; // see the note above
-        const s = await runInit({ liveRoot: fixture });
-        expect(s.stampError).toBeTruthy();
-        expect(s.skipped).toBe(false);
-        expect(s.written).toBe(2);
-        const out = formatInit(s);
-        expect(out).toInclude("stamp NOT recorded");
-        expect(out).toContain("init will run again");
-      } finally {
-        chmodSync(stampDir(), 0o700);
-      }
-    },
-  );
+  test("a retirement that does not land is reported, and the migration survives", async () => {
+    const ts = await legacyStamp("Init stamp: repo=repo, head=-, scripts=2");
+    // Retirement must snapshot the day file before rewriting it. Block
+    // just that directory, leaving the stamp itself writable.
+    writeFileSync(snapshotDir(), "blocked");
+    const s = await runInit({ liveRoot: fixture });
+    expect(s.stampRetireError).toContain(ts);
+    const row = (await loadAll()).find((m) => m.ts === ts);
+    expect(row && isActive(row)).toBe(true);
+    expect(s.skipped).toBe(true);
+    expect(s.stampError).toBeUndefined();
+    const files = readdirSync(stampDir());
+    expect(files).toHaveLength(1);
+    expect(
+      JSON.parse(readFileSync(join(stampDir(), files[0]), "utf8")).ts,
+    ).toBe(ts);
+    const out = formatInit(s);
+    expect(out).toContain("Already initialized");
+    expect(out).toContain("Legacy stamp row NOT retired");
+    expect(out).toContain(ts);
+  });
+
+  test("a stamp write failure on the run path is reported (#374 claim 6)", async () => {
+    const blocked = blockStampFile();
+    const s = await runInit({ liveRoot: fixture });
+    expect(s.stampError).toBeTruthy();
+    expect(s.skipped).toBe(false);
+    expect(s.written).toBe(2);
+    expect(
+      readdirSync(stampDir()).filter((name) => name.endsWith(".json")),
+    ).toEqual([blocked]);
+    expect(readdirSync(join(stampDir(), blocked))).toEqual([]);
+    const out = formatInit(s);
+    expect(out).toInclude("stamp NOT recorded");
+    expect(out).toContain("init will run again");
+  });
 
   test("an audit line that lands after midnight still migrates the row", async () => {
     // The row is stamped at the last millisecond of one UTC day and the evidence

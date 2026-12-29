@@ -7,16 +7,16 @@ export function formatInit(s: InitSummary): string {
   // review: a migration whose file write failed is not a migration. The row
   // was honoured, so this run is still idempotent, but nothing was copied — the
   // reply says so instead of claiming a migration that left no file behind.
-  const migrated = s.stampMigrated
-    ? s.stampError
-      ? " (stamp read from a store row; the copy to the stamp file failed)"
-      : " (stamp migrated from a store row)"
-    : "";
+  const migrated = s.stampMigrationPending
+    ? " (stamp read from a store row; the copy to the stamp file failed)"
+    : s.stampMigrated
+      ? " (stamp migrated from a store row)"
+      : "";
   // A retirement that did not land is named, in the same spirit as the re-tag
   // repair's partial count: the migration is durable, the row is still there,
   // and the operator reads which half failed.
   const retireFault = s.stampRetireError
-    ? `Legacy stamp row NOT retired (${s.stampRetireError}); it stays in the store, withheld from recall. Run init again.`
+    ? `Legacy stamp row NOT retired (${s.stampRetireError}). It stays in the store, withheld from recall.`
     : "";
   // a repair that did something, or could not finish, is reported. A quiet
   // "Nothing to do." over a store that still holds a live poisoned row is the
@@ -41,8 +41,13 @@ export function formatInit(s: InitSummary): string {
     return `Already initialized for ${s.scope} at head ${s.head} (stamp ${s.stampTs}). Nothing to do.${migrated}${fault}${retireFault ? `\n${retireFault}` : ""}${repair}`;
   }
   const scr = s.scripts.map((r2) => `- ${r2.source}: "${r2.cmd}"`).join("\n");
+  const retry = s.stampMigrationPending
+    ? "the migration will be retried. Init also runs if HEAD differs from the stored stamp."
+    : s.stampTs
+      ? "use /repo-init force to retry this run"
+      : "init will run again";
   const stamp = s.stampError
-    ? `; stamp NOT recorded (${s.stampError}) — init will run again`
+    ? `; stamp NOT recorded (${s.stampError}) — ${retry}`
     : `; stamp=${s.stampTs ?? "-"}`;
   return [
     `Initialized ${s.scope} (root ${s.root}, head ${s.head}).`,
@@ -51,6 +56,9 @@ export function formatInit(s: InitSummary): string {
       (s.unaudited ? `, ${s.unaudited} without an audit line` : "") +
       stamp +
       migrated,
+    s.staleCommands
+      ? `Could not retire ${s.staleCommands} old script command(s). Run /repo-init force to retry.`
+      : "",
     retireFault,
     repair.trimStart(),
   ]

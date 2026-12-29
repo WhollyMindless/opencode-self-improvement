@@ -12,13 +12,26 @@ The README states the rule; this is the boundary detail.
 
 Legacy whole-path-lowercased hashes accompanied by `repoPath` are matched to that directory (including real aliases), so a distinct case-sensitive sibling cannot inherit its memories or evidence. Remote-derived identities still share across clones. Stamps without `repoPath` retain key-only matching; their historical identity source cannot be recovered from the key alone.
 
+### Local Git origins
+
+On a case-sensitive filesystem, clones of the same local Git origin share
+new rows by the origin's canonical path. `Team/app.git` and `team/app.git`
+are separate. Relative paths resolve from the checkout. Hosted remotes and
+case-insensitive local paths keep their existing key rules.
+
+Older versions lowercased local origins before computing a key. Both spellings
+now get fresh keys on case-sensitive filesystems. No rows are moved or rewritten.
+A checkout can still read its own historical rows by their stored `repoPath`.
+A different clone cannot inherit them through the old shared key alone. Review
+older rows in their original checkout before deliberately saving them elsewhere.
+
 ## Who sees what
 
 Injection, recall, the frontier block, compaction, `memory_forget` and decay only see the current repo plus global rows, resolved from the calling session's identity at flow entry. A session that reaches a plugin instance is bound to that instance's own workspace on first contact — in a process hosting several workspaces, one session never borrows the repository some other workspace's setup left behind. A session whose repository cannot be resolved at all sees global rows only; "unknown" is never "everything".
 
 ## Why an unresolved session cannot write
 
-Writes follow that rule in the stricter direction. A named session with no resolved repository has **no write target**, so `memory_remember`, `memory_update`, `memory_import` and auto-capture refuse it (evidence `write_refused`) and store nothing. The alternatives were stamping your private content into whichever workspace's `setup()` ran last, or publishing it to every project as an unstamped row.
+Writes follow that rule in the stricter direction. A named session with no resolved repository has **no write target**, so `memory_remember`, `memory_update`, `memory_import` and auto-capture refuse it (evidence `write_refused`) and store nothing. The alternatives were stamping your private content into whichever workspace's `setup()` ran last, or publishing it to every project as an unstamped row. `memory_forget` carries the same authority: a scope-wide delete is as irreversible as the write it undoes, so an ownerless session's prune is refused before it touches anything — it reads global rows only, and may not wipe them.
 
 A caller that names no session at all (the viewer process, a restore, a script) keeps the process scope, and an explicit `global: true` is a deliberate owner. Preferences that should follow you everywhere go in with `memory_remember global: true`. Rows written before scoping existed are global. Upgrading changes nothing.
 

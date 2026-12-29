@@ -3,6 +3,8 @@
 // the /memory TUI panel reads the same files). Also /memory-report command
 // install parity.
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { createStatusRefresh } from "../../src/adapters/opencode/tui/refresh.ts";
+import { readStatus as readSnapshot } from "../../src/status/index.ts";
 import {
   mkdirSync,
   mkdtempSync,
@@ -38,6 +40,7 @@ import {
   estTok,
   fmtCount,
 } from "../../src/status/format.ts";
+import { summarizeHarnessActivity } from "../../src/status/harness-stats.ts";
 import { captureHealth } from "../../src/status/metrics.ts";
 import type { StatusPayload } from "../../src/status/payload.ts";
 import {
@@ -64,6 +67,7 @@ import { hitsFile, recordOutcome } from "../../src/telemetry/ledger.ts";
 import { recordBestEffort } from "../../src/telemetry/record.ts";
 import { loadPlugin } from "../harness.ts";
 import { removeStore } from "../helpers/remove-store.ts";
+import { waitFor } from "../helpers/wait-for.ts";
 
 let root: string;
 
@@ -114,6 +118,139 @@ const payload = (over: Partial<StatusPayload> = {}): StatusPayload => ({
 });
 
 describe("status files", () => {
+  test("home keeps the global count but never borrows a session badge", async () => {
+    await writeStatus(payload());
+    let visible: StatusPayload | null = null;
+    let size: number | undefined;
+    const view = createStatusRefresh({
+      read: readSnapshot,
+      readBlocked: async () => [],
+      status: (value) => {
+        visible = value;
+      },
+      storeSize: (value) => {
+        size = value;
+      },
+      blocked() {},
+      clearBlocked() {},
+    });
+    await view.refresh();
+    expect(size).toBe(3);
+    expect(visible).toBeNull();
+    await view.select("ses_x");
+    expect(visible).toMatchObject({ sessionID: "ses_x", blockChars: 70 });
+    const pending = view.select("ses_missing");
+    expect(visible).toBeNull();
+    await pending;
+    expect(visible).toBeNull();
+    await view.select("ses_x");
+    await view.select(undefined);
+    expect(visible).toBeNull();
+    expect((await readSnapshot())?.sessionID).toBe("ses_x");
+  });
+
+  test("late status and blocked reads cannot publish after switching sessions", async () => {
+    await writeStatus(payload());
+    const old = await readSnapshot("ses_x");
+    if (!old) throw new Error("missing fixture");
+    const delayed = Promise.withResolvers<typeof old>();
+    const started = Promise.withResolvers<void>();
+    const rows = Promise.withResolvers<[]>();
+    let commits = 0;
+    let visible: StatusPayload | null = null;
+    const view = createStatusRefresh({
+      read: (sid) => (sid === "ses_x" ? delayed.promise : readSnapshot(sid)),
+      readBlocked: async (sid) => {
+        if (sid === "ses_y") {
+          return rows.promise;
+        }
+        return [];
+      },
+      status: (value) => {
+        visible = value;
+        if (value?.sessionID === "ses_y") started.resolve();
+      },
+      storeSize() {},
+      blocked() {
+        commits++;
+      },
+      clearBlocked() {},
+    });
+    await writeStatus(payload({ sessionID: "ses_y", blockChars: 15 }));
+    const x = view.select("ses_x");
+    const y = view.select("ses_y");
+    await started.promise;
+    delayed.resolve(old);
+    await x;
+    expect(visible).toMatchObject({ sessionID: "ses_y", blockChars: 15 });
+    await view.select(undefined);
+    rows.resolve([]);
+    await y;
+    expect(commits).toBe(1);
+    expect(visible).toBeNull();
+  });
+
+  test("polls let pending rows land and disposal invalidates both reads", async () => {
+    await writeStatus(payload());
+    const first = Promise.withResolvers<[]>();
+    const second = Promise.withResolvers<[]>();
+    const pending = [first.promise, second.promise];
+    const snapshot = await readSnapshot("ses_x");
+    const status = Promise.withResolvers<typeof snapshot>();
+    let rows = 0;
+    let figures = 0;
+    let size: number | undefined;
+    const view = createStatusRefresh({
+      read: (sid) => (sid ? status.promise : Promise.resolve(snapshot)),
+      readBlocked: () => pending.shift() ?? Promise.resolve([]),
+      status: (value) => {
+        if (value) figures++;
+      },
+      storeSize: (value) => {
+        size = value;
+      },
+      blocked: () => {
+        rows++;
+      },
+      clearBlocked() {},
+    });
+    const a = view.select("ses_x");
+    const b = view.refresh();
+    first.resolve([]);
+    await first.promise;
+    expect(rows).toBe(1);
+    expect(size).toBe(3);
+    view.dispose();
+    second.resolve([]);
+    status.resolve(snapshot);
+    await Promise.all([a, b]);
+    expect(rows).toBe(1);
+    expect(figures).toBe(0);
+  });
+
+  test("switching views does not replay historical blocked-write toasts", async () => {
+    const notices: string[] = [];
+    let ts = "first";
+    const view = createStatusRefresh({
+      read: async () => null,
+      readBlocked: async (sid) => [{ sid: sid ?? "", ts, reason: "blocked" }],
+      status() {},
+      storeSize() {},
+      blocked: (_rows, _sid, fresh) => {
+        notices.push(...fresh.map((row) => row.ts));
+      },
+      clearBlocked() {},
+    });
+    await view.select("ses_a");
+    await view.select("ses_b");
+    await view.select("ses_a");
+    expect(notices).toEqual([]);
+    ts = "second";
+    await view.refresh();
+    await view.refresh();
+    expect(notices).toEqual(["second"]);
+  });
+
   test("round-trip write/read (global latest + per-session)", async () => {
     await writeStatus(payload());
     const got = await readStatus();
@@ -472,7 +609,8 @@ describe("renderMemoryReport", () => {
       store: payload().store,
       blocked: [],
     });
-    expect(text).toContain("CONTEXT WINDOW — is memory bloating your context?");
+    expect(text).toContain("CONTEXT WINDOW — injected memory and prompt usage");
+    expect(text).toContain("excludes plugin tool definitions");
     expect(text).toContain(
       "MEMORY ATTRIBUTION — answered from memory vs re-reading files",
     );
@@ -583,6 +721,49 @@ describe("renderMemoryReport", () => {
     expect(text).toContain("0 rows");
     expect(text).toContain("0 refused");
   });
+
+  test.each([
+    ["earlier", 30],
+    ["latest", 7],
+  ] as const)(
+    "auto-capture totals span sessions when the %s pass promoted both rows",
+    (saved, days) => {
+      const now = Date.now();
+      const lines: string[] = [];
+      const emit = (session: string, ev: string, fields = {}) =>
+        lines.push(
+          formatLine({
+            harness: "opencode",
+            session,
+            ts: new Date(now - 60000 + lines.length * 1000).toISOString(),
+            ev,
+            ...fields,
+          }),
+        );
+      emit("earlier", "plugin_load", { capture: "on" });
+      for (const session of ["earlier", "latest"]) {
+        emit(session, "auto_capture_start");
+        if (session === saved) {
+          emit(session, "auto_capture_promoted", { row: "first" });
+          emit(session, "auto_capture_promoted", { row: "second" });
+        }
+        emit(session, "capture_lag");
+        emit(session, "auto_capture_finish", { reason: "completed" });
+      }
+      const activity = summarizeHarnessActivity(lines, [], days, now);
+      const text = renderMemoryReport({
+        status: null,
+        store: payload().store,
+        blocked: [],
+        harnessActivity: activity,
+        captureHarness: "opencode",
+        capture: activity.harnesses[0].captureHealth,
+      });
+      expect(text).toContain(
+        `configuration and activity for opencode\n  auto-capture: on, last outcome completed · ${days}d totals across sessions — 2 rows, 0 refused`,
+      );
+    },
+  );
 
   test("auto-capture line: firing shows last fire, rows, and refusals", () => {
     const text = renderMemoryReport({
@@ -942,7 +1123,7 @@ describe("captureHealth arrival receipts", () => {
           nowMs,
         ),
       )[0],
-    ).toContain("reached the model call");
+    ).toContain("reached adapter preparation");
   });
 
   test("a store with no seen lines renders the pre-receipt verdicts exactly", () => {
@@ -959,7 +1140,7 @@ describe("captureHealth arrival receipts", () => {
     expect(
       captureLines(captureHealth([heartbeat, start(at(2))], 30, nowMs)),
     ).toEqual([
-      "  auto-capture: ARMED — a pass reached the model call but recorded no verdict; the turn-end event arrived and the pass did not complete.",
+      "  auto-capture: ARMED — a pass reached adapter preparation but recorded no capture outcome.",
     ]);
   });
 });
@@ -1006,7 +1187,7 @@ describe("captureHealth cut-pass reporting", () => {
     expect(h.cutPasses).toBeUndefined();
     const lines = captureLines(h);
     expect(lines).toEqual([
-      "  auto-capture: on, last fired 1h ago, 0 rows, 0 refused",
+      "  auto-capture: on, last fired 1h ago · window totals across sessions — 0 rows, 0 refused",
     ]);
     expect(lines.join("\n")).not.toMatch(/cut pass/i);
   });
@@ -1026,7 +1207,7 @@ describe("captureHealth cut-pass reporting", () => {
     expect(h.cutPasses).toBeUndefined();
     const lines = captureLines(h);
     expect(lines).toEqual([
-      "  auto-capture: on, last fired 1h ago, 0 rows, 0 refused",
+      "  auto-capture: on, last fired 1h ago · window totals across sessions — 0 rows, 0 refused",
     ]);
     expect(lines.join("\n")).not.toMatch(/cut pass/i);
   });
@@ -1042,7 +1223,7 @@ describe("captureHealth cut-pass reporting", () => {
     expect(h.cutPasses).toBe(1);
     const lines = captureLines(h);
     expect(lines).toEqual([
-      "  auto-capture: ARMED — a pass reached the model call but recorded no verdict; the turn-end event arrived and the pass did not complete.",
+      "  auto-capture: ARMED — a pass reached adapter preparation but recorded no capture outcome.",
     ]);
     expect(lines.join("\n")).not.toMatch(/cut pass/i);
   });
@@ -1063,7 +1244,7 @@ describe("captureHealth cut-pass reporting", () => {
     expect(h.cutPasses).toBeUndefined();
     const lines = captureLines(h);
     expect(lines).toEqual([
-      "  auto-capture: on, last outcome completed, 0 rows, 0 refused",
+      "  auto-capture: on, last outcome completed · window totals across sessions — 0 rows, 0 refused",
     ]);
     expect(lines.join("\n")).not.toMatch(/cut pass/i);
   });
@@ -1085,7 +1266,7 @@ describe("captureHealth cut-pass reporting", () => {
       );
       expect(h.cutPasses).toBeUndefined();
       expect(captureLines(h)).toEqual([
-        `  auto-capture: on, last outcome ${reason}, 0 rows, ${refused} refused`,
+        `  auto-capture: on, last outcome ${reason} · window totals across sessions — 0 rows, ${refused} refused`,
       ]);
     },
   );
@@ -1110,7 +1291,7 @@ describe("captureHealth cut-pass reporting", () => {
     expect(h.arrivedWithoutStart).toBe(true);
     expect(h.cutPasses).toBe(1);
     expect(captureLines(h)).toEqual([
-      "  auto-capture: on, last fired 1h ago, 0 rows, 0 refused — 1 cut pass in the window (started, no completion)",
+      "  auto-capture: on, last fired 1h ago · window totals across sessions — 0 rows, 0 refused — 1 cut pass in the window (started, no completion)",
     ]);
   });
 
@@ -1137,7 +1318,7 @@ describe("captureHealth cut-pass reporting", () => {
       );
       expect(h.cutPasses).toBe(count);
       expect(captureLines(h)).toEqual([
-        `  auto-capture: on, last fired 1h ago, 0 rows, 0 refused${suffix}`,
+        `  auto-capture: on, last fired 1h ago · window totals across sessions — 0 rows, 0 refused${suffix}`,
       ]);
     },
   );
@@ -1157,7 +1338,7 @@ describe("captureHealth cut-pass reporting", () => {
     );
     expect(h.cutPasses).toBe(1);
     expect(captureLines(h)).toEqual([
-      "  auto-capture: on, last fired 1h ago, 0 rows, 0 refused — 1 cut pass in the window (started, no completion)",
+      "  auto-capture: on, last fired 1h ago · window totals across sessions — 0 rows, 0 refused — 1 cut pass in the window (started, no completion)",
     ]);
   });
 
@@ -1176,7 +1357,7 @@ describe("captureHealth cut-pass reporting", () => {
     );
     expect(h.cutPasses).toBe(1);
     expect(captureLines(h)).toEqual([
-      "  auto-capture: on, last outcome completed, 0 rows, 0 refused — 1 cut pass in the window (started, no completion)",
+      "  auto-capture: on, last outcome completed · window totals across sessions — 0 rows, 0 refused — 1 cut pass in the window (started, no completion)",
     ]);
   });
 
@@ -1197,7 +1378,7 @@ describe("captureHealth cut-pass reporting", () => {
     );
     expect(h.cutPasses).toBe(1);
     expect(captureLines(h)).toEqual([
-      "  auto-capture: on, last fired 1h ago, 0 rows, 0 refused — 1 cut pass in the window (started, no completion)",
+      "  auto-capture: on, last fired 1h ago · window totals across sessions — 0 rows, 0 refused — 1 cut pass in the window (started, no completion)",
     ]);
   });
 
@@ -1216,7 +1397,7 @@ describe("captureHealth cut-pass reporting", () => {
     );
     expect(h.cutPasses).toBe(2);
     expect(captureLines(h)).toEqual([
-      "  auto-capture: on, last fired 1h ago, 0 rows, 0 refused — 2 cut passes in the window (started, no completion)",
+      "  auto-capture: on, last fired 1h ago · window totals across sessions — 0 rows, 0 refused — 2 cut passes in the window (started, no completion)",
     ]);
   });
 
@@ -1240,7 +1421,7 @@ describe("captureHealth cut-pass reporting", () => {
       nowMs,
     );
     expect(captureLines(h)).toEqual([
-      "  auto-capture: on, last fired 2h ago, 0 rows, 0 refused — 1 cut pass in the window (started, no completion) — corpus truncated on 1/1 scan passes; scan restatements are a floor and rows an upper bound over a partial corpus",
+      "  auto-capture: on, last fired 2h ago · window totals across sessions — 0 rows, 0 refused — 1 cut pass in the window (started, no completion) — corpus truncated on 1/1 scan passes; scan restatements are a floor and rows an upper bound over a partial corpus",
     ]);
   });
 
@@ -1264,7 +1445,7 @@ describe("captureHealth cut-pass reporting", () => {
     );
     expect(h.cutPasses).toBe(1);
     expect(captureLines(h)).toEqual([
-      "  auto-capture: on, last fired 1h ago, 0 rows, 0 refused — 1 cut pass in the window (started, no completion)",
+      "  auto-capture: on, last fired 1h ago · window totals across sessions — 0 rows, 0 refused — 1 cut pass in the window (started, no completion)",
     ]);
     const control = captureHealth(
       [
@@ -1296,7 +1477,7 @@ describe("captureHealth cut-pass reporting", () => {
     );
     expect(h.cutPasses).toBe(1);
     expect(captureLines(h)).toEqual([
-      "  auto-capture: on, last outcome insufficient_host_grant, 0 rows, 1 refused — 1 cut pass in the window (started, no completion)",
+      "  auto-capture: on, last outcome insufficient_host_grant · window totals across sessions — 0 rows, 1 refused — 1 cut pass in the window (started, no completion)",
     ]);
     const control = captureHealth(
       [heartbeat, start(3_600, "ses_a")],
@@ -1331,7 +1512,7 @@ describe("captureHealth cut-pass reporting", () => {
     expect(h.cutPasses).toBeUndefined();
     const lines = captureLines(h);
     expect(lines).toEqual([
-      "  auto-capture: on, last outcome completed, 0 rows, 0 refused",
+      "  auto-capture: on, last outcome completed · window totals across sessions — 0 rows, 0 refused",
     ]);
     expect(lines.join("\n")).not.toMatch(/cut pass/i);
     expect(lines.join("\n")).not.toMatch(/no completion/i);
@@ -1358,7 +1539,7 @@ describe("captureHealth cut-pass reporting", () => {
     expect(h.cutPasses).toBeUndefined();
     const lines = captureLines(h);
     expect(lines).toEqual([
-      "  auto-capture: on, last outcome completed, 0 rows, 0 refused",
+      "  auto-capture: on, last outcome completed · window totals across sessions — 0 rows, 0 refused",
     ]);
     expect(lines.join("\n")).not.toMatch(/cut pass/i);
     expect(lines.join("\n")).not.toMatch(/no completion/i);
@@ -1386,7 +1567,7 @@ describe("captureHealth cut-pass reporting", () => {
     expect(h.cutPasses).toBe(1);
     expect(captureLines(h)).toEqual([
       expect.stringMatching(
-        /^  auto-capture: on, last fired [^,]+, 0 rows, 0 refused — 1 cut pass in the window \(started, no completion\)$/,
+        /^  auto-capture: on, last fired [^·]+ · window totals across sessions — 0 rows, 0 refused — 1 cut pass in the window \(started, no completion\)$/,
       ),
     ]);
   });
@@ -1412,7 +1593,7 @@ describe("captureHealth cut-pass reporting", () => {
     expect(h.cutPasses).toBeUndefined();
     const lines = captureLines(h);
     expect(lines).toEqual([
-      "  auto-capture: on, last outcome completed, 0 rows, 0 refused",
+      "  auto-capture: on, last outcome completed · window totals across sessions — 0 rows, 0 refused",
     ]);
     expect(lines.join("\n")).not.toMatch(/cut pass/i);
     expect(lines.join("\n")).not.toMatch(/no completion/i);
@@ -1460,7 +1641,7 @@ describe("captureHealth cut-pass reporting", () => {
     );
     expect(h.cutPasses).toBeUndefined();
     expect(captureLines(h)).toEqual([
-      "  auto-capture: on, last outcome request_timeout, 0 rows, 1 refused",
+      "  auto-capture: on, last outcome request_timeout · window totals across sessions — 0 rows, 1 refused",
     ]);
     const control = captureHealth(
       [
@@ -1477,7 +1658,7 @@ describe("captureHealth cut-pass reporting", () => {
     );
     expect(control.cutPasses).toBe(1);
     expect(captureLines(control)).toEqual([
-      "  auto-capture: on, last fired 48m ago, 0 rows, 1 refused — 1 cut pass in the window (started, no completion)",
+      "  auto-capture: on, last fired 48m ago · window totals across sessions — 0 rows, 1 refused — 1 cut pass in the window (started, no completion)",
     ]);
   });
 
@@ -1505,7 +1686,7 @@ describe("captureHealth cut-pass reporting", () => {
     );
     expect(h.cutPasses).toBeUndefined();
     expect(captureLines(h)).toEqual([
-      "  auto-capture: on, last outcome completed, 0 rows, 1 refused",
+      "  auto-capture: on, last outcome completed · window totals across sessions — 0 rows, 1 refused",
     ]);
   });
 
@@ -1529,7 +1710,7 @@ describe("captureHealth cut-pass reporting", () => {
     );
     expect(h.cutPasses).toBeUndefined();
     expect(captureLines(h)).toEqual([
-      "  auto-capture: on, last outcome completed, 0 rows, 1 refused",
+      "  auto-capture: on, last outcome completed · window totals across sessions — 0 rows, 1 refused",
     ]);
   });
 
@@ -1551,7 +1732,7 @@ describe("captureHealth cut-pass reporting", () => {
     );
     expect(h.cutPasses).toBe(1);
     expect(captureLines(h)).toEqual([
-      "  auto-capture: on, last fired 48m ago, 0 rows, 1 refused — 1 cut pass in the window (started, no completion)",
+      "  auto-capture: on, last fired 48m ago · window totals across sessions — 0 rows, 1 refused — 1 cut pass in the window (started, no completion)",
     ]);
   });
 
@@ -1579,9 +1760,94 @@ describe("captureHealth cut-pass reporting", () => {
     );
     expect(h.cutPasses).toBeUndefined();
     expect(captureLines(h)).toEqual([
-      "  auto-capture: on, last outcome request_timeout, 0 rows, 3 refused",
+      "  auto-capture: on, last outcome request_timeout · window totals across sessions — 0 rows, 3 refused",
     ]);
   });
+
+  // Each case is [event, pass, session, reason?], oldest first. Lines without
+  // a pass come from versions that did not write one.
+  type Row = [event: string, pass: string, sid?: string, reason?: string];
+  const cases: [string, Row[], number | undefined][] = [
+    [
+      "a refusal before the next pass starts does not hide a cut",
+      [
+        ["start", "p1"],
+        ["refused", "p2", "ses_b", "capture_threw"],
+      ],
+      1,
+    ],
+    [
+      "a finish closes only the pass it names",
+      [
+        ["start", "p1"],
+        ["start", "p2"],
+        ["finish", "p2", "ses_b", "completed"],
+        ["lag", "p2"],
+      ],
+      1,
+    ],
+    [
+      "a pass that saved its latency line but not its finish is closed",
+      [
+        ["start", "p1"],
+        ["lag", "p1"],
+      ],
+      undefined,
+    ],
+    [
+      "a refusal closes its own pass",
+      [
+        ["start", "p1"],
+        ["refused", "p1", "ses_b", "request_timeout"],
+      ],
+      undefined,
+    ],
+    [
+      "named receipts do not close an older unnamed start",
+      [
+        ["start", ""],
+        ["start", "p1"],
+        ["lag", "p1"],
+        ["finish", "p1", "ses_b", "completed"],
+        ["refused", "p2", "ses_b", "capture_threw"],
+      ],
+      1,
+    ],
+    [
+      "an older completed pair stays closed beside a named cut",
+      [
+        ["start", ""],
+        ["lag", ""],
+        ["start", "p1"],
+      ],
+      1,
+    ],
+  ];
+  const events: Record<string, string> = {
+    start: "auto_capture_start",
+    finish: "auto_capture_finish",
+    refused: "auto_capture_refused",
+    lag: "capture_lag",
+  };
+  for (const [name, rows, cuts] of cases)
+    test(name, () => {
+      const lines = rows.map(([event, pass, sid = "ses_b", reason], i) =>
+        formatLine({
+          ev: events[event],
+          ts: at(1_000 - i),
+          sid,
+          ...(pass ? { pass } : {}),
+          ...(reason ? { reason } : {}),
+        }),
+      );
+      expect(captureHealth([heartbeat, ...lines], 30, nowMs).cutPasses).toBe(
+        cuts,
+      );
+      // The day files are not guaranteed to arrive in order.
+      expect(captureHealth([...lines].reverse(), 30, nowMs).cutPasses).toBe(
+        cuts,
+      );
+    });
 });
 
 // A capture the plugin disabled itself must reach the human report as the
@@ -1827,6 +2093,57 @@ describe("captureHealth provider-refusal terminals", () => {
     expect(new Set(rendered).size).toBe(CAPTURE_REFUSAL_REASONS.length);
   });
 
+  for (const reason of CAPTURE_REFUSAL_REASONS) {
+    test(`${reason} keeps earlier cut passes alongside the provider advice`, () => {
+      const render = (...cuts: string[]) =>
+        captureLines(
+          captureHealth(
+            [
+              heartbeat,
+              ...cuts,
+              start(20, "refused"),
+              refused(10, "refused", reason),
+            ],
+            30,
+            nowMs,
+          ),
+        );
+      const [advice] = render();
+      expect(advice).toContain(reason);
+      expect(advice).not.toContain("cut pass");
+      expect(render(start(40, "a"))).toEqual([
+        `${advice} — 1 cut pass in the window (started, no completion)`,
+      ]);
+      expect(render(start(40, "a"), start(30, "b"))).toEqual([
+        `${advice} — 2 cut passes in the window (started, no completion)`,
+      ]);
+    });
+  }
+
+  test("a queue loss stays separate from a refusal and its cut count", () => {
+    const health = captureHealth(
+      [
+        heartbeat,
+        start(30, "a"),
+        refused(20, "b", "rate_limited"),
+        formatLine({
+          ev: "auto_capture_skipped",
+          ts: at(10),
+          session: "c",
+          reason: "queue_full",
+        }),
+      ],
+      30,
+      nowMs,
+    );
+    const lines = captureLines(health);
+    expect(lines).toHaveLength(2);
+    expect(lines[0]).toContain("rate_limited");
+    expect(lines[0]).toContain("1 cut pass in the window");
+    expect(lines[1]).toContain("queue_full");
+    expect(lines[1]).not.toContain("cut pass");
+  });
+
   const permanentCauses = {
     quota_exhausted: "the model's quota is exhausted",
     auth_failed: "the provider would not accept the credentials",
@@ -1997,10 +2314,23 @@ describe("windowLines / attributionLines", () => {
     expect(lines).toContain("epochs whose bytes moved  1 this session");
   });
 
+  test("the prompt share estimates only the injected block", () => {
+    const lines = windowLines(
+      payload({
+        blockChars: 160,
+        measured: { at: "x", input: 10000, read: 0, write: 0 },
+      }),
+    ).join("\n");
+    expect(lines).toContain("160c ≈ 40 tok");
+    expect(lines).toContain(
+      "≈ 10k prompt tok · injected block ≈ 0.4% (excludes plugin tool definitions)",
+    );
+  });
+
   test("no measurement yet degrades honestly, never 0%", () => {
     const lines = windowLines(payload({ measured: null })).join("\n");
     expect(lines).toContain("not measured yet");
-    expect(lines).not.toContain("0% of it");
+    expect(lines).not.toContain("injected block ≈");
   });
 
   test("zero byte changes does not claim provider cache success", () => {
@@ -2497,24 +2827,49 @@ describe("memory_status tool + epoch wiring", () => {
 
   test("a non-assistant message.updated is ignored", async () => {
     const p = await loadPlugin(process.cwd());
-    await appendMemory({
-      type: "pattern",
-      scope: "build",
-      content: "run bun test from the repo root to execute the suite",
-      status: "settled",
-    });
-    await p.sessionHooks["prompt"]!({
-      sessionID: "ses_u",
-      prompt: { text: "how do I run bun test" },
-    });
-    p.capture.events.push({
-      type: "message.updated",
-      properties: { info: { id: "msg_u", role: "user", sessionID: "ses_u" } },
-    });
-    await Bun.sleep(60);
-    const s = await readStatus("ses_u");
-    expect(s?.measured ?? null).toBeNull();
-    await p.cleanup();
+    try {
+      await appendMemory({
+        type: "pattern",
+        scope: "build",
+        content: "run bun test from the repo root to execute the suite",
+        status: "settled",
+      });
+      for (const sessionID of ["ses_u", "ses_control"]) {
+        await p.sessionHooks.prompt!({
+          sessionID,
+          prompt: { text: "how do I run bun test" },
+        });
+      }
+      // Both messages carry valid usage. The listener awaits each flush,
+      // so a later assistant receipt proves it processed the user message.
+      for (const [sessionID, role] of [
+        ["ses_u", "user"],
+        ["ses_control", "assistant"],
+      ]) {
+        p.capture.events.push({
+          type: "message.updated",
+          properties: {
+            info: {
+              id: `msg_${role}`,
+              role,
+              sessionID,
+              tokens: { input: 505 },
+            },
+          },
+        });
+      }
+      await waitFor(
+        async () => (await readStatus("ses_control"))?.measured?.input === 505,
+        {
+          message: "assistant usage after the ses_u user message",
+        },
+      );
+      const status = await readStatus("ses_u");
+      expect(status?.sessionID).toBe("ses_u");
+      expect(status?.measured ?? null).toBeNull();
+    } finally {
+      await p.cleanup();
+    }
   });
 
   test("/memory-report command installs beside /repo-init", async () => {

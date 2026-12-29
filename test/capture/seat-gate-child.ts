@@ -13,21 +13,24 @@
 // first act and a ready marker once the capture subscription is armed, then
 // parks its first turn-end until the runner writes its release file. The
 // runner waits for the ready markers (its own budget) and releases the
-// children one at a time, so slow startup is absorbed by the ready wait and
+// children after readiness, so slow startup is absorbed by the ready wait and
 // the race always starts from a common line — and a child that never reaches
 // ready is named as such by the markers, never a silent gap.
 //
 // Usage: spawned by test/capture/seat-gate-cross-process.test.ts. Env:
 //   OSI_CHILD_SID, OSI_CHILD_EVENTS, OSI_CHILD_HOLD_MS, OSI_CHILD_REPO,
-//   OSI_CHILD_CTRL (harness control dir: boot-/ready-/go-<sid> files),
+//   OSI_CHILD_HOLD_MS=barrier waits for finish-model in OSI_CHILD_CTRL,
+//   the harness control directory with boot-/ready-/go-<sid> files.
+//   The return and expire modes coordinate a successful or timed-out
+//   idle request with a pending cadence retry.
 //   OSI_CHILD_LIMIT (captureSeatLimit; "default" omits it),
 //   OSI_CHILD_MODEL (captureModel; defaults to "fake/seat" — the shared-seat
 //   test varies it so children hold DIFFERENT model refs),
 //   OSI_CHILD_TIMEOUT_MS (captureRequestTimeoutMs),
 //   OSI_CHILD_CADENCE (captureEveryNTurns, default 1 — enables the retry loop),
 //   OSI_CHILD_RETRIES (turn receipts to fire after the first pass; 0 = stop),
-//   OSI_CHILD_RETRY_GAP_MS, OSI_CHILD_CRASH_AFTER_MS (SIGKILL self this many
-//   ms into the model call), OSI_CHILD_DEADLINE_MS,
+//   OSI_CHILD_RETRY_GAP_MS, OSI_CHILD_CRASH_ON_START (SIGKILL on entry
+//   to the fake model call), OSI_CHILD_DEADLINE_MS,
 //   OSI_CHILD_STARTUP_DELAY_MS (repro seam: sleep this long before the first
 //   act, to reproduce a slow-startup run deterministically; 0 = off).
 // OPENCODE_MEMORY_DIR / OPENCODE_COMMANDS_DIR point at the test's mkdtemp
@@ -37,12 +40,22 @@ import { appendFileSync, existsSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { configureAutoCapture } from "../../src/runtime/capture.ts";
+import { holdCaptureDeadline } from "../helpers/capture-deadline.ts";
 
 const sid = process.env.OSI_CHILD_SID ?? "ses-child";
 const eventsFile = process.env.OSI_CHILD_EVENTS ?? "";
-const holdMs = Number(process.env.OSI_CHILD_HOLD_MS ?? "500");
+const hold = process.env.OSI_CHILD_HOLD_MS ?? "500";
+// A cadence tick must be waiting on idle before the retry test starts
+// the pass. On expiry keep the provider parked through the retry decision.
+const retryProbe = hold === "return" || hold === "expire";
+const retryWaiting = Promise.withResolvers<void>();
+const retryChecked = Promise.withResolvers<void>();
+let requestDeadline: ReturnType<typeof holdCaptureDeadline> | undefined;
+let abortReason: string | undefined;
+let retryWithheld = false;
+let retryDispatches = 0;
 const repoDir = process.env.OSI_CHILD_REPO ?? process.cwd();
-const crashAfterMs = Number(process.env.OSI_CHILD_CRASH_AFTER_MS ?? "0");
+const crashOnStart = process.env.OSI_CHILD_CRASH_ON_START === "1";
 const retries = Number(process.env.OSI_CHILD_RETRIES ?? "0");
 const retryGapMs = Number(process.env.OSI_CHILD_RETRY_GAP_MS ?? "300");
 const deadlineMs = Number(process.env.OSI_CHILD_DEADLINE_MS ?? "10000");
@@ -61,17 +74,8 @@ const goSeenFile = ctrlDir ? join(ctrlDir, `go-seen-${sid}`) : "";
 // 20000 ms) and killed, after ready (15000 ms) and with margin.
 const GO_WAIT_CAP_MS = 45_000;
 
-// The claim-release anomaly bound for the pre-cleanup settle: the pass's
-// epilogue releases the seat claim within the product's 500 ms release-retry
-// budget plus its terminal-receipt write, and the poller's next 25 ms sample
-// is the observable proof it landed. The bound is generous over that window
-// and an anomaly detector, never a failure: on expiry the child names it and
-// proceeds to cleanup — a stranded claim expires on its own TTL, the same
-// recovery a crash gets. It also stays below the runner's kill-and-report
-// budget so an anomalous child still exits with its summary inside it.
-const CLAIM_GONE_BOUND_MS = 2_000;
-
 let modelCalls = 0;
+let idleSettled = false;
 let passDone = false;
 let passStarted = false;
 let startTs: number | null = null;
@@ -114,7 +118,7 @@ async function waitForGo(): Promise<boolean> {
 }
 
 // Diagnostics state, riding in the summary JSON: warnings captured from the
-// production path, and a claim-table timeline read from the gate database.
+// production path, and the claims visible on entry to the model.
 // Both are best-effort — nothing here may throw into the pass under test.
 const warns: string[] = [];
 const origWarn = console.warn.bind(console);
@@ -147,21 +151,13 @@ interface ClaimRow {
 const gateDbPath = process.env.OPENCODE_MEMORY_DIR
   ? join(process.env.OPENCODE_MEMORY_DIR, ".capture-gate.sqlite")
   : "";
-const ownPid = process.pid;
-const claimTransitions: Array<{ ts: number; pids: number[] }> = [];
 let claimSnapshotAtAdmission: ClaimRow[] | null = null;
 let firstClaimAt: number | undefined;
-let claimFirstSeenTs: number | null = null;
-let claimGoneTs: number | null = null;
-let polling = false;
 
-// The claim-table timeline, one read-only sample every 25 ms: when this
-// process's claim first appears (admission, to poll granularity) and first
-// disappears (release, to poll granularity), plus the full claim set at each
-// change. Read-only opens never create the file and never write; a poll that
-// meets a lock or a missing file is skipped — the diagnostics must never
-// change the behavior under test.
-async function pollGateDb(): Promise<void> {
+// A waiting child's diagnostic SELECT can block a sibling's release in
+// SQLite's rollback journal. Sample only inside our own admitted call,
+// then close the reader before returning control to the release path.
+function snapshotAdmission(): void {
   if (!gateDbPath || !existsSync(gateDbPath)) return;
   try {
     const db = new DatabaseSync(gateDbPath, { readOnly: true });
@@ -175,27 +171,13 @@ async function pollGateDb(): Promise<void> {
     } finally {
       db.close();
     }
-    const ts = Date.now();
-    const pids = rows.map((r) => r.holder_pid).sort((a, b) => a - b);
-    const last = claimTransitions[claimTransitions.length - 1];
-    if (!last || last.pids.join(",") !== pids.join(",")) {
-      claimTransitions.push({ ts, pids });
-    }
-    const ownClaim = rows.find((row) => row.holder_pid === ownPid);
-    if (ownClaim) {
-      claimGoneTs = null;
-      if (claimFirstSeenTs === null) {
-        claimFirstSeenTs = ts;
-        claimSnapshotAtAdmission = rows;
-        firstClaimAt = ownClaim.acquired_at;
-      }
-    } else if (claimFirstSeenTs !== null && claimGoneTs === null) {
-      // First successful read without our claim after seeing it: the release
-      // ran somewhere between the previous poll and this one.
-      claimGoneTs = ts;
-    }
+    claimSnapshotAtAdmission = rows;
+    firstClaimAt = rows.find(
+      (row) => row.holder_pid === process.pid,
+    )?.acquired_at;
   } catch {
-    // A locked or missing file mid-poll: skip this sample.
+    // The crash-recovery test requires the snapshot. Other cases report it
+    // as diagnostic information when available.
   }
 }
 
@@ -223,7 +205,16 @@ const host = {
     // measures is the gate's, not the spawn schedule's.
     const released = await waitForGo();
     if (!released || signal.aborted) return;
+    if (retryProbe) {
+      await retryWaiting.promise;
+      requestDeadline = holdCaptureDeadline(
+        Number(process.env.OSI_CHILD_TIMEOUT_MS),
+      );
+    }
     yield { sessionID: sid };
+    // The runtime requests the next event only after awaiting the idle pass,
+    // including an admission deferral that never reached generateText.
+    idleSettled = true;
     // Park until disposal so the process outlives the pass like a real
     // resident server would; cleanup() aborts this.
     await new Promise<void>((resolve) => {
@@ -245,12 +236,26 @@ const host = {
     passStarted = true;
     const modelTag = `${input.model.providerID}/${input.model.id}`;
     logEvent("start", modelTag);
-    if (crashAfterMs > 0) {
-      // A crash the gate must survive: no cleanup, no release, no end event.
-      setTimeout(() => process.kill(process.pid, "SIGKILL"), crashAfterMs);
-    }
+    // Crash before yielding. A timer can lose to the request deadline,
+    // letting normal cleanup release the claim we meant to orphan.
+    if (crashOnStart) process.kill(process.pid, "SIGKILL");
+    if (hold === "snapshot" || hold === "barrier") snapshotAdmission();
     try {
-      await new Promise((resolve) => setTimeout(resolve, holdMs));
+      if (retryProbe) {
+        if (hold === "expire") {
+          if (!requestDeadline) throw new Error("idle deadline not armed");
+          requestDeadline.expire();
+          abortReason = input.signal.reason?.reason;
+          await retryChecked.promise;
+        }
+      } else if (hold === "barrier") {
+        while (!existsSync(join(ctrlDir, "finish-model"))) {
+          input.signal.throwIfAborted();
+          await new Promise((resolve) => setTimeout(resolve, 10));
+        }
+      } else if (hold !== "snapshot") {
+        await new Promise((resolve) => setTimeout(resolve, Number(hold)));
+      }
       input.signal.throwIfAborted();
       modelReturned = true;
       // A zero-candidate answer: the pass runs to completion without any
@@ -287,20 +292,6 @@ if (startupDelayMs > 0) {
 }
 bootTs = writeMarker(bootFile);
 
-// Start the claim-table poller before admission can happen, so the first
-// sample window covers the pass's whole claim lifetime.
-polling = true;
-const poller = (async () => {
-  try {
-    while (polling) {
-      await pollGateDb();
-      await new Promise((resolve) => setTimeout(resolve, 25));
-    }
-  } catch {
-    // Diagnostics must never crash the child.
-  }
-})();
-
 const capture = configureAutoCapture(host as never, options, {
   instanceDir: repoDir,
   gateContext: (sessionID?: string) => ({
@@ -325,19 +316,24 @@ readyTs = writeMarker(readyFile);
 const released = await waitForGo();
 const deadline = Date.now() + deadlineMs;
 
-// The turn-end loop awaits each pass inline, so by the time the seat fake has
-// finished and returned, this process's pass is complete or nearly so. When
-// retries are configured, the first pass was the idle trigger's — and its
-// cooldown is not refunded — so the retry loop fires turn-cadence receipts
-// (no time cooldown: the counter is the cadence) until a pass completes.
-if (!released) {
-  // Never released: nothing to race. Fall through to the summary, which
-  // names the missing release.
-} else if (retries > 0 && capture.onTurnCapture) {
-  for (let i = 0; i < retries && !passDone && Date.now() < deadline; i++) {
+// Idle and cadence can run concurrently. Keep the first retry on its original
+// schedule, but never send it while the idle pass can still take the seat.
+// Later attempts already serialize through the awaited cadence hook.
+const retry = retries > 0 ? capture.onTurnCapture : undefined;
+if (released && retry) {
+  for (let i = 0; i < retries && !passStarted && Date.now() < deadline; i++) {
     await new Promise((resolve) => setTimeout(resolve, retryGapMs));
-    if (passDone || Date.now() >= deadline) break;
-    await capture.onTurnCapture(sid, {
+    while (!idleSettled && Date.now() < deadline) {
+      retryWaiting.resolve();
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    }
+    if (Date.now() >= deadline) break;
+    if (passStarted) {
+      retryWithheld = idleSettled && (hold !== "expire" || !passDone);
+      break;
+    }
+    retryDispatches++;
+    await retry(sid, {
       sessionID: sid,
       messageID: `${sid}-receipt-${i}`,
       input: 1,
@@ -346,34 +342,19 @@ if (!released) {
       output: 1,
     });
   }
-} else {
+}
+retryChecked.resolve();
+requestDeadline?.restore();
+// A request can time out while the fake model is still running. Once a
+// call starts, wait for its end event instead of retrying an admitted pass.
+if (released && (!retry || passStarted)) {
   while (!passDone && Date.now() < deadline) {
     await new Promise((resolve) => setTimeout(resolve, 25));
   }
 }
-// The settle is condition-driven, not a timer: by the time the loop above
-// exits the pass's epilogue is still landing — the runtime releases the seat
-// claim and writes its terminal receipt after passDone flips — and cleanup's
-// abort/drain must not race it. The poller's claimGoneTs is the observable
-// proof the release reached the database. When no claim was ever observed
-// (a child the runner never released, or a poller that skipped every
-// sample) there is no epilogue to wait for and the settle is a no-op.
-if (claimFirstSeenTs !== null) {
-  const goneBound = Date.now() + CLAIM_GONE_BOUND_MS;
-  while (claimGoneTs === null && Date.now() < goneBound) {
-    await new Promise((resolve) => setTimeout(resolve, 25));
-  }
-  if (claimGoneTs === null) {
-    console.warn(
-      `[seat-gate-child] anomaly: the seat claim was not observed released within ${CLAIM_GONE_BOUND_MS}ms of the pass completing (pid=${process.pid}, sid=${sid}) — proceeding to cleanup; the claim will expire on its own TTL`,
-    );
-  }
-}
+// The model's end event can precede the release. Join the tracked pass
+// through cleanup before the parent checks the final claims.
 await capture.cleanup?.();
-
-// Stop the poller and let its last in-flight sample land before the summary.
-polling = false;
-await poller;
 
 console.log(
   JSON.stringify({
@@ -381,6 +362,9 @@ console.log(
     sid,
     modelCalls,
     modelReturned,
+    abortReason,
+    retryWithheld,
+    retryDispatches,
     passStarted,
     passDone,
     startTs,
@@ -388,11 +372,8 @@ console.log(
     bootTs,
     readyTs,
     goSeenTs,
-    claimFirstSeenTs,
-    claimGoneTs,
     claimSnapshotAtAdmission,
     firstClaimAt,
-    claimTransitions,
     warns,
   }),
 );

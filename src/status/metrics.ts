@@ -53,7 +53,8 @@ export function rowsPerDay(
  * Capture latency from `capture_lag` evidence lines: how stale the newest
  * message was when the capture model was asked. Lag-less lines (a session with
  * no timestamped message) are counted in `n` only through their outcome, never
- * as a zero lag.
+ * as a zero lag. The standalone helper accepts undated lines. Status requires
+ * a valid timestamp within the reporting window.
  */
 export function captureLag(
   lines: string[],
@@ -74,15 +75,20 @@ export function captureLag(
   return { p50: p50 ?? 0, p95: p95 ?? 0, n: lags.length };
 }
 
-/** `capture_lag` lines for the trailing window, newest evidence files first. */
-export async function captureLagLines(days = 30): Promise<string[]> {
+/** Read intersecting UTC files newest first. Consumers apply the exact cutoff. */
+export async function captureLagLines(
+  days = 30,
+  now = Date.now(),
+): Promise<string[]> {
+  if (!Number.isFinite(days) || days <= 0) return [];
   const dir = evidenceDir();
   const out: string[] = [];
-  for (let d = 0; d < days; d++) {
-    const day = new Date(Date.now() - d * 86_400_000)
-      .toISOString()
-      .split("T")[0]!;
-    out.push(...(await readLines(join(dir, `${day}.logfmt`))));
+  // A rolling 30-day window includes part of a 31st calendar date.
+  const dayMs = 86_400_000;
+  const first = Math.floor((now - days * dayMs) / dayMs);
+  for (let day = Math.floor(now / dayMs); day >= first; day--) {
+    const date = new Date(day * dayMs).toISOString().slice(0, 10);
+    out.push(...(await readLines(join(dir, `${date}.logfmt`))));
   }
   return out;
 }
@@ -116,6 +122,7 @@ export interface CaptureCost {
   source: "estimate";
 }
 
+/** Like captureLag, accepts undated lines. Status filters them before aggregation. */
 export function captureCost(
   lines: string[],
   days = 30,
@@ -131,6 +138,7 @@ export function captureCost(
     source: "estimate",
   };
   const seen = new Set<string>();
+  const attempts = new Set<string>();
   for (const line of lines) {
     const f = parseLine(line);
     if (!f || f.ev !== "capture_cost") continue;
@@ -142,6 +150,11 @@ export function captureCost(
     const chars =
       typeof raw === "string" && raw.trim() !== "" ? Number(raw) : Number.NaN;
     if (!Number.isFinite(chars) || chars < 0) continue;
+    if (typeof f.attempt === "string" && f.attempt) {
+      const key = `${recordedHarness(f.harness)}\0${f.attempt}`;
+      if (attempts.has(key)) continue;
+      attempts.add(key);
+    }
     out.calls++;
     out.promptChars += chars;
     out.textChars += Number(f.text_chars) || 0;
@@ -208,7 +221,7 @@ export interface CaptureHealth {
    */
   lastExecuted: string | null;
   /**
-   * Newest `auto_capture_start` receipt: a pass reached the model call. It is
+   * Newest `auto_capture_start` receipt: a pass reached adapter preparation. It is
    * written only after every skip decision, so a deliberate skip never sets it.
    * A start with no `capture_cost` means completion was unobserved — a different
    * fact from a deliberate skip (`auto_capture_skipped`, no start line) and from
@@ -217,7 +230,9 @@ export interface CaptureHealth {
   lastStarted?: string | null;
   /**
    * `auto_capture_start` receipts in the window with no observable completion.
-   * Counted per session (keyed `sid ?? session ?? ""`; lines with neither pool
+   * A start that names its pass is closed only by a lag, finish or refusal line
+   * naming the same pass. Older starts have no pass ID.
+   * Those are counted per session (keyed `sid ?? session ?? ""`; lines with neither pool
    * together, so a legacy store floors the count, never invents): a session's
    * starts minus its closes, summed across sessions and clamped per session,
    * so one session's surplus never buys off another session's cut. Closes:
@@ -319,11 +334,15 @@ export function captureHealth(
   // row and the runner's `finally` finish — so a shared "closes" count lets
   // every success erase a loss. The finish receipt is the only per-pass
   // close: it is written exactly once per started pass, any outcome.
+  // These counts cover lines written before passes had an ID. A line that
+  // names its pass is matched by that ID instead.
   const cutStarts = new Map<string, number>();
   const cutFinishes = new Map<string, number>();
   const cutCompleted = new Map<string, number>();
   const cutLags = new Map<string, number>();
   const cutRefusals = new Map<string, number>();
+  const startedPasses = new Set<string>();
+  const closedPasses = new Set<string>();
   for (const line of lines) {
     const f = parseLine(line);
     if (!f) continue;
@@ -401,7 +420,8 @@ export function captureHealth(
       // candidates. Execution evidence on its own ( F1).
       if (ts && ts >= cutoff) {
         const key = String(f.sid ?? f.session ?? "");
-        cutLags.set(key, (cutLags.get(key) ?? 0) + 1);
+        if (f.pass) closedPasses.add(String(f.pass));
+        else cutLags.set(key, (cutLags.get(key) ?? 0) + 1);
         if (!lastExecuted || ts > lastExecuted) lastExecuted = ts;
       }
       continue;
@@ -412,7 +432,8 @@ export function captureHealth(
       // it must not make a never-completed capture look "fired and alive."
       if (ts && ts >= cutoff) {
         const key = String(f.sid ?? f.session ?? "");
-        cutStarts.set(key, (cutStarts.get(key) ?? 0) + 1);
+        if (f.pass) startedPasses.add(String(f.pass));
+        else cutStarts.set(key, (cutStarts.get(key) ?? 0) + 1);
         if (!lastStarted || ts > lastStarted) lastStarted = ts;
       }
       continue;
@@ -442,7 +463,8 @@ export function captureHealth(
       // pass. Counted outside the recency gate below, so repeated
       // terminals all count toward pairing.
       const key = String(f.sid ?? f.session ?? "");
-      if (ev === "auto_capture_finish") {
+      if (f.pass) closedPasses.add(String(f.pass));
+      else if (ev === "auto_capture_finish") {
         cutFinishes.set(key, (cutFinishes.get(key) ?? 0) + 1);
         if (String(f.reason) === "completed")
           cutCompleted.set(key, (cutCompleted.get(key) ?? 0) + 1);
@@ -527,8 +549,8 @@ export function captureHealth(
   // pass killed between its lag write and its `finally` close is
   // byte-identical to a straddling legacy lag and reads closed, and a
   // pre-finish-receipt refusal pair beside a modern completed pass is
-  // byte-identical to a modern cut beside a pre-start throw — only pass
-  // identity would discriminate, so those windows understate. A
+  // byte-identical to a modern cut beside a pre-start throw. Those windows
+  // understate until the lines without a pass ID leave the window. A
   // finish-less (older-log) session pairs starts against lag plus named
   // refusals, as before. `min` with the session's own starts keeps one
   // session's surplus from buying off another session's cut, and a finished
@@ -549,6 +571,7 @@ export function captureHealth(
         : Math.min(starts, lags + (cutRefusals.get(key) ?? 0));
     cutPasses += starts - closes;
   }
+  for (const pass of startedPasses) if (!closedPasses.has(pass)) cutPasses++;
   // The newest outcome that could account for an arrival. A same-millisecond
   // start or skip counts as accounted for: this comparison withholds a
   // verdict when unsure, never invents one — the opposite bias of the

@@ -254,10 +254,9 @@ export const MUTANTS: Mutant[] = [
     // retry renames only while the destination still matches `since`. Blind
     // it and a contention-blocked writer keeps retrying past a mid-window
     // touch - a slow way of publishing stale bytes over the row the
-    // immediate failure preserved. The pre-existing pins kill it only by
-    // racing the release timer against the 2s deadline (1.33x margin); the
-    // third handover test verdicts it in ~450ms, 4x inside - that is the
-    // kill this catalog entry leans on.
+    // immediate failure preserved. The Windows tests append after a real
+    // blocked rename and release the handle before returning its error.
+    // A blind retry can then replace the file and lose the foreign row.
     //
     // SCORING NOTE: the retry only runs when IS_WINDOWS, so a POSIX sweep
     // cannot score this mutant at all - it survives for want of a reachable
@@ -364,10 +363,10 @@ export const MUTANTS: Mutant[] = [
   {
     id: "snapshot-overwrite",
     file: "src/store/files/snapshots.ts",
-    find: `const handle = await open(snap, "wx", 0o600);`,
-    replace: `const handle = await open(snap, "w", 0o600);`,
-    invariant: "claimSnapshot bumps names with O_EXCL: a snapshot is never",
-    class: "D4", // overwritten, across processes and not just in one
+    find: `await link(tmp, snap);`,
+    replace: `await (await import("node:fs/promises")).rename(tmp, snap);`,
+    invariant: "Publishing a snapshot never overwrites an earlier copy",
+    class: "D4",
   },
   {
     id: "visible-global-off",

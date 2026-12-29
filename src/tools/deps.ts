@@ -5,9 +5,15 @@ import type { GateContext } from "../gate/gate.ts";
 import type { createInjectionEpochs } from "../inject/epochs.ts";
 import type { HitSource } from "../telemetry/ledger.ts";
 import type { Memory } from "../store/model/memory.ts";
-import type { MemoryToolEditor, ToolCallContext } from "../host/contracts.ts";
+import type {
+  MemoryToolEditor,
+  MemoryToolHost,
+  ToolCallContext,
+} from "../host/contracts.ts";
 
 export interface ToolDeps {
+  optionWarnings?: readonly string[];
+  awaitingStandIn: (sid: string) => boolean;
   toolIds: (context?: ToolCallContext) => { sid: string; call: string };
   bindSessionIdentity: (sid: string | undefined) => Promise<void>;
   ownerlessWriter: (sid: string | undefined) => string | null;
@@ -16,6 +22,7 @@ export interface ToolDeps {
     op: string,
   ) => Promise<{ content: string }>;
   gateContext: (sid?: string) => GateContext;
+  userMessages?: MemoryToolHost["userMessages"];
   sessions: ReturnType<typeof createInjectionEpochs>;
   noteHits: (
     src: HitSource,

@@ -12,7 +12,10 @@ export function attributedHost(host: MemoryHost): MemoryHost {
       return host.capabilities;
     },
     tools: {
-      directories: host.tools.directories,
+      get directories() {
+        return host.tools.directories;
+      },
+      userMessages: async (sid) => host.tools.userMessages?.(sid),
       registerTools: (register) =>
         host.tools.registerTools((editor) =>
           register({

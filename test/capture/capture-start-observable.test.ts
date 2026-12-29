@@ -5,8 +5,8 @@
 //
 // The contract:
 //   `auto_capture_start` is written synchronously AFTER the context read and
-//     every skip decision, immediately before the model call. It means exactly
-//     one thing: the pass reached the model call. A pass disposed during the
+//     every skip decision. It records admission to adapter preparation before
+//     the SDK call is guaranteed. A pass disposed during the
 //     context read returns at its abort check and leaves no trace (the teardown
 //     contract), so this line is never written before the context read.
 //   `auto_capture_skipped` is written when a turn deliberately skips (no signal,
@@ -18,7 +18,7 @@
 // The states a reader distinguishes from the evidence log:
 //   ran to a verdict              -> auto_capture_start + capture_cost/capture_lag
 //   deliberately skipped          -> auto_capture_skipped, no start line
-//   reached the model, no verdict -> auto_capture_start, no capture_cost
+//   admitted, no verdict          -> auto_capture_start, no capture_cost
 //   disposed, no turn-end seen    -> auto_capture_dispose, no start line
 //   arrived, never started        -> auto_capture_seen discard=none, no start,
 //                                    no skip (pinned in capture-arrival-receipt)
@@ -46,6 +46,10 @@ import { evidenceDir } from "../../src/core/config/paths.ts";
 import { dateStr } from "../../src/core/time.ts";
 import { captureHealth } from "../../src/status/metrics.ts";
 import { captureLines } from "../../src/status/report.ts";
+import {
+  captureEvidenceContext,
+  recordSync,
+} from "../../src/telemetry/record.ts";
 import { type LoadedPlugin, loadPlugin } from "../harness.ts";
 import { readEvidenceLog, sleep } from "../helpers/logfmt.ts";
 import { removeStore } from "../helpers/remove-store.ts";
@@ -177,13 +181,13 @@ test("a deliberately skipped turn records no start line and is not reported as a
   expect(loaded.capture.generate.calls.length).toBe(0);
   expect(ev.some((l) => l.ev === "auto_capture_skipped")).toBe(true);
   // The invariant: a deliberate skip writes NO start line. `auto_capture_start`
-  // means "the pass reached the model call," so writing it here would make a
+  // means "the pass reached adapter preparation," so writing it here would make a
   // healthy skip indistinguishable from a pass cut mid-model-call.
   expect(ev.some((l) => l.ev === "auto_capture_start")).toBe(false);
   // And the rendered health must not diagnose this healthy skip as a lost pass.
   const rendered = captureLines(captureHealth(rawLines())).join("\n");
   expect(rendered).not.toMatch(
-    /started|reached the model call|cut by host teardown/,
+    /started|reached adapter preparation|cut by host teardown/,
   );
 });
 
@@ -217,7 +221,7 @@ test("a cut outranks a later dispose from another instance", () => {
     `ev=auto_capture_dispose ts=${ago(1)} armed=true turn_end_events=0 passes=0 reason=no_turn_end_observed`,
   ];
   const rendered = captureLines(captureHealth(lines, 30, now)).join("\n");
-  expect(rendered).toContain("reached the model call");
+  expect(rendered).toContain("reached adapter preparation");
   expect(rendered).not.toContain("NEVER FIRED");
 });
 
@@ -257,4 +261,68 @@ test("an unwritable evidence log does not stop the capture model call", async ()
     chmodSync(file, 0o600);
     park.release();
   }
+});
+
+test("every line a pass writes names that pass", async () => {
+  const loaded = await loadPlugin(root, {
+    autoCapture: true,
+    captureModel: "fake/model",
+  });
+  plugin = loaded;
+  loaded.capture.context.messages = thickMessages();
+  loaded.capture.generate.response = JSON.stringify([
+    {
+      type: "context",
+      scope: "archive",
+      content: "The nightly archive keeps fourteen days of tarballs.",
+      status: "settled",
+    },
+  ]);
+  await waitFor(() => loaded.capture.events.subscribeCalls === 2);
+  const passes: string[] = [];
+  for (const sid of ["ses-one", "ses-two"]) {
+    loaded.capture.events.push({
+      type: "session.execution.succeeded",
+      data: { sessionID: sid },
+    });
+    const own = () =>
+      readEvidenceLog().filter((l) => l.sid === sid || l.session === sid);
+    await waitFor(() => own().some((l) => l.ev === "auto_capture_finish"));
+    // The arrival line comes before the pass exists.
+    const lines = own().filter((l) => l.ev !== "auto_capture_seen");
+    const events = lines.map((l) => l.ev);
+    // The write gate logs its own lines.
+    for (const ev of ["auto_capture_start", "gate_start", "capture_lag"])
+      expect(events).toContain(ev);
+    const ids = new Set(lines.map((l) => String(l.pass)));
+    expect([...ids]).toEqual([expect.stringMatching(/^[0-9a-f-]{36}$/)]);
+    passes.push(...ids);
+  }
+  expect(new Set(passes).size).toBe(2);
+});
+
+test("a pass refused before it starts does not hide an earlier cut", async () => {
+  const loaded = await loadPlugin(root, {
+    autoCapture: true,
+    captureModel: "fake/model",
+  });
+  plugin = loaded;
+  const sid = "ses-cut-then-refused";
+  // The trace of a pass whose process exited during the model call.
+  recordSync("auto_capture_start", { trigger: "idle" }, true, sid, {
+    ...captureEvidenceContext(sid),
+    pass: "cut-pass",
+  });
+  loaded.capture.context.park = Promise.reject(new Error("host unavailable"));
+  loaded.capture.context.park.catch(() => {});
+  await waitFor(() => loaded.capture.events.subscribeCalls === 2);
+  loaded.capture.events.push({
+    type: "session.execution.succeeded",
+    data: { sessionID: sid },
+  });
+  await waitFor(() =>
+    readEvidenceLog().some((l) => l.ev === "auto_capture_refused"),
+  );
+  expect(loaded.capture.generate.calls).toHaveLength(0);
+  expect(captureHealth(rawLines()).cutPasses).toBe(1);
 });

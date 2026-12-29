@@ -6,11 +6,13 @@ import { hitsFile } from "../../src/telemetry/ledger.ts";
 import { parseLine } from "../../src/core/logfmt/format.ts";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
+import { setImmediate } from "node:timers/promises";
 import type { LifecycleHandlers } from "../../src/host/lifecycle.ts";
 import type { MemorySetupOptions } from "../../src/host/runtime.ts";
 import type { TestHost } from "../simulator/host.ts";
 import { loadAll } from "../../src/store/files/load.ts";
 import { readEvidenceLog } from "../helpers/logfmt.ts";
+import { holdCaptureDeadline } from "../helpers/capture-deadline.ts";
 
 /** Drivers translate stimuli only; every assertion exercises the shared engine. */
 export interface RuntimeDriver {
@@ -338,11 +340,25 @@ export function runtimeHostContract(
       },
     ]);
     const model = d.generation.pause("late capture");
-    const turn = d.turnEnd("capture");
-    await model.entered;
-    const cleanup = d.dispose();
-    // The request deadline, not a teardown deadline, terminates this pass.
-    await cleanup;
+    const deadline = holdCaptureDeadline(1000);
+    let turn: Promise<void>;
+    try {
+      turn = d.turnEnd("capture");
+      await model.entered;
+      const cleanup = d.dispose();
+      // Disposal must still be waiting for the held request after a full turn.
+      expect(
+        await Promise.race([cleanup.then(() => true), setImmediate(false)]),
+      ).toBe(false);
+      deadline.expire();
+      await cleanup;
+    } finally {
+      deadline.restore();
+    }
+    const before = readEvidenceLog();
+    expect(
+      before.filter((e) => e.ev === "auto_capture_finish").map((e) => e.reason),
+    ).toEqual(["request_timeout"]);
     model.resolve(
       JSON.stringify([
         {
@@ -353,9 +369,10 @@ export function runtimeHostContract(
         },
       ]),
     );
-    await Promise.all([cleanup, turn]);
+    await turn;
+    // Let the released provider's promise chain settle before inspecting the store.
+    await setImmediate();
     expect(await loadAll()).toEqual([]);
-    const before = readEvidenceLog();
     expect(await d.request("late", QUERY)).toBe("");
     await d.emit("compact", { sessionID: "capture", transcript: undefined });
     expect(readEvidenceLog()).toEqual(before);

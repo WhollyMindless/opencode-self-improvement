@@ -11,11 +11,14 @@ import { forgetUsage } from "../status/usage.ts";
 import { guarded, setGuardedFailureReporter } from "../core/hooks.ts";
 import { frontierBudget, injectBudget } from "../core/config/budgets.ts";
 import type { Memory } from "../store/model/memory.ts";
-import { recordBestEffort } from "../telemetry/record.ts";
+import {
+  captureEvidenceContext,
+  recordBestEffort,
+  recordSyncBestEffort,
+} from "../telemetry/record.ts";
 import { sharedTerms } from "../recall/shared-terms.ts";
 import { configureAutoCapture } from "./capture.ts";
 import { createInjectionEpochs } from "../inject/epochs.ts";
-import { pullScopeFrom } from "../inject/pull.ts";
 import { createSessionContext } from "../identity/session-context.ts";
 import { registerMemoryTools } from "../tools/registry.ts";
 import { recordHits, type HitSource } from "../telemetry/ledger.ts";
@@ -23,10 +26,17 @@ import type { Measured } from "../status/payload.ts";
 import { peekTurn } from "../core/state.ts";
 import { resolveRepo, setRepoScope } from "../identity/repokey.ts";
 import { bunFloorWarning } from "../core/runtime.ts";
+import { checkOptions } from "./options.ts";
 import { recordStartup } from "./startup.ts";
 import { attributedHost } from "./harness.ts";
 import { harnessName, withHarness } from "../telemetry/harness.ts";
 import { assertAdapterApiVersion } from "../host/api-version.ts";
+import {
+  checkDeclarations,
+  checkDirectoryLookups,
+  checkHostPorts,
+  compactionCheck,
+} from "./capabilities.ts";
 
 let bunFloorChecked = false;
 
@@ -35,6 +45,7 @@ export async function setupMemory(
   config: MemorySetupOptions = {},
 ): Promise<MemoryRuntime> {
   assertAdapterApiVersion(host.apiVersion);
+  checkHostPorts(host);
   const harness = harnessName(host.harness);
   return withHarness(harness, async () => {
     const runtime = await setupAttributedMemory(attributedHost(host), config);
@@ -49,7 +60,11 @@ export async function setupMemory(
 
 async function setupAttributedMemory(
   host: MemoryHost,
-  { directory: setupRoot, options = {} }: MemorySetupOptions = {},
+  {
+    directory: setupRoot,
+    options: raw = {},
+    invalidCaptureOptions,
+  }: MemorySetupOptions = {},
 ): Promise<MemoryRuntime> {
   if (host.capture.lifetime) await verifyCaptureLifetime(host.capture.lifetime);
   if (host.capture.requestGrantMs && !host.capture.lifetime)
@@ -74,11 +89,52 @@ async function setupAttributedMemory(
     ),
   );
   setRepoScope(setupRoot ? resolveRepo(setupRoot) : null);
+  // These streams belong to the plugin instance, not whichever session
+  // or repository is current by the time the iterator throws.
+  const owner = captureEvidenceContext("?");
+  let disposing = false;
+  let registering = true;
+  let earlyFailure = false;
+  function subscriptionFailed(subsystem: "capture" | "lifecycle") {
+    // Lifecycle uses the same error callback for hook disposal failures.
+    if (disposing) return;
+    // A failed registration can report errors from rolling back hooks
+    // before a subscription has even started. Only commit an early
+    // stream failure once registration succeeds.
+    if (registering) {
+      earlyFailure = true;
+      return;
+    }
+    recordSyncBestEffort(
+      "subscription_failed",
+      { subsystem, reason: "subscription_error" },
+      false,
+      undefined,
+      owner,
+    );
+  }
   // THIS instance's own workspace. The module scope says who loaded last;
   // this says who I am. An unbound session that calls into THIS instance
   // resolves here — never to another instance's scope (multi-setup).
   const instanceDir =
     typeof setupRoot === "string" && setupRoot ? setupRoot : undefined;
+
+  const { options, warnings, pullScope } = checkOptions(
+    raw,
+    invalidCaptureOptions,
+  );
+  // Another instance may bind a different workspace during the first write.
+  const startupContext = captureEvidenceContext("?");
+  for (const warning of warnings) {
+    console.warn("[opencode-self-improvement] " + warning.message);
+    await recordBestEffort(
+      "option_ignored",
+      warning,
+      false,
+      undefined,
+      startupContext,
+    );
+  }
 
   // Character budgets: relevance injection and contextual pulls share the
   // existing cap; the session-start frontier has its own larger cap. Plugin
@@ -103,13 +159,19 @@ async function setupAttributedMemory(
   await host.installCommands?.();
 
   const {
+    useRegisteredDirectories,
     gateContext,
+    awaitingStandIn,
     ownerlessWriter,
     refuseOwnerlessWrite,
     toolIds,
     bindSessionFromApi,
     bindSessionIdentity,
-  } = createSessionContext(host.tools.directories, { instanceDir, liveRoot });
+  } = createSessionContext(host.tools.directories, {
+    instanceDir,
+    liveRoot,
+    duringRegistration: () => host.tools.directories,
+  });
 
   // ---- tools --------------------------------------------------------------
   // Use ledger. `query` is what retrieval was asked with; what gets
@@ -160,11 +222,14 @@ async function setupAttributedMemory(
 
   await host.tools.registerTools((editor) =>
     registerMemoryTools(editor, {
+      optionWarnings: warnings.map((w) => w.message),
       toolIds,
       bindSessionIdentity,
+      awaitingStandIn,
       ownerlessWriter,
       refuseOwnerlessWrite,
       gateContext,
+      userMessages: host.tools.userMessages,
       sessions,
       noteHits,
       contradictionSurface: options.contradictionSurface !== false,
@@ -179,7 +244,22 @@ async function setupAttributedMemory(
   let onCompactCapture: CompactCapture | undefined;
   let onTurnCapture: TurnCapture | undefined;
 
+  const compaction = compactionCheck(host);
   const lifecycle = await registerHooks(host.lifecycle, {
+    subscriptionFailed,
+    samplingWarning(reason) {
+      // Only fixed reason codes cross the adapter boundary into evidence.
+      if (reason !== "registration_failed" && reason !== "signed_request")
+        return;
+      recordSyncBestEffort(
+        "sampling_skipped",
+        { reason },
+        false,
+        undefined,
+        owner,
+      );
+    },
+    observeCompaction: compaction.observe,
     guarded,
     sessions,
     instanceDir,
@@ -189,17 +269,7 @@ async function setupAttributedMemory(
     bindSessionFromApi,
     measuredTurns,
     flushStatus,
-    // Which tool results carry a pull, and what the pull searches. Measured
-    // default in src/inject/pull.ts; `pullOutputChars: 0` in the plugin config
-    // restores the old arguments-only behaviour, `pullTools` narrows the set,
-    // and `pullTools: []` switches the channel off. A value that does not
-    // parse falls back to the measured default and says so on the console —
-    // the same setup-time warning style as the Bun floor and captureModel
-    // checks above, because a config line that silently does nothing is the
-    // failure nobody debugs.
-    pullScope: pullScopeFrom(options, (message) =>
-      console.warn(`[opencode-self-improvement] ${message}`),
-    ),
+    pullScope,
     // The pull code-checks constant claims by default; explicit false opts
     // out — the same plugin-entry-wide flag the injection epochs read above.
     contradictionSurface: options.contradictionSurface !== false,
@@ -207,6 +277,10 @@ async function setupAttributedMemory(
     getTurnCapture: () => onTurnCapture,
   });
 
+  if (typeof lifecycle?.dispose !== "function")
+    throw new Error("Memory host lifecycle registration requires dispose");
+  registering = false;
+  if (earlyFailure) subscriptionFailed("lifecycle");
   let capture: ReturnType<typeof configureAutoCapture> | undefined;
   let cleanup: Promise<void> | undefined;
   const runtime: MemoryRuntime = {
@@ -224,10 +298,11 @@ async function setupAttributedMemory(
     },
     dispose() {
       if (cleanup) return cleanup;
+      disposing = true;
       // Start both synchronously, even if one disposer throws. Wait for both
       // before reporting failure so callers can safely release the store.
-      const hooksDone = (async () => lifecycle.dispose())();
       const captureDone = (async () => capture?.cleanup?.())();
+      const hooksDone = (async () => lifecycle.dispose(captureDone))();
       cleanup = Promise.allSettled([hooksDone, captureDone]).then((results) => {
         const errors = results.flatMap((result) =>
           result.status === "rejected" ? [result.reason] : [],
@@ -239,8 +314,16 @@ async function setupAttributedMemory(
     },
   };
   try {
+    // Native APIs can appear during registration. Check before arming capture.
+    const registeredDirectories = host.tools.directories;
+    checkDirectoryLookups(registeredDirectories);
+    useRegisteredDirectories(registeredDirectories);
+    const declared = host.capabilities;
+    checkDeclarations(declared);
+    compaction.verify(declared.compaction);
     const captureHost = host.capture;
     capture = configureAutoCapture(captureHost, options, {
+      subscriptionFailed,
       instanceDir,
       gateContext,
       guarded,
@@ -251,12 +334,7 @@ async function setupAttributedMemory(
     });
     onCompactCapture = capture.onCompactCapture;
     onTurnCapture = capture.onTurnCapture;
-    await recordStartup(
-      captureHost,
-      () => host.capabilities,
-      options,
-      capture.settings,
-    );
+    await recordStartup(captureHost, () => declared, options, capture.settings);
     return runtime;
   } catch (error) {
     try {

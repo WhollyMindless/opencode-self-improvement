@@ -12,21 +12,26 @@
 // Proves: the estimate sums and windows correctly; a malformed line is skipped
 // rather than guessed; the line is written with its session id even when the
 // reply lands late (the exact race that made a bench read capture as free); the
-// report renders the estimate with its caveat and renders a zero with a reason;
+// report renders the estimate with its caveat and explains missing estimates;
 // and the session's completion tokens appear only when the host reports them.
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { mkdirSync, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { setImmediate as nextTurn } from "node:timers/promises";
+import { resetCaptureCursors } from "../../src/capture/policy.ts";
 import { memoryRoot } from "../../src/core/config/paths.ts";
 import { formatLine } from "../../src/core/logfmt/format.ts";
+import * as logfmt from "../../src/core/logfmt/publish.ts";
 import { resetState } from "../../src/core/state.ts";
 import { setRepoScope } from "../../src/identity/repokey.ts";
+import { resetCaptureCooldowns, resetSessionModels } from "../../src/index.ts";
 import { captureCost } from "../../src/status/metrics.ts";
 import type { StatusPayload, StoreCounts } from "../../src/status/payload.ts";
 import { renderMemoryReport } from "../../src/status/report.ts";
 import { loadPlugin } from "../harness.ts";
-import { readEvidenceLog as evidence, sleep } from "../helpers/logfmt.ts";
+import { holdCaptureDeadline } from "../helpers/capture-deadline.ts";
+import { readEvidenceLog as evidence } from "../helpers/logfmt.ts";
 import { removeStore } from "../helpers/remove-store.ts";
 import { waitFor } from "../helpers/wait-for.ts";
 
@@ -41,6 +46,9 @@ beforeEach(() => {
   liveRoot = join(root, "repo");
   mkdirSync(liveRoot, { recursive: true });
   resetState();
+  resetCaptureCooldowns();
+  resetCaptureCursors();
+  resetSessionModels();
 });
 
 afterEach(() => {
@@ -151,7 +159,7 @@ describe("report rendering", () => {
     expect(r).toContain("3 calls");
   });
 
-  test("a zero says there was no call, which is not the same claim as free", () => {
+  test("missing estimates do not rule out dispatched calls", () => {
     const r = renderMemoryReport({
       ...base,
       status: null,
@@ -166,7 +174,8 @@ describe("report rendering", () => {
         },
       }),
     });
-    expect(r).toContain("capture 0 tok — no capture call in the window");
+    expect(r).toContain("capture token estimate unavailable");
+    expect(r).not.toContain("no capture call");
   });
 
   test("an unread cost is absent, not zero", () => {
@@ -274,12 +283,25 @@ describe("capture bills its own call end-to-end", () => {
     // that stops early sees no line rather than a wrong one.
     expect(evidence().some((f) => f.ev === "capture_cost")).toBe(false);
 
+    const started = evidence().find((f) => f.ev === "inference");
+    expect(started).toMatchObject({
+      trigger: "idle",
+      outcome: "started",
+      selected: "fake/model",
+    });
     release();
     await waitFor(() => evidence().some((f) => f.ev === "capture_cost"), {
       boundMs: 3000,
     });
     const row = evidence().find((f) => f.ev === "capture_cost");
     expect(row?.session).toBe("ses-late");
+    expect(row?.attempt).toBe(started?.attempt);
+    const report = await loaded.tools.memory_status.execute(
+      {},
+      { sessionID: "ses-late", id: "read-status" },
+    );
+    expect(report.content).toContain("1 initiated / 1 completed");
+    expect(report.content).toContain("turn-end · fake/model × 1");
     expect(Number(row?.prompt_chars)).toBeGreaterThan(500);
     expect(Number(row?.text_chars)).toBeGreaterThan(20);
     expect(Number(row?.est_tokens)).toBe(
@@ -290,29 +312,40 @@ describe("capture bills its own call end-to-end", () => {
     await loaded.cleanup();
   });
 
-  test("a capture that throws writes no cost line — nothing was generated", async () => {
+  test("a rejected SDK call has no answer to estimate", async () => {
     const loaded = await loadPlugin(liveRoot, {
       autoCapture: true,
       captureModel: "fake/model",
     });
-    loaded.capture.generate.throws = new Error("capture model exploded");
-    loaded.capture.context.messages = [
-      { role: "user", content: `make the build green ${"detail".repeat(60)}` },
-      {
-        role: "assistant",
-        content: `ran bun test, it passes now ${"detail".repeat(60)}`,
-      },
-    ];
-    loaded.capture.events.push({
-      type: "session.execution.succeeded",
-      data: { sessionID: "ses-throw" },
-    });
-    await waitFor(() => loaded.capture.generate.calls.length === 1, {
-      boundMs: 3000,
-    });
-    await sleep(120);
-    expect(evidence().some((f) => f.ev === "capture_cost")).toBe(false);
-    await loaded.cleanup();
+    try {
+      loaded.capture.generate.throws = new Error("capture model exploded");
+      loaded.capture.context.messages = [
+        {
+          role: "user",
+          content: `make the build green ${"detail".repeat(60)}`,
+        },
+        {
+          role: "assistant",
+          content: `ran bun test, it passes now ${"detail".repeat(60)}`,
+        },
+      ];
+      loaded.capture.events.push({
+        type: "session.execution.succeeded",
+        data: { sessionID: "ses-throw" },
+      });
+      const finish = await waitFor(
+        () =>
+          evidence().find(
+            (f) => f.ev === "auto_capture_finish" && f.session === "ses-throw",
+          ),
+        { message: "rejected SDK call to finish for ses-throw" },
+      );
+      expect(finish.reason).toBe("capture_threw");
+      expect(loaded.capture.generate.calls).toHaveLength(1);
+      expect(evidence().some((f) => f.ev === "capture_cost")).toBe(false);
+    } finally {
+      await loaded.cleanup();
+    }
   });
 
   test("a request that times out writes no cost estimate for an unseen answer", async () => {
@@ -323,24 +356,63 @@ describe("capture bills its own call end-to-end", () => {
       captureModel: "fake/model",
       captureRequestTimeoutMs: 1000,
     });
-    let release: () => void = () => {};
-    loaded.capture.generate.park = new Promise<void>((r) => {
-      release = r;
-    });
-    loaded.capture.generate.response = "[]";
+    const reply = Promise.withResolvers<void>();
+    let answered = false;
+    loaded.capture.generate = {
+      ...loaded.capture.generate,
+      park: reply.promise,
+      get response() {
+        answered = true;
+        return "[]";
+      },
+    };
     loaded.capture.context.messages = [
       { role: "user", content: `rebuild the release ${"detail".repeat(60)}` },
     ];
-    loaded.capture.events.push({
-      type: "session.execution.succeeded",
-      data: { sessionID: "ses-disposed" },
-    });
-    await waitFor(() => loaded.capture.generate.calls.length === 1, {
-      boundMs: 3000,
-    });
-    await loaded.cleanup();
-    release();
-    await sleep(150);
-    expect(evidence().some((f) => f.ev === "capture_cost")).toBe(false);
+    // Slow preparation must not use up the request before the model is called.
+    const append = spyOn(logfmt, "appendLog");
+    const deadline = holdCaptureDeadline(1000);
+    let cleanup: Promise<void> | undefined;
+    try {
+      loaded.capture.events.push({
+        type: "session.execution.succeeded",
+        data: { sessionID: "ses-disposed" },
+      });
+      await waitFor(() => loaded.capture.generate.calls.length === 1, {
+        message: "timed capture to reach the parked model",
+      });
+      deadline.expire();
+      let disposed = false;
+      cleanup = Promise.resolve(loaded.cleanup());
+      const settled = () => {
+        disposed = true;
+      };
+      void cleanup.then(settled, settled);
+      await waitFor(() => disposed, {
+        message: "cleanup to drain before the late reply",
+      });
+      await cleanup;
+      expect(answered).toBe(false);
+
+      // Catch attempted writes even when the filesystem is still busy.
+      append.mockClear();
+      reply.resolve();
+      await waitFor(() => answered, {
+        message: "late SDK reply after disposal",
+      });
+      await nextTurn();
+      expect(append).not.toHaveBeenCalled();
+      expect(
+        evidence()
+          .filter((f) => f.ev === "inference")
+          .map((f) => f.outcome),
+      ).toEqual(["started", "timed_out"]);
+      expect(evidence().some((f) => f.ev === "capture_cost")).toBe(false);
+    } finally {
+      deadline.restore();
+      reply.resolve();
+      append.mockRestore();
+      await (cleanup ?? loaded.cleanup());
+    }
   });
 });

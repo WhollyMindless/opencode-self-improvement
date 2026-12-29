@@ -49,7 +49,7 @@ export interface ToolUse {
 }
 
 export interface Run {
-  exit: number | null;
+  exit: number;
   events: any[];
   stderr: string;
   toolUses: ToolUse[];
@@ -279,6 +279,7 @@ export async function turn(
   prompt: string,
   timeoutMs = 180_000,
   server?: string,
+  extraArgs: string[] = [],
 ): Promise<Run> {
   await fake.reset(); // per-run episode: clean counters + clean request log
   // Native spawn, not node:child_process: on Windows the resolved CLI is
@@ -294,6 +295,7 @@ export async function turn(
       "json",
       "-m",
       "fake/scripted",
+      ...extraArgs,
       prompt,
     ],
     {
@@ -308,20 +310,24 @@ export async function turn(
     new Response(child.stdout).text(),
     new Response(child.stderr).text(),
   ]).catch(() => ["", ""] as [string, string]); // pipes die with a killed child
-  let killer: ReturnType<typeof setTimeout> | undefined;
-  const timedOut: boolean = await Promise.race([
-    new Promise<true>((res) => {
-      killer = setTimeout(() => {
-        child.kill(9);
-        res(true);
-      }, timeoutMs);
-    }),
-    child.exited.then(() => false),
-  ]);
-  clearTimeout(killer);
-  const [out, stderr] = await reading;
-  const exit: number | null = timedOut ? null : await child.exited;
+  const started = performance.now();
+  let firedAt: number | undefined;
+  const killer = setTimeout(() => {
+    if (child.exitCode !== null || child.signalCode !== null) return;
+    firedAt = performance.now();
+    child.kill(9);
+  }, timeoutMs);
+  const exit = await child.exited.finally(() => clearTimeout(killer));
+  if (firedAt !== undefined) {
+    const mode = server ? "--server" : "--standalone";
+    const elapsed = Math.round(firedAt - started);
+    const signal = child.signalCode ? ` (${child.signalCode})` : "";
+    throw new Error(
+      `opencode run ${mode} watchdog fired after ${elapsed} ms (limit ${timeoutMs} ms), child exited ${exit}${signal}`,
+    );
+  }
 
+  const [out, stderr] = await reading;
   const events = out
     .split("\n")
     .filter((l) => l.trim().startsWith("{"))
@@ -362,8 +368,7 @@ export async function turn(
 
 /** Combined host-visible failure scan: turn exit, error events, stderr. */
 export function loadFailure(run: Run): string | undefined {
-  if (run.exit !== 0)
-    return `opencode run exited ${run.exit} (timeout kill if null)`;
+  if (run.exit !== 0) return `opencode run exited ${run.exit}`;
   const errs = run.errors();
   if (errs.length)
     return `error events: ${JSON.stringify(errs[0]).slice(0, 300)}`;

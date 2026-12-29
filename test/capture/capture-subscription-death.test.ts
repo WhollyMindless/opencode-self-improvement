@@ -5,15 +5,22 @@
 // evidence log — instead of killing capture in silence. An abort is teardown,
 // not an anomaly, and leaves no console line. The dropped-write counter
 // measures lost evidence WRITES: a loop exit drops no write, so it must not
-// tick the counter, and the dead loop writes no receipt.
+// tick the counter when the subscription failure receipt lands.
 //
 // The shipped harness fake iterator parks and yields but cannot throw, so
 // this file wraps `ctx.event.subscribe` in-process (patching the
 // default-exported plugin's `setup` before loading) and arms a throw that
 // fires from the parked iterator's next `next()` instead of delivering a
 // sentinel wake. The patch is scoped to this file and restored in afterAll.
-import { afterAll, afterEach, beforeEach, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync } from "node:fs";
+import { afterAll, afterEach, beforeEach, expect, test, vi } from "bun:test";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+} from "node:fs";
+import { setImmediate } from "node:timers/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import pluginMod from "../../index.ts";
@@ -22,12 +29,12 @@ import { setRepoScope } from "../../src/identity/repokey.ts";
 import { resetCaptureCooldowns } from "../../src/index.ts";
 import { droppedEvidenceWrites } from "../../src/telemetry/record.ts";
 import { type LoadedPlugin, loadPlugin } from "../harness.ts";
-import { sleep } from "../helpers/logfmt.ts";
+import { parseLine, type Fields } from "../../src/core/logfmt/format.ts";
 import { removeStore } from "../helpers/remove-store.ts";
 import { waitFor } from "../helpers/wait-for.ts";
 
 // --- subscribe monkey-patch: armed iterators can throw -----------------------
-type ArmedSub = { pendingThrow: Error | undefined };
+type ArmedSub = { pulls: number; pendingThrow?: Error; threw: boolean };
 const armedSubs: ArmedSub[] = [];
 const realSetup = (pluginMod as { setup?: unknown }).setup;
 (
@@ -52,16 +59,23 @@ const realSetup = (pluginMod as { setup?: unknown }).setup;
   const inner = ctx.event.subscribe;
   ctx.event.subscribe = (o?: { signal?: AbortSignal }) => {
     const it = inner(o);
-    const armed: ArmedSub = { pendingThrow: undefined };
+    const armed: ArmedSub = { pulls: 0, threw: false };
+    function checkThrow() {
+      if (armed.pendingThrow) {
+        armed.threw = true;
+        throw armed.pendingThrow;
+      }
+    }
     armedSubs.push(armed);
     return (async function* () {
       for (;;) {
         // Armed before the wait: a throw replaces this pull entirely.
-        if (armed.pendingThrow) throw armed.pendingThrow;
+        checkThrow();
+        armed.pulls++;
         const step = await it.next();
         // Armed while parked: throw INSTEAD of delivering the wake value,
         // so the event never reaches the plugin body.
-        if (armed.pendingThrow) throw armed.pendingThrow;
+        checkThrow();
         if (step.done) return;
         yield step.value;
       }
@@ -115,6 +129,17 @@ afterEach(() => {
   console.warn = realWarn;
 });
 
+function readEvidenceLog(): Fields[] {
+  const dir = join(root, "memory", "evidence");
+  if (!existsSync(dir)) return [];
+  return readdirSync(dir)
+    .filter((name) => name.endsWith(".logfmt"))
+    .flatMap((name) => readFileSync(join(dir, name), "utf8").split("\n"))
+    .filter(Boolean)
+    .map((line) => parseLine(line))
+    .filter((row): row is Fields => row !== null);
+}
+
 function captureWarns(): string[] {
   return warns.filter((w) => w.includes(WARN_NAME));
 }
@@ -149,11 +174,31 @@ async function aliveInstance(): Promise<LoadedPlugin> {
   loaded.capture.generate.response = "[]";
   await waitFor(() => loaded.capture.events.subscribeCalls === 2);
   loaded.capture.events.push(turnEnd("ses-pin-alive"));
-  await waitFor(() => loaded.capture.generate.calls.length === 1);
+  await waitFor(
+    () =>
+      readEvidenceLog().some(
+        (line) =>
+          line.ev === "auto_capture_finish" && line.session === "ses-pin-alive",
+      ),
+    { message: "initial capture to finish before arming the failure" },
+  );
+  // A receipt can be readable while the consumer still awaits file close.
+  await waitFor(() => armedSubs.every((sub) => sub.pulls >= 2), {
+    message:
+      "both subscribers to request the next event after the initial turn",
+  });
+  expect(loaded.capture.generate.calls).toHaveLength(1);
+  expect(armedSubs).toHaveLength(2);
   return loaded;
 }
 
-test("a throwing event iterator names the dead capture loop on the console, with no receipt and no dropped-write tick", async () => {
+async function waitForThrows() {
+  // The sentinel and abort wake parked pulls through promise continuations.
+  await setImmediate();
+  expect(armedSubs.map((s) => s.threw)).toEqual([true, true]);
+}
+
+test("a throwing event iterator warns and records the dead capture loop without a dropped-write tick", async () => {
   expect(patched).toBe(true); // the wrap must be live or the test measures nothing
   const loaded = await aliveInstance();
   const counterBefore = droppedEvidenceWrites();
@@ -161,19 +206,40 @@ test("a throwing event iterator names the dead capture loop on the console, with
   // never delivered, the iterator throws instead.
   for (const s of armedSubs)
     s.pendingThrow = new Error("event iterator exploded");
-  loaded.capture.events.push({ type: "subscription-death.sentinel", data: {} });
-  // The fix's trace, awaited (not slept for): the exact guarded()-shape line.
-  await waitFor(() => captureWarns().length > 0);
-  expect(captureWarns()).toEqual([`${WARN_NAME} event iterator exploded`]);
-  // The counter measures lost evidence WRITES. Nothing was dropped here, so
-  // a tick would misreport data loss to every later reader of memory_status.
-  expect(droppedEvidenceWrites()).toEqual(counterBefore);
-  // The loop is not recovered by the guard, only made visible: a later
-  // turn-end leaves no capture trace. Recovery would be a different contract.
-  const generateBefore = loaded.capture.generate.calls.length;
-  loaded.capture.events.push(turnEnd("ses-pin-after"));
-  await sleep(250);
-  expect(loaded.capture.generate.calls.length).toBe(generateBefore);
+  vi.useFakeTimers({ now: Date.now() });
+  try {
+    loaded.capture.events.push({
+      type: "subscription-death.sentinel",
+      data: {},
+    });
+    await waitForThrows();
+    expect(captureWarns()).toEqual([`${WARN_NAME} event iterator exploded`]);
+    expect(
+      readEvidenceLog().filter(
+        (row) =>
+          row.ev === "subscription_failed" && row.subsystem === "capture",
+      ),
+    ).toHaveLength(1);
+    // The counter measures lost evidence WRITES. Nothing was dropped here, so
+    // a tick would misreport data loss to every later reader of memory_status.
+    expect(droppedEvidenceWrites()).toEqual(counterBefore);
+    // The loop is not recovered by the guard, only made visible: a later
+    // turn-end leaves no capture trace. Recovery would be a different contract.
+    vi.advanceTimersByTime(250);
+    await setImmediate();
+    const generateBefore = loaded.capture.generate.calls.length;
+    loaded.capture.events.push(turnEnd("ses-pin-after"));
+    await setImmediate();
+    expect(loaded.capture.events.subscribeCalls).toBe(2);
+    expect(
+      readEvidenceLog()
+        .filter((row) => row.ev === "auto_capture_seen")
+        .map((row) => row.sid),
+    ).toEqual(["ses-pin-alive"]);
+    expect(loaded.capture.generate.calls.length).toBe(generateBefore);
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 test("an aborted iterator exit leaves no console line — teardown is not an anomaly", async () => {
@@ -186,6 +252,9 @@ test("an aborted iterator exit leaves no console line — teardown is not an ano
   // cleanup() aborts the capture controller; the armed wrappers then throw
   // into the loop's outer catch with the signal set — the abort branch.
   await loaded.cleanup();
-  await sleep(500);
+  await waitForThrows();
   expect(captureWarns()).toEqual([]);
+  expect(
+    readEvidenceLog().filter((row) => row.ev === "subscription_failed"),
+  ).toHaveLength(0);
 });

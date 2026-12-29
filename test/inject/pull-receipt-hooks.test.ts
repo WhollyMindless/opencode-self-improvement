@@ -27,6 +27,7 @@ import {
   resetLedgerCache,
 } from "../../src/telemetry/ledger.ts";
 import { type LoadedPlugin, loadPlugin } from "../harness.ts";
+import { driveLock } from "../helpers/drive-lock.ts";
 import { ev, readEvidenceLog } from "../helpers/logfmt.ts";
 import { removeStore } from "../helpers/remove-store.ts";
 
@@ -207,8 +208,7 @@ describe("Feature: a pull is credited by the request that carries it", () => {
       stage: "request",
     });
     // Counts only: the loss line names the tool and a row count, never the
-    // row or the tool output. (tool_result's own output summary is a
-    // separate, pre-existing evidence line and not this contract.)
+    // row or the tool output.
     expect(Object.keys(lost[0]).sort()).toEqual(
       [
         "ev",
@@ -311,7 +311,7 @@ describe("Feature: a pull is credited by the request that carries it", () => {
     ).toBe(1);
   });
 
-  test("ledger contention leaves the next request responsive", async () => {
+  test("contended pull credits share one lock budget and leave the ledger intact", async () => {
     await appendMemory({
       type: "learning",
       scope: "fixture",
@@ -331,7 +331,9 @@ describe("Feature: a pull is credited by the request that carries it", () => {
       });
     const prior = await read(p, sid, "prior", recent);
     await request(p, sid, "prior", textOf(prior));
-    expect(await pullCredits()).toHaveLength(1);
+    const original = await pullCredits();
+    expect(original).toHaveLength(1);
+    expect(original[0]).toMatchObject({ sid });
     const event = await read(p, sid, "busy");
     const second = await read(p, sid, "also-busy", alternate);
     const third = await read(p, sid, "throttled", recent);
@@ -355,20 +357,24 @@ describe("Feature: a pull is credited by the request that carries it", () => {
     });
     await acquired.promise;
     try {
-      const start = performance.now();
-      await request(
-        p,
-        sid,
-        "busy",
-        textOf(event),
-        {
-          id: "also-busy",
-          text: textOf(second),
-        },
-        { id: "throttled", text: textOf(third) },
+      const { result, waited, timerSteps } = await driveLock(() =>
+        request(
+          p,
+          sid,
+          "busy",
+          textOf(event),
+          {
+            id: "also-busy",
+            text: textOf(second),
+          },
+          { id: "throttled", text: textOf(third) },
+        ),
       );
-      expect(performance.now() - start).toBeLessThan(1000);
-      expect(await pullCredits()).toHaveLength(1);
+      expect(result).toEqual({ value: undefined });
+      // Only the first credit can wait in the FIFO.
+      expect(timerSteps).toBe(1);
+      expect(waited).toBe(50);
+      expect(await pullCredits()).toEqual(original);
       const skipped = ev(readEvidenceLog(), "pull_credit_skipped");
       expect(skipped.map((line) => line.reason)).toEqual([
         "write_failed",
@@ -386,6 +392,12 @@ describe("Feature: a pull is credited by the request that carries it", () => {
       gate.resolve();
       await holding;
     }
+    const fresh = await read(p, "ses-released", "released");
+    await request(p, "ses-released", "released", textOf(fresh));
+    expect(await pullCredits()).toEqual([
+      original[0],
+      expect.objectContaining({ sid: "ses-released" }),
+    ]);
   });
 
   test("Scenario: a request from another session cannot settle the call", async () => {

@@ -5,6 +5,7 @@
 import { join } from "node:path";
 import { memoryRoot } from "../core/config/paths.ts";
 import { nonCaptureTags } from "../core/guidance.ts";
+import { USER_STATED_TAG } from "../core/tags.ts";
 import { parseLine } from "../core/logfmt/format.ts";
 import { record } from "../telemetry/record.ts";
 import { auditCaveat, runWriteGate, sameStrList } from "../gate/gate.ts";
@@ -16,8 +17,10 @@ import type { Memory } from "../store/model/memory.ts";
 import { isActive } from "../store/model/predicates.ts";
 import { isVisibleTo, readerFromSid } from "../store/model/visibility.ts";
 import { redactSecrets } from "../store/secrets.ts";
+import { refuseCredentialOnly } from "./credential-only.ts";
 import type { ToolRegister } from "./deps.ts";
 import { UpdateArgs, validated } from "./schema.ts";
+import { UNVERIFIED_QUOTE, userSaid } from "./user-quote.ts";
 
 export const register: ToolRegister = (editor, deps) => {
   const {
@@ -38,6 +41,10 @@ export const register: ToolRegister = (editor, deps) => {
         await bindSessionIdentity(sid);
         const ownerless = ownerlessWriter(sid);
         if (ownerless) return await refuseOwnerlessWrite(ownerless, "update");
+        const refusal = refuseCredentialOnly(args.content, sid);
+        if (refusal) return refusal;
+        const stated = await userSaid(deps, sid, args.userQuote);
+        const quoteNote = args.userQuote && !stated ? UNVERIFIED_QUOTE : "";
         const reader = readerFromSid(sid);
         const updateGate = gateContext(sid);
         // The whole update — resolve, gate, supersede — runs under one
@@ -185,12 +192,20 @@ export const register: ToolRegister = (editor, deps) => {
               // already carries the REQUESTED state — not the pre-edit
               // target's. An update naming kw:["new-alias"] is not
               // "already standing" on a row holding ["old-alias"].
+              // Provenance describes the prose. New prose is the model's, so it is
+              // user-stated only with the user's own words behind it; an edit
+              // that leaves the prose alone keeps the tag.
+              const keepsStated =
+                target.tags?.includes(USER_STATED_TAG) === true &&
+                redactSecrets(args.content).trim() === target.content.trim();
+              const tags = nonCaptureTags(target.tags);
               const requested = {
                 kw: args.kw ?? target.kw,
                 files: target.files,
-                // A model-authored successor cannot attest that the user
-                // stated its prose, even when it replaces a captured row.
-                tags: nonCaptureTags(target.tags),
+                tags:
+                  stated || keepsStated
+                    ? [...(tags ?? []), USER_STATED_TAG]
+                    : tags,
                 issue: target.issue,
                 status: args.status ?? target.status ?? "settled",
                 repo: target.repo ?? "global",
@@ -274,7 +289,7 @@ export const register: ToolRegister = (editor, deps) => {
                 const successor = written && toMemory(written, "", 0);
                 if (successor) sessions.noteCorrection(sid, target, successor);
                 return {
-                  content: `Updated ${args.type} in ${args.scope} (superseded ${retired})`,
+                  content: `Updated ${args.type} in ${args.scope} (superseded ${retired})${quoteNote}`,
                 };
               }
               if (outcome.action === "promoted")
@@ -401,7 +416,8 @@ export const register: ToolRegister = (editor, deps) => {
               }
               return {
                 content:
-                  `Write blocked at GATE (${outcome.reason}). ${outcome.hint ?? ""}`.trimEnd(),
+                  `Write blocked at GATE (${outcome.reason}). ${outcome.hint ?? ""}`.trimEnd() +
+                  quoteNote,
               };
             },
             {

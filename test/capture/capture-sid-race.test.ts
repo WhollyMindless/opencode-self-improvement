@@ -315,7 +315,8 @@ describe("capture repo stamp follows the captured session", () => {
     const refused = evidence().find(
       (e) => e.ev === "auto_capture_refused" && e.reason === "capture_threw",
     )!;
-    expect(String(refused.error)).toContain("private repo-a capture failure");
+    expect(refused.error).toBeUndefined();
+    expect(refused.session).toBe("ses-move");
     expect(refused.repo).toBe(a?.key);
     expect(refused.repo).not.toBe(b?.key);
     expect(refused.repoPath).toBe(a?.path);
