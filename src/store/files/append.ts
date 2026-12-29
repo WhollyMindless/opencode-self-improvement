@@ -111,7 +111,7 @@ export class UnresolvedWriterError extends Error {
 // (recall/verify.ts) and never trusts that a writer validated.
 const MAX_VERIFY_CHARS = 256;
 
-function normalizeVerify(verify: unknown): string | undefined {
+export function normalizeVerify(verify: unknown): string | undefined {
   if (typeof verify !== "string") return undefined;
   const v = verify.trim();
   if (!v || v.length > MAX_VERIFY_CHARS) return undefined;

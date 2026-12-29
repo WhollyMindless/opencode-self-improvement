@@ -452,6 +452,10 @@ describe("the fold judges the REQUESTED state; the gate owns its durable steps",
     }
     const rows = await loadAll();
     expect(rows.find((m) => m.ts === other)?.superseded_by).toBeDefined();
+    expect(out.content).toContain("No replacement was written");
+    expect(out.content).toContain(other);
+    expect(out.content).toContain("memory_recall");
+    expect(out.content).not.toContain("memory_undo");
     expect(out.content).not.toContain("Nothing was written");
   });
 });

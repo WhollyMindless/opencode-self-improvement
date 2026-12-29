@@ -34,6 +34,7 @@ import { exportMemories } from "../../src/portable/export.ts";
 import { importMemories } from "../../src/portable/import.ts";
 import { appendMemory } from "../../src/store/files/append.ts";
 import { loadAll } from "../../src/store/files/load.ts";
+import { MAX_FILES } from "../../src/store/model/memory.ts";
 import { isActive } from "../../src/store/model/predicates.ts";
 import { loadPlugin } from "../harness.ts";
 import { readEvidenceLog as evidence } from "../helpers/logfmt.ts";
@@ -550,6 +551,105 @@ describe("findStaleOpen", () => {
 // --- end-to-end through the plugin tools ---------------------------------------------
 
 describe("memory_export / memory_import tools (round trip)", () => {
+  test("a same-repo hop preserves file-only recall and keyword lookup", async () => {
+    const loaded = await loadPlugin(liveRoot);
+    const query = "src/zephyrlane.ts";
+    const content =
+      "The staging API rate limit is 120 requests per minute per key.";
+    const recall = (query: string) =>
+      loaded.tool.memory_recall!.execute({ query });
+    try {
+      await appendMemory({
+        type: "pattern",
+        scope: "api",
+        content,
+        files: [query],
+        kw: ["marigold"],
+      });
+      expect(await recall(query)).toContain(content);
+      const { importOut } = await roundTripThroughImport(loaded, root, {
+        beforeImport: () => engage(loaded, "ses-imp"),
+      });
+      expect(importOut).toContain("1 promoted");
+      expect(await recall("marigold")).toContain(content);
+      expect(await recall(query)).toContain(content);
+      expect((await loadAll()).filter(isActive)[0]?.files).toEqual([query]);
+    } finally {
+      await loaded.cleanup();
+    }
+  });
+
+  test("file keys travel only with a matching project in a supported export", async () => {
+    const repo = "a1b2c3d4e5f6";
+    const file = join(memoryRoot(), "keys.jsonl");
+    setRepoScope({ key: repo, path: liveRoot });
+    const row = {
+      type: "pattern",
+      scope: "api",
+      content: "The staging API rate limit is 120 requests per minute per key.",
+      repo,
+      repoPath: "/old/location",
+      files: [
+        "src/x.ts",
+        "src/x.ts",
+        "infra\\Dockerfile",
+        "..\\outside",
+        "\\\\host\\share\\file",
+        "src/sk-loading-placeholder-card.tsx",
+        "../secret",
+        "C:\\old\\x.ts",
+        "/etc/hosts",
+        "foo,bar",
+        "a\nb",
+        42,
+      ],
+    };
+    const header = { _export: "opencode-self-improvement", version: 1 };
+    const read = async (rows: unknown[]) => {
+      writeFileSync(file, rows.map((r) => JSON.stringify(r)).join("\n"));
+      const keys: Array<string[] | undefined> = [];
+      await importMemories(file, async (c) => {
+        keys.push(c.files);
+        return { action: "promoted" };
+      });
+      return keys;
+    };
+    expect(
+      await read([
+        header,
+        row,
+        { ...row, repo: "5981a5640bc3" },
+        { ...row, repo: "global" },
+        { ...row, repo: undefined },
+      ]),
+    ).toEqual([
+      ["src/x.ts", "infra\\Dockerfile"],
+      undefined,
+      undefined,
+      undefined,
+    ]);
+    const files = Array.from({ length: MAX_FILES + 1 }, (_, i) => "src/" + i);
+    expect(
+      await read([header, { ...row, files: ["../bad", files[0], ...files] }]),
+    ).toEqual([files.slice(0, MAX_FILES)]);
+    // A different project can reuse this checkout path. Neither the literal
+    // path nor a filesystem alias should rescue a mismatched project key.
+    const foreign = { ...row, repo: "5981a5640bc3" };
+    expect(
+      await read([
+        header,
+        { ...foreign, repoPath: liveRoot },
+        { ...foreign, repoPath: liveRoot + "/." },
+      ]),
+    ).toEqual([undefined, undefined]);
+    expect(await read([row])).toEqual([undefined]);
+    for (const version of [99, "99", "1", undefined, null]) {
+      expect(await read([{ ...header, version }, row])).toEqual([undefined]);
+    }
+    setRepoScope(null);
+    expect(await read([header, row])).toEqual([undefined]);
+  });
+
   test("export then import into a fresh store: all promoted; second import collapses", async () => {
     seed(
       "learning",
