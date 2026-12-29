@@ -35,10 +35,14 @@ like `50` versus `50 minutes` also warrants a question when specs compete.
 
 For a new specification, capture checks the symbol and value against a
 direct statement in the user's turns. A saved quote must also support the
-claim. A number in a test failure or an assistant summary is insufficient.
+claim. Assistant output, fenced blocks and Markdown block quotes do not
+supply evidence. A plain declaration pasted as user text can still look
+like a requirement.
 For example, “Set TAX_RATE to 8.25%” can support `0.0825`. “Fix the failing
 tax test” cannot. Indirect wording and conflicting declarations may lose
-guidance priority. The ordinary capture checks still apply to the prose.
+guidance priority. An exact user quote stored as the entire rule can keep
+its guidance tag without a code verdict. The ordinary capture checks
+still apply to the prose.
 This check does not reclassify existing rows.
 
 ## What the check will read

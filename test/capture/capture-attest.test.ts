@@ -133,6 +133,23 @@ describe("ledger attestation", () => {
     expect(kept.guided).toBe(true);
     expect(kept.original).toBe("The sales tax rate is 8.25 percent.");
   });
+  test("a verbatim rule survives without the model's incomplete spec", () => {
+    const original = "LABEL must be 83.";
+    const rule = {
+      type: "context",
+      scope: "run",
+      content: original,
+      original,
+      guided: true,
+      klass: "spec" as const,
+      ref: "LABEL",
+    };
+    expect(withholdUngroundedGuidance([rule], "", original)).toBe(1);
+    expect(rule.klass).toBeUndefined();
+    expect(rule.ref).toBeUndefined();
+    expect(rule.guided).toBe(true);
+    expect(rule.original).toBe(original);
+  });
   test("junk input yields no refusals", () => {
     expect(withholdUngroundedGuidance([], "", "")).toBe(0);
     expect(

@@ -1,8 +1,7 @@
 import { claimKey } from "../core/claim-key.ts";
 
-// Match a direct declaration, not a substring of "do not set ..." or
-// a number elsewhere in a task description. Ambiguity costs priority,
-// never the candidate's prose. No generated content is evidence here.
+// Recognize a narrow set of direct assertions. A model cannot supply the
+// evidence for its own claim. Ambiguity costs priority, never the prose.
 export function userSpecified(
   ref: string,
   claim: string,
@@ -12,52 +11,75 @@ export function userSpecified(
     .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
     .toLowerCase()
     .replaceAll("_", " ");
-
   let found = false;
-  for (const line of userText.split(/(?:[.!;]\s+|\n)/)) {
-    if (line.length > 512) continue;
-    const clause = line.trim().replaceAll("`", "").replace(/[.!]$/, "");
-    if (!clause || clause.includes("?")) continue;
-    const [parts, ...tail] = clause.split(/,\s+/);
-    if (
-      tail.some((part) =>
-        /\b(?:not|instead|except|unless|but|actually|rather)\b/i.test(part),
+  let fence = "";
+  for (const line of userText.split("\n")) {
+    const marker = /^\s*(```|~~~)/.exec(line)?.[1];
+    if (marker) {
+      fence = fence === marker ? "" : fence || marker;
+      continue;
+    }
+    if (fence || /^\s*>/.test(line)) continue;
+    for (const part of line.split(/(?<=[.!?;])\s+/)) {
+      if (part.length > 512) continue;
+      const statement = part
+        .trim()
+        .replace(/[`]/g, "")
+        .replace(/[.!;]$/, "");
+      if (!statement || statement.includes("?")) continue;
+      const declaration = statement
+        .replace(/^(?:no|actually|instead),\s+/i, "")
+        .replace(/^(?:please )?(?:set|change|update) /i, "")
+        .replace(/^the (?:constant )?/i, "");
+      const match =
+        /^([\w ]+?)(?: in [\w./-]+)?(?: (?:must be|should be|has to be|needs to be|is|to|from \S+ to) | *[:=] *)(.+)$/i.exec(
+          declaration,
+        );
+      if (!match) continue;
+      const [, subject, rhs] = match;
+      if (subject !== ref && subject.toLowerCase() !== words) continue;
+      // An explicit setting can carry the unit named by the identifier
+      // and context, as in "HOLD_MINUTES is 37 minutes from arrival".
+      const setting =
+        /^(\d+) ([a-zA-Z]+)(?: (?:from|for|after|before|per) [^\d.!?]+)?$/.exec(
+          rhs,
+        );
+      if (
+        setting &&
+        words.endsWith(" " + setting[2].toLowerCase()) &&
+        (claim === setting[1] || claim === setting[1] + " " + setting[2])
+      ) {
+        found = true;
+        continue;
+      }
+      const [value, ...tail] = rhs.split(/,\s+/);
+      // A second instruction can contradict the first even if the model
+      // copied only the first clause. Allow a separate named declaration.
+      if (
+        tail.some(
+          (s) =>
+            !/^not \S+$/i.test(s) &&
+            (!/^(?:and )?the [\w ]+ is /i.test(s) ||
+              s.includes(ref) ||
+              s.toLowerCase().includes(words)),
+        )
       )
-    )
-      return false;
-    const declaration = parts.replace(
-      /^(?:please )?(?:set|change|update) |^the (?:constant )?/i,
-      "",
-    );
-    const match =
-      /^([\w ]+?)(?: in [\w./-]+)?(?: (?:must be|should be|is|to) | *[:=] *)(\S+)( percent)?$/i.exec(
-        declaration,
-      );
-    if (!match) continue;
-    const [, subject, raw, percent] = match;
-    const name = subject.toLowerCase();
-    // A compound natural name can have a domain qualifier, e.g. "the
-    // sales tax rate" for TAX_RATE. Single identifiers must stand alone.
-    const qualified =
-      words.includes(" ") &&
-      /^the /i.test(parts) &&
-      !/^(?:old|former|previous|wrong|obsolete|legacy|incorrect|original) /i.test(
-        name,
-      ) &&
-      name.slice(name.indexOf(" ") + 1) === words;
-    if (subject !== ref && name !== words && !qualified) continue;
-    const value = percent ? raw + "%" : raw;
-    // Do not equate distinct text literals such as release numbers 1.10
-    // and 1.1. Only normalize explicitly marked percentages.
-    if (
-      value !== claim &&
-      !(
-        (value.endsWith("%") || claim.endsWith("%")) &&
-        claimKey(value, false) === claimKey(claim, false)
+        return false;
+      if (value === claim) {
+        found = true;
+        continue;
+      }
+
+      // Only normalize explicit percentages. Text such as release numbers
+      // 1.10 and 1.1 can refer to different things.
+      const raw = value.replace(/ percent$/i, "%");
+      if (
+        !(raw.endsWith("%") || claim.endsWith("%")) ||
+        claimKey(raw, false) !== claimKey(claim, false)
       )
-    )
-      return false;
-    found = true;
+        return false;
+      found = true;
+    }
   }
   return found;
 }

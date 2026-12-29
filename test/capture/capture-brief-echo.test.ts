@@ -113,6 +113,11 @@ describe("hint-channel entry in a real capture pass", () => {
     ["Do not set LABEL to 47.", false],
     ["LABEL must be 147.", false],
     ["LABEL must be 47.", true],
+    ["LABEL is 47, change LABEL to 83.", false],
+    ["LABEL is 47. No, LABEL must be 83.", false],
+    ["Test output:\n```\nLABEL=47\n```", false],
+    ["Use Bun, not npm. LABEL must be 47.", true],
+    ["LABEL must be 47. Run checks, but skip deployment.", true],
   ] as const)(
     "only user evidence can grant a specification (%s)",
     async (original, supported) => {
