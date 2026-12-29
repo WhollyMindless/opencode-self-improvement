@@ -176,18 +176,23 @@ describe("supersede racing appends", () => {
       // One writer avoids spending the last writer's lock budget waiting
       // for 299 earlier rewrites. The previous test races multiple writers.
       for (const ts of seeded) {
-        if (stopped) return;
         const marked = await markSuperseded(ts, {
           superseded_by: successor,
           reason: "drift",
         });
+        if (stopped) return;
         expect(marked).toBe(true);
       }
       const final = await rawLines();
+      if (stopped) return;
       checkRows(final);
       expect(
         final.every((line) => parseLine(line)?.superseded_by === successor),
       ).toBe(true);
+      expect(publications).toBe(seeded.length);
+      expect(reads).toBeGreaterThanOrEqual(2 * seeded.length);
+      expect(incompleteReads).toBe(0);
+      expect(observedPartial).toBe(0);
     })();
     stopRewrites = async () => {
       stopped = true;
@@ -199,10 +204,6 @@ describe("supersede racing appends", () => {
       spy.mockRestore();
       stopRewrites = undefined;
     }
-    expect(publications).toBe(seeded.length);
-    expect(reads).toBeGreaterThanOrEqual(2 * seeded.length);
-    expect(incompleteReads).toBe(0);
-    expect(observedPartial).toBe(0);
   }, 30_000);
 });
 
