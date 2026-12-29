@@ -11,9 +11,16 @@ Capture records the kind of statement, and the verdict follows the class:
 
 | Captured statement | Class | Verdict on a detected conflict |
 | --- | --- | --- |
-| User states the required value for a declared constant | `spec` | The user is the authority; change the constant to the stated requirement. |
+| User states an uncontested requirement for a declared constant | `spec` | Change the constant to the stated requirement. |
+| Active, visible requirements for that constant differ | `spec` | Ask the user which value applies before recommending or making a change. |
 | User describes how working code behaves | `behavior` | Code is the authority; keep the constant and raise the mismatch with the user. |
 | Authority is unclear | Omit `klass` | Keep plain guidance and its staleness caveat; emit no CONFLICT verdict. |
+
+For a unique declaration, the check considers all visible specifications
+before ranking. Even if only one fits, its text and quote give way to the
+clarification request. The stored memories stay intact. Equivalent numeric
+forms such as `50` and `$50.00` agree. The check makes no assumptions about
+units, so `50` and `50 minutes` can trigger a question too.
 
 ## What the check will read
 
@@ -24,7 +31,7 @@ and depth 3, preferring `src/`, and it does not follow source links or resolve
 imports.
 
 Anything it cannot settle — an ambiguous declaration, unreadable or invalid
-source, an exhausted budget, a claim outside its reach — keeps the plain
+source, an exhausted budget, a lone claim outside its reach — keeps the plain
 guidance and its staleness caveat and emits no verdict. The JavaScript/TypeScript
 parser loads only when a row needs a code check; an explicit opt-out never
 loads it. Use attribution keeps the stored row's identity and prose while

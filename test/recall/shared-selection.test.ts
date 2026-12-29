@@ -156,6 +156,53 @@ async function pullOutput(contradictionSurface = true): Promise<string> {
   return out.output;
 }
 describe("one shared model-facing selection path", () => {
+  test("a disputed requirement asks for clarification even when only the obsolete row ranks", async () => {
+    const base = {
+      type: "context" as const,
+      sessionID: SID,
+      scope: "pricing",
+      ref: "fallbackVatBps",
+      klass: "spec" as const,
+    };
+    await appendMemory({
+      ...base,
+      content:
+        "Legacy checkout pricing requires fallbackVatBps of 800 for VAT.",
+      original: "Set fallbackVatBps to 800.",
+      claim: "800",
+      tags: ["user-guided"],
+    });
+    await appendMemory({
+      ...base,
+      content: "The new fiscal policy sets the emergency tax rate at 500.",
+      claim: "500",
+    });
+    const one = await selectRelevant(
+      "legacy checkout pricing",
+      1,
+      undefined,
+      undefined,
+      SID,
+      {
+        conflictCheck: true,
+        repoDir: repo,
+      },
+    );
+    expect(one.shown.map((m) => m.claim)).toEqual(["800"]);
+    for (const text of [
+      one.block,
+      await injectionBlock(),
+      await recallOutput(),
+      await pullOutput(),
+    ]) {
+      expect(text).toContain("CONFLICT (fallbackVatBps)");
+      expect(text).toContain("Action: ask the user");
+      expect(text).not.toContain("the code is the bug");
+      expect(text).not.toContain("800");
+    }
+    expect(await recallOutput(false)).toContain("Set fallbackVatBps to 800.");
+  });
+
   test("no channel renders a withheld or contradicted row plain", async () => {
     await seed();
     const channels: Array<[string, string]> = [

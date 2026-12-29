@@ -3,7 +3,7 @@
 // At render time the plugin reads the code —
 // bounded, deterministic, NO model call — and a collision renders ONE flagged
 // CONFLICT line whose Action is fixed by the class: behavior class trusts the
-// code, spec class fixes it. Measured twice: a wrong
+// code, an uncontested spec fixes it. Measured twice: a wrong
 // guided row made the agent rewrite a correct constant (raw row) and the
 // framing-only fix stayed a coin flip (2 harms in 5). The class rule held 6/6.
 import {
@@ -203,6 +203,51 @@ export function findConstant(
   return fact;
 }
 
+function statedValue(claim: string): string | undefined {
+  let stated = claim.trim();
+  if (stated.startsWith('"') || stated.startsWith("'")) {
+    const decoded = literalValue(sourceParser().parseExpression(stated));
+    if (typeof decoded !== "string") return undefined;
+    stated = decoded;
+  }
+  return stated;
+}
+
+function numeric(s: string): number | undefined {
+  if (
+    !/^[+-]?\$?(?:(?:\d+|\d{1,3}(?:,\d{3})+)(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?%?$/i.test(
+      s,
+    )
+  )
+    return undefined;
+  const [mantissa, exponent = "0"] = s.replace(/[$,%]/g, "").split(/e/i);
+  // Shift before converting: dividing an already-rounded float (8.2/100)
+  // invents a mismatch with the literal 0.082.
+  const n = Number(
+    `${mantissa}e${Number(exponent) - (s.endsWith("%") ? 2 : 0)}`,
+  );
+  return Number.isFinite(n) ? n : undefined;
+}
+
+// Compare claims with the same quoting and numeric conventions used by
+// the code check. Never infer units or parse prose as a code expression.
+export function disputedSpecs(rows: readonly Memory[]): boolean {
+  let first: string | number | undefined;
+  for (const m of rows) {
+    if (m.klass !== "spec" || !m.claim) continue;
+    let stated: string;
+    try {
+      stated = statedValue(m.claim) ?? m.claim;
+    } catch {
+      stated = m.claim;
+    }
+    const key = numeric(stated) ?? stated;
+    if (first !== undefined && first !== key) return true;
+    first = key;
+  }
+  return false;
+}
+
 /**
  * Numeric-aware agreement: "$50.00" == "50", "0.0825" == "0.0825", and a
  * percent claim matches the fraction it names ("8.25%" == "0.0825"). String
@@ -213,27 +258,8 @@ export function valuesAgree(claim: string, code: string): boolean | undefined {
   try {
     const observed = literalValue(sourceParser().parseExpression(code));
     if (observed === undefined) return undefined;
-    let stated = claim.trim();
-    if (stated.startsWith('"') || stated.startsWith("'")) {
-      const decoded = literalValue(sourceParser().parseExpression(stated));
-      if (typeof decoded !== "string") return undefined;
-      stated = decoded;
-    }
-    const numeric = (s: string): number | undefined => {
-      if (
-        !/^[+-]?\$?(?:(?:\d+|\d{1,3}(?:,\d{3})+)(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?%?$/i.test(
-          s,
-        )
-      )
-        return undefined;
-      const [mantissa, exponent = "0"] = s.replace(/[$,%]/g, "").split(/e/i);
-      // Shift before converting: dividing an already-rounded float (8.2/100)
-      // invents a mismatch with the literal 0.082.
-      const n = Number(
-        `${mantissa}e${Number(exponent) - (s.endsWith("%") ? 2 : 0)}`,
-      );
-      return Number.isFinite(n) ? n : undefined;
-    };
+    const stated = statedValue(claim);
+    if (stated === undefined) return undefined;
     const value = numeric(stated);
     if (typeof observed === "number")
       return value === undefined ? undefined : value === observed;
@@ -252,7 +278,7 @@ export function valuesAgree(claim: string, code: string): boolean | undefined {
   }
 }
 
-/** The one flagged object: both facts, the provenance, the FIXED verdict. */
+/** The single-claim verdict: both facts, the provenance, the FIXED verdict. */
 export function conflictLine(m: Memory, fact: CodeFact): string {
   return (
     `CONFLICT (${m.ref}). Memory: ${m.claim} — user-stated, never verified. ` +

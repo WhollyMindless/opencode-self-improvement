@@ -26,6 +26,7 @@ import {
   valuesAgree,
 } from "../../src/recall/conflicts.ts";
 import { selectRelevant } from "../../src/recall/relevant.ts";
+import { modelFacingRows } from "../../src/recall/select.ts";
 import { appendMemory } from "../../src/store/files/append.ts";
 import { loadAll } from "../../src/store/files/load.ts";
 import {
@@ -66,6 +67,70 @@ function row(over: Partial<Memory>): Memory {
     ...over,
   };
 }
+
+describe("authority across visible specifications", () => {
+  function spec(claim: string, over: Partial<Memory> = {}) {
+    return row({ ref: "HOLD_MINUTES", klass: "spec", claim, ...over });
+  }
+  function render(rows: Memory[]) {
+    return modelFacingRows(
+      rows,
+      { kind: "repo", scope: { key: "mine", path: repo } },
+      {
+        conflictCheck: true,
+        repoDir: repo,
+      },
+    ).conflict;
+  }
+
+  test("neither order, code agreement nor a unit suffix settles competing requirements", () => {
+    writeSrc("warehouse.ts", "export const HOLD_MINUTES = 52;");
+    for (const claim of ["52", "52 minutes", "60"]) {
+      const a = spec("37", { repo: "mine" });
+      const b = spec(claim, { scope: "warehouse", tags: ["user-guided"] });
+      for (const rows of [
+        [a, b],
+        [b, a],
+      ]) {
+        const rendered = render(rows);
+        for (const m of rows) {
+          expect(rendered.get(m)?.content).toContain("Action: ask the user");
+          expect(rendered.get(m)?.content).toContain("before");
+        }
+      }
+    }
+  });
+
+  test("only competing, visible specs for this constant can block its verdict", () => {
+    writeSrc(
+      "warehouse.ts",
+      "export const HOLD_MINUTES = 52; export const OTHER = 1;",
+    );
+    const a = spec("37");
+    const equivalent = spec('"$37.00"');
+    const behavior = spec("41", { klass: "behavior" });
+    const other = spec("52", { ref: "OTHER" });
+    const rendered = render([
+      a,
+      equivalent,
+      behavior,
+      other,
+      spec("52", { repo: "foreign" }),
+      spec("52", { tags: ["quarantine"] }),
+      spec("52", { superseded_by: "newer" }),
+      spec("52", { klass: undefined }),
+    ]);
+    expect(rendered.size).toBe(4);
+    expect(rendered.get(a)?.content).toContain("fix HOLD_MINUTES to 37");
+    expect(rendered.get(equivalent)?.content).toContain("the code is the bug");
+    expect(rendered.get(behavior)?.content).toContain("trust the code");
+    expect(rendered.get(other)?.content).toContain("fix OTHER to 52");
+  });
+
+  test("no authority verdict without an unambiguous declaration", () => {
+    expect(render([spec("37"), spec("52")]).size).toBe(0);
+  });
+});
 
 describe("findConstant (deterministic code read)", () => {
   test("explicit opt-out does not load the source parser", () => {

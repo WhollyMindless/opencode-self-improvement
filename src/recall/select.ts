@@ -9,7 +9,12 @@
 import { isInjectable } from "../store/model/predicates.ts";
 import type { Memory } from "../store/model/memory.ts";
 import { type Reader, isVisibleTo } from "../store/model/visibility.ts";
-import { conflictLine, findConstant, valuesAgree } from "./conflicts.ts";
+import {
+  conflictLine,
+  disputedSpecs,
+  findConstant,
+  valuesAgree,
+} from "./conflicts.ts";
 import { certificatesFor } from "./verify.ts";
 
 export interface ModelFacingSelection {
@@ -63,16 +68,34 @@ export function modelFacingRows(
   // it.
   const kept = rows.filter((m) => isInjectable(m) && isVisibleTo(m, reader));
   // Contradiction surface: a bounded, deterministic code read — no model call.
-  // Only a definite collision replaces the rendered text; a missing constant,
-  // an undecidable claim or an agreeing value leaves the row plain — fail-open
-  // to the row, never fail-shut on a channel.
+  // Decide authority before any channel narrows the rows by rank or budget.
+  // A unique declaration in this repo is one target across topic scopes.
   const conflict = new Map<Memory, Memory>();
   if (opts.conflictCheck && opts.repoDir) {
+    const byRef = new Map<string, Memory[]>();
     for (const m of kept) {
       if (!m.ref || !m.claim || !m.klass) continue;
-      const fact = findConstant(opts.repoDir, m.ref);
-      if (!fact || valuesAgree(m.claim, fact.value) !== false) continue;
-      conflict.set(m, { ...m, content: conflictLine(m, fact) });
+      const group = byRef.get(m.ref);
+      if (group) group.push(m);
+      else byRef.set(m.ref, [m]);
+    }
+    for (const [ref, group] of byRef) {
+      const fact = findConstant(opts.repoDir, ref);
+      if (!fact) continue;
+      const disputed = group.length > 1 && disputedSpecs(group);
+      for (const m of group) {
+        if (disputed && m.klass === "spec") {
+          // A lone quote could still tell the model to commit the old value.
+          // Withhold it only on this render, leaving the stored row intact.
+          conflict.set(m, {
+            ...m,
+            original: undefined,
+            content: `CONFLICT (${ref}). Multiple user specifications may conflict. Action: ask the user which value applies before recommending a value or editing ${ref}. Do not choose a value until confirmed.`,
+          });
+        } else if (m.claim && valuesAgree(m.claim, fact.value) === false) {
+          conflict.set(m, { ...m, content: conflictLine(m, fact) });
+        }
+      }
     }
   }
   // Verified tier: the same certificatesFor every channel already shared,
