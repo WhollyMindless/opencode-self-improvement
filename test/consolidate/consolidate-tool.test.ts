@@ -15,7 +15,7 @@ import { memoryRoot } from "../../src/core/config/paths.ts";
 import { resetState } from "../../src/core/state.ts";
 import { appendMemory } from "../../src/store/files/append.ts";
 import { loadAll, memoryFiles } from "../../src/store/files/load.ts";
-import { recordHits } from "../../src/telemetry/ledger.ts";
+import { recordHits, resetHitThrottle } from "../../src/telemetry/ledger.ts";
 import { loadPlugin } from "../harness.ts";
 import { removeStore } from "../helpers/remove-store.ts";
 
@@ -303,6 +303,8 @@ describe("memory_consolidate tool", () => {
       const files = async () =>
         (await memoryFiles()).map((path) => readFileSync(path));
       try {
+        const start = Date.UTC(2026, 0, 1, 12);
+        setSystemTime(new Date(start));
         const survivor = await append(A, [
           "alabaster",
           "basalt",
@@ -312,9 +314,13 @@ describe("memory_consolidate tool", () => {
           "fluorite",
           "galena",
         ]);
+        setSystemTime(new Date(start + 1000));
         const firstLoser = await append(B, ["hematite"]);
+        // A was written first but recalled last. Equal read timestamps
+        // would select B by creation time instead.
+        setSystemTime(new Date(start + 2000));
         expect(await recall("hematite")).toContain(B);
-        await Bun.sleep(5);
+        setSystemTime(new Date(start + 3000));
         expect(await recall("alabaster")).toContain(A);
         const initial = await run("memory_consolidate", {});
         expect(initial).toMatch(/reads  2 logged .*merged 2/);
@@ -356,7 +362,10 @@ describe("memory_consolidate tool", () => {
         expect(await files()).toEqual(before);
         expect(await recall("hematite")).toContain(B);
       } finally {
+        setSystemTime();
         await plugin.cleanup();
+        // Each scenario reuses the same session and controlled row IDs.
+        resetHitThrottle();
       }
     },
   );
