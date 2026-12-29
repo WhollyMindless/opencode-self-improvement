@@ -1030,7 +1030,11 @@ export function createInjectionEpochs({
   // visible stored row, a live session fact, or a line of the current block.
   // Once a checked row leaves the current block, drop its historical copy.
   // This can shorten the cached prefix, but avoids rerunning checks on tools.
-  const relevanceCheck = (sid: string | undefined, rows: Memory[]) => {
+  const relevanceCheck = (
+    sid: string | undefined,
+    rows: Memory[],
+    allowCached: boolean,
+  ) => {
     let live: Set<string> | undefined;
     return (text: string): boolean => {
       if (sid === undefined || postCompact.has(sid)) return false;
@@ -1046,7 +1050,7 @@ export function createInjectionEpochs({
           )
           .map(formatMemory),
         ...renderFacts(sid).section.split("\n"),
-        ...(epoch.get(sid)?.block ?? "").split("\n"),
+        ...(allowCached ? (epoch.get(sid)?.block ?? "").split("\n") : []),
       ]);
       return text.split("\n").every((line) => live?.has(line));
     };
@@ -1070,6 +1074,7 @@ export function createInjectionEpochs({
       sid === undefined ? undefined : epoch.get(sid)?.frozenStoreAt;
     let ep: ReturnType<typeof epoch.get>;
     let visible: Memory[] = [];
+    let allowCached = true;
     // After an interruption only a fresh digest can ride. A second
     // compaction replaces the window even when there is still no prompt.
     for (let attempt = 0; ; attempt++) {
@@ -1099,17 +1104,21 @@ export function createInjectionEpochs({
         );
       const parts: string[] = [];
       const mems = window && sid ? digestRows(sid, window, rows) : rows.mems;
+      const disputedRefs = disputedSpecRefs(
+        visible,
+        contradictionSurface && rows.reader.kind === "repo"
+          ? rows.reader.scope.path
+          : undefined,
+      );
+      // An overlapping request can skip the refresh. Its cached block
+      // cannot vouch for a historical directive if authority is disputed.
+      allowCached = disputedRefs.size === 0;
       await systemDigest(
         { sessionID: sid },
         { system: parts },
         {
           rows: mems,
-          disputedRefs: disputedSpecRefs(
-            visible,
-            contradictionSurface && rows.reader.kind === "repo"
-              ? rows.reader.scope.path
-              : undefined,
-          ),
+          disputedRefs,
           hold: window?.hold,
           frontierBudget: openBudget,
         },
@@ -1176,7 +1185,7 @@ export function createInjectionEpochs({
       };
     };
     return {
-      isRelevanceLive: relevanceCheck(sid, visible),
+      isRelevanceLive: relevanceCheck(sid, visible, allowCached),
       message: includeKnowledge ? undefined : message,
     };
   };

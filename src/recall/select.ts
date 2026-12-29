@@ -13,6 +13,7 @@ import {
   conflictLine,
   clarifySpec,
   disputedSpecRefs,
+  isDisputedSpec,
   findConstant,
   valuesAgree,
 } from "./conflicts.ts";
@@ -92,7 +93,10 @@ export function modelFacingRows(
   // composed over the conflict copies here once — a site that renders a copied
   // row can no longer mis-key the map and drop the vouch.
   const verified = certificatesFor(
-    kept,
+    // A certificate can vouch for a premise, never settle competing intent.
+    disputedRefs.size
+      ? kept.filter((m) => !isDisputedSpec(m, disputedRefs))
+      : kept,
     opts.repoDir,
     (m) => conflict.get(m) ?? m,
   );

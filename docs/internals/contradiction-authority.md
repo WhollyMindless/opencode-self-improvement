@@ -22,6 +22,10 @@ can invalidate an earlier instruction even if the new row stays out of the
 prompt. Injection, open threads, compaction, recall and contextual pull
 replace disputed prose and quotes with a clarification request. The stored
 memories stay intact, so the question can recur until the conflict is resolved.
+Retire the obsolete row after confirming the requirement. Rewriting the
+current row alone can drop its classification and leave the obsolete one
+as the only specification. The check applies when rendering memory. A tool
+result already handed to the host remains part of its history.
 
 For numeric constants, `0.5` and `50%` agree. String versions like `"1.1"` and
 `"1.10"` remain distinct. A missing claim or an unexplained unit difference

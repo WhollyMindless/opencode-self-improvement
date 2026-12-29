@@ -190,6 +190,15 @@ describe("one shared model-facing selection path", () => {
       await epochs.prompt(SID, "VAT pricing");
       const before = await delivered();
       expect(before).toContain("fix fallbackVatBps to 800");
+      const previous = before.slice(
+        before.indexOf("## Relevant durable memory"),
+      );
+      // An overlapping request can replay history without refreshing the epoch.
+      async function canReplay() {
+        const replay = await epochs.deliver(SID, () => {}, false, true);
+        return replay.isRelevanceLive(previous);
+      }
+      expect(await canReplay()).toBe(true);
       const unrelated = await appendMemory({
         ...requirement,
         sessionID: writer,
@@ -207,6 +216,7 @@ describe("one shared model-facing selection path", () => {
         content: "The new fiscal policy sets the emergency tax rate at 500.",
       });
       noteAuthored(writer, competing);
+      expect(await canReplay()).toBe(false);
       const next = await delivered();
       expect(next).toContain("Action: ask the user");
       expect(next).not.toContain("fix fallbackVatBps");
@@ -215,11 +225,19 @@ describe("one shared model-facing selection path", () => {
   }
 
   test("open threads, compaction and recall families cannot restore disputed wording", async () => {
+    process.env.OPENCODE_MEMORY_ALLOW_CERT_EXEC = "1";
+    mkdirSync(memoryRoot(), { recursive: true });
+    writeFileSync(
+      join(memoryRoot(), "old.sh"),
+      "#!/bin/sh\necho 800\nexit 1\n",
+    );
+    writeFileSync(join(memoryRoot(), "new.sh"), "#!/bin/sh\nexit 0\n");
     const prefix = "Pricing rule: the fallback VAT for margin and tax";
     await appendMemory({
       ...requirement,
       status: "open",
       claim: "800",
+      verify: "old.sh",
       content: prefix + " — 800 bps.",
       original: "Set fallbackVatBps to 800.",
     });
@@ -227,6 +245,7 @@ describe("one shared model-facing selection path", () => {
       ...requirement,
       status: "settled",
       claim: "500",
+      verify: "new.sh",
       content: prefix + ".",
       original: "Keep the 500 rate.",
     });
@@ -247,7 +266,7 @@ describe("one shared model-facing selection path", () => {
       await recallOutputWith(query),
     ]) {
       expect(text).toContain("Action: ask the user");
-      expect(text).not.toMatch(/800|500|AMBIGUOUS/);
+      expect(text).not.toMatch(/800|500|AMBIGUOUS|STALE|\[code-checked\]/);
     }
   });
 

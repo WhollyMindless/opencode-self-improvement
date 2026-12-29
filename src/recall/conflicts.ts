@@ -19,6 +19,7 @@ import { createRequire } from "node:module";
 import { extname, join, relative } from "node:path";
 import type { Expression } from "@babel/types";
 import { type Memory } from "../store/model/memory.ts";
+import { CODE_CHECKED_TAG } from "../core/tags.ts";
 
 export interface CodeFact {
   /** Repo-relative path where the declaration was read. */
@@ -229,6 +230,28 @@ function numeric(s: string): number | undefined {
   return Number.isFinite(n) ? n : undefined;
 }
 
+// Compare decimal claims exactly. Number alone can collapse adjacent large
+// integers. Reuse the code check's grammar, then compare digits and scale.
+function claimKey(stated: string, stringLiteral: boolean): string {
+  if (stringLiteral || numeric(stated) === undefined) return "text:" + stated;
+  const [mantissa, exponent = "0"] = stated.replace(/[$,%+]/g, "").split(/e/i);
+  const [integer, fraction = ""] = mantissa.replace("-", "").split(".");
+  const digits = (integer + fraction).replace(/^0+/, "");
+  if (!digits) return "0";
+  const significant = digits.replace(/0+$/, "");
+  const shift =
+    digits.length -
+    significant.length -
+    fraction.length -
+    (stated.endsWith("%") ? 2 : 0);
+  return (
+    (mantissa.startsWith("-") ? "-" : "") +
+    significant +
+    "e" +
+    (BigInt(exponent) + BigInt(shift))
+  );
+}
+
 // Compare specifications across the full active, visible snapshot, even when
 // a channel will only show a subset. The result carries no sibling prose.
 export function disputedSpecRefs(
@@ -250,13 +273,12 @@ export function disputedSpecRefs(
     if (!fact) continue;
     // Version strings such as "1.10" and "1.1" can name distinct releases.
     const stringLiteral = /^["']/.test(fact.value);
-    let first: string | number | undefined;
+    let first: string | undefined;
     for (const m of group) {
-      let value: string | number | undefined;
+      let value: string | undefined;
       try {
         const stated = m.claim ? statedValue(m.claim) : undefined;
-        if (stated !== undefined)
-          value = stringLiteral ? stated : (numeric(stated) ?? stated);
+        if (stated !== undefined) value = claimKey(stated, stringLiteral);
       } catch {
         // A malformed or missing competing claim cannot authorize an edit.
       }
@@ -280,6 +302,8 @@ export function clarifySpec(m: Memory, refs: ReadonlySet<string>): Memory {
   return {
     ...m,
     original: undefined,
+    verify: undefined,
+    tags: m.tags?.filter((tag) => tag !== CODE_CHECKED_TAG),
     content: `CONFLICT (${m.ref}). Multiple user specifications may conflict. Action: ask the user which value applies before recommending a value or editing ${m.ref}. Do not choose a value until confirmed.`,
   };
 }
