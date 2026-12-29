@@ -10,7 +10,7 @@ import { canonicalFile, memoryRoot } from "../core/config/paths.ts";
 import { bracketList, formatLine, parseLine } from "../core/logfmt/format.ts";
 import { readLines } from "../core/logfmt/read.ts";
 import { appendMemory } from "../store/files/append.ts";
-import { valueConflicts } from "./value-conflict.ts";
+import { confirmsSettingChange, valueConflicts } from "./value-conflict.ts";
 import { loadScope } from "../store/files/load.ts";
 import { snapshotFiles, stampRow } from "../store/files/snapshots.ts";
 import {
@@ -67,6 +67,7 @@ export interface WriteCandidate {
   files?: string[];
   ref?: string;
   claim?: string;
+  original?: string;
   klass?: "spec" | "behavior";
   // Premise certificate reference (verified tier): store-relative
   // path, valid only through the write choke point's confinement+existence
@@ -898,6 +899,7 @@ export async function runWriteGate(
       ? ctx.packageCommands
       : undefined;
   let rival: { m: Memory; score: number } | undefined;
+  let rivals = 0;
   for (const m of contenders) {
     if (
       packageCommands?.has(m.content) &&
@@ -909,7 +911,40 @@ export async function runWriteGate(
     )
       continue;
     const score = jaccard(tokens(candidate.content), tokens(m.content));
-    if (score >= floor && (!rival || score > rival.score)) rival = { m, score };
+    if (score >= floor) {
+      rivals++;
+      if (!rival || score > rival.score) rival = { m, score };
+    }
+  }
+
+  // A blocked write never reaches numeric retirement. Let one confirmed
+  // correction pass its own overlap check, then use that same plan only
+  // after the replacement is durable. All other refusal rules still apply.
+  const numericPlan = () =>
+    valueConflicts(
+      candidate,
+      active.filter((m) => m.ts !== ctx.supersedesTs),
+    );
+  let correction: ReturnType<typeof numericPlan> | undefined;
+  if (
+    rival &&
+    rivals === 1 &&
+    !exact &&
+    !ctx.supersedesTs &&
+    candidate.type === "context" &&
+    !candidate.session &&
+    candidate.repo === undefined &&
+    candidate.original &&
+    writeAt.ok &&
+    writeAt.scope &&
+    rival.m.repo === writeAt.scope.key &&
+    rival.m.repoPath === writeAt.scope.path
+  ) {
+    const plan = numericPlan();
+    if (confirmsSettingChange(candidate, rival.m, plan, writeAt.scope.path)) {
+      correction = plan;
+      rival = undefined;
+    }
   }
 
   if (
@@ -1241,10 +1276,7 @@ export async function runWriteGate(
   // row and a quarantined row never retire settled facts.
   const conflictPlan =
     (candidate.status ?? "settled") === "settled" && !isQuarantined(candidate)
-      ? valueConflicts(
-          candidate,
-          active.filter((m) => m.ts !== ctx.supersedesTs),
-        )
+      ? (correction ?? numericPlan())
       : [];
 
   // The write is specifically promoted on engagement (no refs, no gate check,

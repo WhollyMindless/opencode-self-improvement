@@ -6,9 +6,8 @@
 // write "this supersedes the earlier 2150 bps figure" and retrieval happened
 // to prefer it. With a 30-day gap the newer
 // row wins 10/10 either order; the failure is the same-instant tie (3/10) and
-// any retrieval that surfaces the stale row alone. GATE-3 rivalry never fires
-// here because it only competes `decision`/`preference` rows, and corrections
-// of remembered facts are `context`/`learning`.
+// any retrieval that surfaces the stale row alone. GATE-3 can also block
+// a correction as a near-duplicate before either value is compared.
 //
 // This retires the older row at write time with an explicit `superseded_by`
 // pointer, so injection cannot carry the stale value alone — superseded rows
@@ -38,10 +37,15 @@
 //      the only thing that changed; anything coexisting is the pre-correction
 //      state — both rows inject, retrieval prefers the newer — never a
 //      hidden fact.
-import { USER_GUIDED_TAG, USER_STATED_TAG } from "../core/tags.ts";
+import {
+  AUTO_CAPTURE_TAG,
+  USER_GUIDED_TAG,
+  USER_STATED_TAG,
+} from "../core/tags.ts";
 import { STOPWORDS, tokens } from "../core/tokenize.ts";
+import { findConstant, valuesAgree } from "../recall/conflicts.ts";
 import type { Memory } from "../store/model/memory.ts";
-import { valuesAgree } from "../recall/conflicts.ts";
+import { isQuarantined } from "../store/quarantine/quarantine.ts";
 
 export interface ValueConflict {
   /** The live row to retire. */
@@ -51,6 +55,58 @@ export interface ValueConflict {
   from: string;
   /** The number the incoming row asserts. */
   to: string;
+}
+
+type SettingRow = Pick<
+  Memory,
+  "content" | "original" | "tags" | "ref" | "claim" | "klass" | "status"
+>;
+
+// A near-duplicate normally needs review. Only accept a verbatim user spec
+// whose setting now agrees with the working tree. A number merely *near*
+// the symbol could instead be a tenant ID, date, or historical example.
+function quotedSetting(row: SettingRow) {
+  if (
+    row.klass !== "spec" ||
+    row.status === "open" ||
+    isQuarantined(row) ||
+    !row.tags?.includes(AUTO_CAPTURE_TAG) ||
+    !row.tags.includes(USER_GUIDED_TAG) ||
+    row.tags.includes(USER_STATED_TAG) ||
+    row.tags.includes("import") ||
+    row.original !== row.content
+  )
+    return;
+  const match = /^([A-Z][A-Z0-9_]{2,}) is (\d+)( [a-zA-Z]+)([^\d]*)$/.exec(
+    row.content,
+  );
+  if (!match || row.ref !== match[1] || !row.claim) return;
+  const [, symbol, value, unit, rest] = match;
+  if (row.claim !== value && row.claim !== value + unit) return;
+  return { symbol, value, tail: unit + rest };
+}
+
+export function confirmsSettingChange(
+  incoming: SettingRow,
+  prior: Memory,
+  plan: ValueConflict[],
+  root: string,
+): boolean {
+  const [change] = plan;
+  if (plan.length !== 1 || change?.ts !== prior.ts) return false;
+  const a = quotedSetting(prior);
+  const b = quotedSetting(incoming);
+  if (
+    !a ||
+    !b ||
+    a.symbol !== change.symbol ||
+    b.symbol !== change.symbol ||
+    a.value !== change.from ||
+    b.value !== change.to ||
+    a.tail !== b.tail
+  )
+    return false;
+  return findConstant(root, change.symbol)?.value === change.to;
 }
 
 // How far after a symbol a number may sit and still be that symbol's value.

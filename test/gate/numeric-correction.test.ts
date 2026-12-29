@@ -1,0 +1,223 @@
+import { beforeEach, expect, spyOn, test } from "bun:test";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { resetCaptureCursors } from "../../src/capture/policy.ts";
+import { resetState } from "../../src/core/state.ts";
+import {
+  type GateContext,
+  runWriteGate,
+  type WriteCandidate,
+} from "../../src/gate/gate.ts";
+import { setRepoScope } from "../../src/identity/repokey.ts";
+import { resetCaptureCooldowns, resetSessionModels } from "../../src/index.ts";
+import { relevantKnowledge } from "../../src/recall/relevant.ts";
+import * as storage from "../../src/store/files/append.ts";
+import { loadAll } from "../../src/store/files/load.ts";
+import { isInjectable } from "../../src/store/model/predicates.ts";
+import { loadPlugin, withTempStore } from "../harness.ts";
+import { readEvidenceLog } from "../helpers/logfmt.ts";
+import { waitFor } from "../helpers/wait-for.ts";
+
+const store = withTempStore();
+const policy = (n: number) =>
+  `HOLD_MINUTES is ${n} minutes from inspection start for every widget shipment, including weekends, public holidays, night shifts and partial deliveries.`;
+const fact = (n: number) => ({
+  type: "context" as const,
+  scope: "warehouse",
+  status: "settled" as const,
+  content: policy(n),
+  original: policy(n),
+  ref: "HOLD_MINUTES",
+  claim: String(n),
+  klass: "spec" as const,
+});
+let dir: string;
+beforeEach(() => {
+  resetState();
+  resetCaptureCursors();
+  resetCaptureCooldowns();
+  resetSessionModels();
+  setRepoScope(null);
+  dir = join(store.root, "repo");
+  mkdirSync(dir);
+});
+for (const [old, next] of [
+  [52, 37],
+  [37, 52],
+] as const) {
+  test(`auto-capture supersedes a near-identical setting (${old} to ${next})`, async () => {
+    const p = await loadPlugin(dir, {
+      autoCapture: true,
+      captureModel: "fake/model",
+    });
+    try {
+      await waitFor(() => p.capture.events.subscribeCalls === 2);
+      for (const n of [old, next]) {
+        const sid = `ses-hold-${n}`;
+        const filePath = join(dir, "warehouse.ts");
+        const output = `export const HOLD_MINUTES = ${n};`;
+        writeFileSync(filePath, output);
+        await p["tool.execute.after"](
+          {
+            tool: "read",
+            sessionID: sid,
+            callID: `read-${n}`,
+            args: { filePath },
+          },
+          { output, metadata: {} },
+        );
+        p.capture.context.messages = [
+          {
+            role: "user",
+            content:
+              "Please read warehouse.ts and confirm our current policy. " +
+              policy(n),
+          },
+          { role: "assistant", content: "I checked the current setting." },
+        ];
+        p.capture.generate.response = JSON.stringify([
+          {
+            ...fact(n),
+            guided: true,
+            claim: n === old ? String(n) : `${n} minutes`,
+          },
+        ]);
+        p.capture.events.push({
+          type: "session.execution.succeeded",
+          data: { sessionID: sid },
+        });
+        await waitFor(
+          () =>
+            readEvidenceLog().some(
+              (e) => e.ev === "auto_capture_finish" && e.session === sid,
+            ),
+          { message: `capture ${n}` },
+        );
+      }
+      const rows = await loadAll();
+      expect(rows.filter(isInjectable).map((r) => r.content)).toEqual([
+        policy(next),
+      ]);
+      const retired = rows.find((m) => m.content === policy(old));
+      expect(retired?.reason).toBe("numeric_conflict");
+      expect(retired?.superseded_by).toBe(
+        rows.find((r) => r.content === policy(next))?.ts,
+      );
+      expect(readEvidenceLog().some((e) => e.ev === "merge_proposal")).toBe(
+        false,
+      );
+      const block = await relevantKnowledge(
+        "warehouse widget shipment inspection HOLD_MINUTES",
+        5,
+      );
+      expect(block).toContain(policy(next));
+      expect(block).not.toContain(policy(old));
+    } finally {
+      await p.cleanup();
+    }
+  });
+}
+
+const tags = ["auto-capture", "user-guided"];
+async function setup(prior: Partial<WriteCandidate> = {}, current = 37) {
+  const repo = { key: "warehouse-repo", path: dir };
+  const ctx: GateContext = {
+    liveRoot: dir,
+    reader: { kind: "repo", scope: repo },
+    writeAt: { ok: true, scope: repo },
+    hasEngagement: true,
+    evidenceCalls: ["read"],
+    hasGateCheck: false,
+  };
+  writeFileSync(
+    join(dir, "warehouse.ts"),
+    `export const HOLD_MINUTES = ${current};`,
+  );
+  await storage.appendMemory({
+    ...fact(52),
+    tags,
+    repo: repo.key,
+    repoPath: dir,
+    ...prior,
+  });
+  return ctx;
+}
+
+const controls: [
+  string,
+  Partial<WriteCandidate>,
+  Partial<WriteCandidate>,
+  number?,
+][] = [
+  ["explicit save", { tags: [...tags, "user-stated"] }, {}],
+  ["imported fact", { tags: [...tags, "import"] }, {}],
+  ["open prior", { status: "open" }, {}],
+  ["global destination", { repo: "global" }, {}],
+  ["inferred correction", {}, { tags: ["auto-capture"] }],
+  ["unquoted correction", {}, { original: undefined }],
+  ["different claim", {}, { claim: "15" }],
+  ["open plan", {}, { status: "open" }],
+  ["session-only correction", {}, { session: true }],
+  ["quarantined correction", {}, { tags: [...tags, "quarantine"] }],
+  ["delayed capture after a further change", {}, {}, 41],
+];
+for (const [name, prior, incoming, current] of controls) {
+  test(`keeps overlap review for ${name}`, async () => {
+    const ctx = await setup(prior, current);
+    const result = await runWriteGate({ ...fact(37), tags, ...incoming }, ctx);
+    expect(result.reason).toBe("superseded_overlap");
+    expect((await loadAll()).map((m) => m.content)).toEqual([policy(52)]);
+  });
+}
+
+for (const phrase of ["for tenant $1 is 15", "was $1", "is $1 or 15"]) {
+  test(`a number near the setting is insufficient: ${phrase}`, async () => {
+    const describe = (n: number) => {
+      const content = policy(n).replace(/is (\d+)/, phrase);
+      return { content, original: content };
+    };
+    const ctx = await setup(describe(52));
+    expect(
+      (await runWriteGate({ ...fact(37), tags, ...describe(37) }, ctx)).reason,
+    ).toBe("superseded_overlap");
+    expect((await loadAll())[0]?.superseded_by).toBeUndefined();
+  });
+}
+
+test("two declarations cannot confirm a correction", async () => {
+  const ctx = await setup();
+  writeFileSync(join(dir, "other.ts"), "export const HOLD_MINUTES = 52;");
+  const result = await runWriteGate({ ...fact(37), tags }, ctx);
+  expect(result.reason).toBe("superseded_overlap");
+});
+
+test("multiple competing settings remain review-gated", async () => {
+  const ctx = await setup();
+  await storage.appendMemory({
+    ...fact(48),
+    tags,
+    repo: "warehouse-repo",
+    repoPath: dir,
+  });
+  expect((await runWriteGate({ ...fact(37), tags }, ctx)).reason).toBe(
+    "superseded_overlap",
+  );
+  expect((await loadAll()).filter(isInjectable)).toHaveLength(2);
+});
+
+test("a failed append leaves the previous setting active", async () => {
+  const ctx = await setup();
+  const append = spyOn(storage, "appendMemory").mockRejectedValueOnce(
+    new Error("append failed"),
+  );
+  try {
+    await expect(runWriteGate({ ...fact(37), tags }, ctx)).rejects.toThrow(
+      "append failed",
+    );
+  } finally {
+    append.mockRestore();
+  }
+  expect((await loadAll()).filter(isInjectable).map((m) => m.content)).toEqual([
+    policy(52),
+  ]);
+});
