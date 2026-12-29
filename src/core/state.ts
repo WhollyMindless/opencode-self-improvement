@@ -22,6 +22,8 @@ export interface ToolResult {
   ts: string;
   status: "FAIL" | "PASS" | null;
   cmd?: string;
+  /** All families proven by a successful multi-gate shell call. */
+  passedGates?: string[];
   gateCheck?: boolean;
   // Input arg that identifies the target (command / pattern / path), kept for
   // memory attribution (src/inject/attribution.ts): what the call was looking at.

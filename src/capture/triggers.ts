@@ -2,6 +2,7 @@
 // tool results, never by a model decision. Nothing here injects into chat.
 import { existsSync } from "node:fs";
 import { join } from "node:path";
+import { gateFamilies } from "./gate-command.ts";
 import { listGlob } from "../core/runtime/glob.ts";
 import { recordBestEffort } from "../telemetry/record.ts";
 import { evidenceDir } from "../core/config/paths.ts";
@@ -200,30 +201,8 @@ export function touchedFiles(sid: string): string[] {
   return all.slice(0, MAX_FILES);
 }
 
-// A gate is a command whose exit status is the repo's own verdict on the work:
-// a test run, a typecheck, a lint, a build. `gateRecovered` (FAIL then PASS of
-// the same family) is the strongest capture signal there is, and attested
-// failure lessons are keyed on it.
-//
-// `test` was missing from this table, so `bun test`, `npm test` and `pytest`
-// registered as no gate at all: a session could go red-green-red and the ledger
-// would never see it. The matcher is anchored on the RUNNER rather than on the
-// word, because the word appears everywhere in a repo that has a test directory
-// — `ls src/test` and `cat test/fixtures/a.json` are not test runs.
-const GATE_CMDS: [RegExp, string][] = [
-  [/vitest/, "vitest"],
-  [/playwright/, "playwright"],
-  [/(?:^|[\s;&|(])(?:bun|npm|pnpm|yarn|deno|npx)\s+(?:run\s+)?test\b/, "test"],
-  [/(?:^|[\s;&|(])(?:pytest|py\.test)\b/, "test"],
-  [/(?:^|[\s;&|(])go\s+test\b/, "test"],
-  [/(?:^|[\s;&|(])make\s+test\b/, "test"],
-  [/lint/, "lint"],
-  [/build:source|tsc\b/, "tsc"],
-];
-
 export function gateCmd(cmd: string): string | null {
-  for (const [re, name] of GATE_CMDS) if (re.test(cmd)) return name;
-  return null;
+  return gateFamilies(cmd, "PASS")[0] ?? null;
 }
 
 function argString(args: unknown): string {
@@ -298,7 +277,8 @@ export async function afterTool(
     ...(found.length ? { findings: found } : {}),
   };
   if (found.length) s.findingsTotal += found.length;
-  const family = tool === "bash" || tool === "shell" ? gateCmd(cmd) : null;
+  const families =
+    tool === "bash" || tool === "shell" ? gateFamilies(cmd, status) : [];
 
   if (
     ["grep", "glob", "read", "edit", "write", "bash", "shell"].includes(tool)
@@ -317,9 +297,16 @@ export async function afterTool(
   }
 
   // ---- Completion gate FAIL -> PASS ----------------------------------------
+  // Keep a single receipt per call. Prefer the pending recovery for that
+  // receipt, and retain every proven pass for capture's failure filter.
+  const family =
+    s.pendingGate && families.includes(s.pendingGate.cmd)
+      ? s.pendingGate.cmd
+      : families[0];
   if (family) {
     rec.gateCheck = true;
     rec.cmd = family;
+    if (families.length > 1) rec.passedGates = families;
     await recordBestEffort("gate_check", { cmd: family, status }, true, sid);
     // the same fact in the use ledger, where a ride recorded on this
     // turn can be joined to it. Evidence is the audit trail — pruned and
