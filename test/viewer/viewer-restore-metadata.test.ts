@@ -324,7 +324,7 @@ test("restore-entry without ts and without any audit record keeps the legacy cli
   expect(restored.repoPath).toBe(scopeB.path);
 });
 
-test("deleted-entry UI renders the quarantine badge in the row and the restore round trip carries ts", () => {
+function viewerPage() {
   // F1: assert the RENDERED row markup, not source strings — a badge that is
   // constructed but never interpolated into the row fails here. Same DOM-stub
   // harness as test/store/quarantine.test.ts: eval the shipped scripts, render a
@@ -358,6 +358,37 @@ test("deleted-entry UI renders the quarantine badge in the row and the restore r
     "document",
     `${scripts}\nreturn (data) => { DATA = data; render(); };`,
   )(doc);
+  return { node, renderRows };
+}
+
+test("only current rows offer Edit, including when history is visible", () => {
+  const { node, renderRows } = viewerPage();
+  const current = {
+    ts: "2026-11-04T00:00:00.000Z",
+    type: "pattern",
+    scope: "viewer",
+    content: "current",
+  };
+  const old = {
+    ...current,
+    ts: "2026-11-03T00:00:00.000Z",
+    content: "old",
+    superseded_by: current.ts,
+  };
+  for (const filter of ["all", "superseded"]) {
+    node("fStatus").value = filter;
+    renderRows({ memories: [old, current], blocked: [], deleted: [] });
+    const html = node("rows").innerHTML;
+    expect(html).toContain("status-superseded");
+    expect(html).not.toContain(`data-action="edit" data-ts="${old.ts}"`);
+    expect(html.includes(`data-action="edit" data-ts="${current.ts}"`)).toBe(
+      filter === "all",
+    );
+  }
+});
+
+test("deleted-entry UI renders the quarantine badge in the row and the restore round trip carries ts", () => {
+  const { node, renderRows } = viewerPage();
   node("fStatus").value = "deleted";
   renderRows({
     memories: [],
