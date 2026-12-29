@@ -34,7 +34,7 @@ const quantity = new RegExp(
   "im",
 );
 const consumption = new RegExp(
-  String.raw`\b(?:model|reply|response|prompt|completion|request|api)\s+(?:has\s+)?(?:used|consumed|generated)\s+${amount}(?:\s+of)?\s+tokens?\b`,
+  String.raw`\b(?:model|reply|response|prompt|completion|request|api)\s+(?:has\s+)?(?:uses|consumes|generates|used|consumed|generated)\s+${amount}(?:\s+of)?\s+tokens?\b`,
   "i",
 );
 
@@ -111,7 +111,7 @@ function check(file: string, source: string) {
   // Count each credential phrase once. In "access tokens per request",
   // the same occurrence must not also supply the model-usage signal.
   const credential =
-    /\b(?:access|api|auth|authentication|bearer|login|secret|viewer|startup)[\s-]+tokens?\b|\btokens?\s+(?:authentication|as credentials?|to log in|\((?:a |an )?(?:credential|secret|access key))\b/gi;
+    /\b(?:access|api|auth|authentication|bearer|refresh|login|secret|viewer|startup)[\s-]+tokens?\b|\btokens?\s+(?:authentication|as credentials?|to log in|\((?:a |an )?(?:credential|secret|access key))\b/gi;
   const sessionCredential =
     /\bsession\s+tokens?\s+(?:expires?|to sign in|in\s+(?:[\w-]+\s+){0,3}headers?)\b/gi;
   const rest = text.replace(sessionCredential, "#").replace(credential, "#");
@@ -196,6 +196,7 @@ test.each([
   "Tokens consumed: 5",
   "The model used five tokens.",
   "The model used 2 tokens.",
+  "The model uses 20 tokens.",
   "The prompt consumed 1,234 tokens.",
   "The API consumed five tokens to generate the answer.",
   "The model has consumed one token.",
@@ -291,6 +292,7 @@ test("mixed token senses count independently of first use", () => {
 });
 
 test.each([
+  ["The model used 2 tokens. Rotate your refresh token.", true],
   ["Send access tokens per request. Send API tokens per request.", false],
   ["Access token costs. A bearer token limits access.", false],
   ["The startup token is shared. Both processes agree on one token.", false],
@@ -300,6 +302,7 @@ test.each([
   ["Send a bearer token. Tokens used: empty.", false],
   ["Send a bearer token. Count access tokens used for billing.", false],
   ["Send a bearer token. Tokens are used to view billing details.", false],
+  ["Rotate your refresh token. Create 2 tokens.", false],
   ["Send access tokens per request. Count input tokens.", true],
   ["Count input tokens. Send your session token in the header.", true],
   ["Send a bearer token.\n\n| Tokens used | 5 |", true],
