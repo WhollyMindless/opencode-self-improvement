@@ -67,6 +67,7 @@ import { hitsFile, recordOutcome } from "../../src/telemetry/ledger.ts";
 import { recordBestEffort } from "../../src/telemetry/record.ts";
 import { loadPlugin } from "../harness.ts";
 import { removeStore } from "../helpers/remove-store.ts";
+import { waitFor } from "../helpers/wait-for.ts";
 
 let root: string;
 
@@ -2833,24 +2834,49 @@ describe("memory_status tool + epoch wiring", () => {
 
   test("a non-assistant message.updated is ignored", async () => {
     const p = await loadPlugin(process.cwd());
-    await appendMemory({
-      type: "pattern",
-      scope: "build",
-      content: "run bun test from the repo root to execute the suite",
-      status: "settled",
-    });
-    await p.sessionHooks["prompt"]!({
-      sessionID: "ses_u",
-      prompt: { text: "how do I run bun test" },
-    });
-    p.capture.events.push({
-      type: "message.updated",
-      properties: { info: { id: "msg_u", role: "user", sessionID: "ses_u" } },
-    });
-    await Bun.sleep(60);
-    const s = await readStatus("ses_u");
-    expect(s?.measured ?? null).toBeNull();
-    await p.cleanup();
+    try {
+      await appendMemory({
+        type: "pattern",
+        scope: "build",
+        content: "run bun test from the repo root to execute the suite",
+        status: "settled",
+      });
+      for (const sessionID of ["ses_u", "ses_control"]) {
+        await p.sessionHooks.prompt!({
+          sessionID,
+          prompt: { text: "how do I run bun test" },
+        });
+      }
+      // Both messages carry valid usage. The listener awaits each flush,
+      // so a later assistant receipt proves it processed the user message.
+      for (const [sessionID, role] of [
+        ["ses_u", "user"],
+        ["ses_control", "assistant"],
+      ]) {
+        p.capture.events.push({
+          type: "message.updated",
+          properties: {
+            info: {
+              id: `msg_${role}`,
+              role,
+              sessionID,
+              tokens: { input: 505 },
+            },
+          },
+        });
+      }
+      await waitFor(
+        async () => (await readStatus("ses_control"))?.measured?.input === 505,
+        {
+          message: "assistant usage after the ses_u user message",
+        },
+      );
+      const status = await readStatus("ses_u");
+      expect(status?.sessionID).toBe("ses_u");
+      expect(status?.measured ?? null).toBeNull();
+    } finally {
+      await p.cleanup();
+    }
   });
 
   test("/memory-report command installs beside /repo-init", async () => {

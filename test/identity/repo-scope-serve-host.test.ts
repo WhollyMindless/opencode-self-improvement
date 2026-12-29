@@ -20,13 +20,15 @@ import {
   repoScopeFor,
   resetSessionScopes,
   resolveRepo,
+  sessionDirFirm,
   sessionScope,
   setRepoScope,
 } from "../../src/identity/repokey.ts";
 import moveRecording from "../fixtures/host-session-move.json";
 import { loadPlugin } from "../harness.ts";
-import { dayFile, sleep } from "../helpers/logfmt.ts";
+import { dayFile } from "../helpers/logfmt.ts";
 import { removeStore } from "../helpers/remove-store.ts";
+import { waitFor } from "../helpers/wait-for.ts";
 
 let root: string;
 beforeEach(() => {
@@ -43,24 +45,16 @@ afterEach(() => {
   removeStore(root);
 });
 
-async function waitFor(cond: () => boolean, timeoutMs = 2000): Promise<void> {
-  const start = Date.now();
-  while (!cond()) {
-    if (Date.now() - start > timeoutMs) throw new Error("waitFor timed out");
-    await sleep(5);
-  }
-}
-
 // Plain dirs key by hash of the normalized path; the session row still
 // supplies the PATH, which the scope machinery resolves through this.
 const keyOf = (d: string) => resolveRepo(d).key;
 
 // Recorded serve-mode event: identity WITHOUT any location payload.
-const executionStarted = (sid: string) => ({
-  id: "evt_rec0rded0001",
-  created: 1792879840331,
+const executionStarted = (sid: string, turn = 1) => ({
+  id: `evt_rec0rded000${turn}`,
+  created: 1792879840330 + turn,
   type: "session.execution.started",
-  durable: { aggregateID: sid, seq: 2, version: 1 },
+  durable: { aggregateID: sid, seq: turn + 1, version: 1 },
   data: { sessionID: sid },
 });
 
@@ -202,9 +196,17 @@ describe("serve-host replay: execution.started carries no location", () => {
       loaded.capture.events.push(executionStarted("ses_once"));
       await waitFor(() => repoScopeFor("ses_once")?.path === sessionRepo);
       // A second and third turn: already bound, no new lookups.
-      loaded.capture.events.push(executionStarted("ses_once"));
-      loaded.capture.events.push(executionStarted("ses_once"));
-      await sleep(30);
+      loaded.capture.events.push(executionStarted("ses_once", 2));
+      loaded.capture.events.push(executionStarted("ses_once", 3));
+      // The same listener binds this later event directly. By then both
+      // earlier turns have had their chance to start another session.get.
+      loaded.capture.events.push({
+        type: "session.moved",
+        data: { sessionID: "ses_marker", location: { directory: sessionRepo } },
+      });
+      await waitFor(() => sessionScope("ses_marker")?.path === sessionRepo, {
+        message: "identity listener to consume both repeat turns for ses_once",
+      });
       expect(
         loaded.capture.session.getCalls.filter((s) => s === "ses_once").length,
       ).toBe(1);
@@ -223,13 +225,21 @@ describe("serve-host replay: execution.started carries no location", () => {
       loaded.capture.session.row = undefined; // host cannot resolve the row
 
       loaded.capture.events.push(executionStarted("ses_orphan"));
-      await sleep(30);
+      await waitFor(
+        () => loaded.capture.session.getCalls.includes("ses_orphan"),
+        {
+          message:
+            "execution.started to request the missing ses_orphan row before the write",
+        },
+      );
+      expect(sessionScope("ses_orphan")).toBeUndefined();
       const out = await writeOne(
         loaded,
         "ses_orphan",
         `degraded fallback fact ${Date.now()}`,
       );
       expect(out.content).toContain("Remembered");
+      expect(sessionDirFirm("ses_orphan")).toBeUndefined();
       // Degraded behavior pinned: with no session identity anywhere, the write
       // lands in the MODULE scope (the documented fallback), not unscoped.
       const raw = readFileSync(dayFile(), "utf8");
