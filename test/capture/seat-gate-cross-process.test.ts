@@ -108,7 +108,7 @@ function peakConcurrency(events: SeatEvent[]): number {
 
 interface ChildEnv {
   sid: string;
-  holdMs: number | "barrier" | "snapshot";
+  holdMs: number | "barrier" | "snapshot" | "return" | "expire";
   limit?: string;
   model?: string;
   timeoutMs?: number;
@@ -585,15 +585,15 @@ afterEach(async () => {
 
 describe("cross-process seat gate", () => {
   test.each([
-    { name: "during idle admission", holdMs: 400, timeoutMs: 4000 },
-    { name: "after a request timeout", holdMs: 1000, timeoutMs: 500 },
+    { name: "during idle admission", holdMs: "return" as const },
+    { name: "after a request timeout", holdMs: "expire" as const },
   ])(
     "the child withholds a duplicate retry $name",
-    async ({ holdMs, timeoutMs }) => {
+    async ({ holdMs }) => {
       const child = spawnChild(root, eventsFile, ctrlDir, {
         sid: "ses-early-retry",
         holdMs,
-        timeoutMs,
+        timeoutMs: 500,
         retries: CHILD_RETRIES,
         retryGapMs: 25,
         deadlineMs: CHILD_DEADLINE_MS,
@@ -612,10 +612,33 @@ describe("cross-process seat gate", () => {
       );
       expect(readiness[0].ready).toBe(true);
       expect(results[0].code).toBe(0);
-      expect(childSummary(results[0])).toMatchObject({
+      const summary = childSummary(results[0]);
+      expect(summary).toMatchObject({
         passDone: true,
         modelCalls: 1,
+        modelReturned: holdMs === "return",
+        retryWithheld: true,
+        retryDispatches: 0,
       });
+      expect(summary.abortReason).toBe(
+        holdMs === "expire" ? "request_timeout" : undefined,
+      );
+      // The child has exited. Include both days if the run crossed midnight.
+      const dir = join(root, "memory", "evidence");
+      const finishes = readdirSync(dir)
+        .filter((file) => file.endsWith(".logfmt"))
+        .flatMap((file) => readFileSync(join(dir, file), "utf8").split("\n"))
+        .map((line) => parseLine(line))
+        .filter(
+          (row) =>
+            row?.ev === "auto_capture_finish" && row.session === child.sid,
+        );
+      expect(finishes).toEqual([
+        expect.objectContaining({
+          trigger: "idle",
+          reason: holdMs === "expire" ? "request_timeout" : "completed",
+        }),
+      ]);
       expect(events.map((event) => event.ev)).toEqual(["start", "end"]);
     },
     45_000,
