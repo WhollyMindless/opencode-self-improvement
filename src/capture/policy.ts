@@ -291,15 +291,13 @@ function signalFromCalls(
   const inWindow = s.calls.filter(includes);
   if (inWindow.some((c) => EDIT_TOOLS.has(c.tool)))
     return { ok: true, why: "edited" };
-  const gates = inWindow.filter((c) => c.gateCheck);
-  const failed = new Set(
-    gates.filter((c) => c.status === "FAIL").map((c) => c.cmd),
-  );
-  if (
-    failed.size &&
-    gates.some((c) => c.status === "PASS" && failed.has(c.cmd))
-  )
-    return { ok: true, why: "gateRecovered" };
+  const failed = new Set<string>();
+  for (const c of inWindow) {
+    if (!c.gateCheck || !c.cmd) continue;
+    if (c.status === "FAIL") failed.add(c.cmd);
+    if (c.status === "PASS" && failed.has(c.cmd))
+      return { ok: true, why: "gateRecovered" };
+  }
   const passedBefore = new Set(
     s.calls
       .filter(

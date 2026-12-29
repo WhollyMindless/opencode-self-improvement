@@ -41,9 +41,8 @@
 // Attestation is a gate run, verbatim: only bash/shell calls carrying the
 // ledger's gateCheck flag (the gate families in src/capture/triggers.ts — a
 // test run, a typecheck, a lint, a build) vouch, and the flag alone is not
-// enough: the INVOKED runner is checked too, because triggers.ts matches
-// /vitest/ and /playwright/ anywhere in the text, so `cat vitest.config.ts`
-// carries the flag without running a test. The key preserves case AND
+// enough: the citation must independently match an allowed runner.
+// The key preserves case AND
 // interior whitespace (ends trimmed only): test-name filters are
 // case-sensitive, and `bun test -t "cart total"` and `bun test -t "cart  total"`
 // select different tests, so a PASS on one does not attest the other. The
@@ -188,9 +187,7 @@ export function citedFixCommands(content: string): string[] {
  * families in src/capture/triggers.ts), because a fix-claim cites a
  * verification and only a gate run is the repo's verdict on the work — a
  * successful `cat` proves nothing. The flag alone is not trusted: the INVOKED
- * runner is checked too (see invokesRunner), because triggers.ts matches
- * /vitest/ and /playwright/ anywhere in the text, so `cat vitest.config.ts`
- * carries the flag without running a test. Case and interior whitespace are
+ * runner is checked too (see invokesRunner). Case and interior whitespace are
  * preserved (keyOf): test-name filters are case-sensitive, and a one-space and
  * a two-space filter select different tests. BASH_TOOLS is the same named pair
  * src/inject/attribution.ts uses.

@@ -2,9 +2,12 @@ import { afterEach, beforeEach, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
+import { captureSignalSince, offerEvidence } from "../../src/capture/policy.ts";
 import {
   afterTool,
   callsFor,
+  gateCmd,
+  markTurn,
   onCompacting,
   writeEvidence,
 } from "../../src/capture/triggers.ts";
@@ -13,7 +16,9 @@ import { parseLine } from "../../src/core/logfmt/format.ts";
 import { readLines } from "../../src/core/logfmt/read.ts";
 import { resetState, session, setCurrent } from "../../src/core/state.ts";
 import { dateStr } from "../../src/core/time.ts";
+import { readOutcomes } from "../../src/telemetry/ledger.ts";
 import { droppedEvidenceWrites } from "../../src/telemetry/record.ts";
+import { ev, readEvidenceLog } from "../helpers/logfmt.ts";
 import { removeStore } from "../helpers/remove-store.ts";
 
 let root: string;
@@ -44,6 +49,88 @@ async function rows() {
     .filter((line) => parseLine(line)?.ev === "t4_learning")
     .map((line) => ({ line, fields: parseLine(line)! }));
 }
+test("inspecting runner names cannot attest a test result", async () => {
+  markTurn("t4");
+  await call("missing", "shell", "cat vitest.config.ts", 1);
+  const s = session("t4");
+  expect(offerEvidence(s, 0).failures).toEqual([]);
+  await call("config", "bash", "cat .eslintrc.json");
+  await call("search", "shell", "rg 'vitest|playwright' src");
+  await call("status", "bash", "git status -- playwright.config.ts");
+  expect(s.calls.map((c) => c.status)).toEqual([
+    "FAIL",
+    "PASS",
+    "PASS",
+    "PASS",
+  ]);
+  expect(captureSignalSince(s, 0).why).toBe("newCommandPassed");
+  expect(s.sawGateCheck).toBe(false);
+  expect(ev(readEvidenceLog(), "gate_check")).toEqual([]);
+  expect(await readOutcomes()).toEqual([]);
+  expect(await rows()).toEqual([]);
+});
+
+test("only a later pass in the failed family clears the failure", async () => {
+  markTurn("t4");
+  const run = "pnpm vitest run";
+  await call("failed", "bash", run, 1);
+  await call("read", "bash", "cat vitest.config.ts");
+  await call("other", "shell", "bun run lint");
+  const s = session("t4");
+  expect(offerEvidence(s, 0).failures).toEqual([{ cmd: "vitest", arg: run }]);
+  expect(captureSignalSince(s, 0).why).not.toBe("gateRecovered");
+  expect(await rows()).toEqual([]);
+  await call("rerun", "bash", run);
+  expect((await readOutcomes()).map((o) => [o.cmd, o.outcome])).toEqual([
+    ["vitest", "FAIL"],
+    ["lint", "PASS"],
+    ["vitest", "PASS"],
+  ]);
+  expect(offerEvidence(s, 0).failures).toEqual([]);
+  expect(captureSignalSince(s, 0).why).toBe("gateRecovered");
+  expect((await rows()).map((r) => r.fields.evidence_chain)).toEqual([
+    "[failed,read,other,rerun]",
+  ]);
+});
+
+test("a gate family comes from the invocation, not its arguments", () => {
+  for (const cmd of [
+    "cat vitest",
+    "ls src/tsc",
+    "rg pytest",
+    "echo bun test",
+    "git grep 'go test'",
+    "git status -- build:source",
+    "echo 'cd . && vitest'",
+    "pnpm why vitest",
+    "bun run docs -- lint",
+    "vitest.config.ts",
+    "cat README.md # try this && vitest",
+    "pnpm vitest run || cat vitest.config.ts",
+    "cat vitest.config.ts || pnpm vitest run",
+  ])
+    expect(gateCmd(cmd)).toBeNull();
+  for (const [cmd, family] of [
+    ["cd app && CI=1 pnpm exec vitest run", "vitest"],
+    ["npx playwright test", "playwright"],
+    ["pnpm --filter app run lint", "lint"],
+    ["npx --yes vitest@latest run", "vitest"],
+    ["./node_modules/.bin/vitest run", "vitest"],
+    ["bunx tsc --noEmit", "tsc"],
+    ["npm run build:source", "tsc"],
+    ["yarn lint:fix", "lint"],
+    ["eslint src", "lint"],
+    ["bun test vitest.config.test.ts", "test"],
+    ["python -m pytest", "test"],
+    ["pnpm run test:unit", "test"],
+    ["py.test -q", "test"],
+    ["(bun test)", "test"],
+    ['"node_modules/.bin/vitest" run 2>&1', "vitest"],
+    ["bunx biome lint src", "lint"],
+  ] as const)
+    expect(gateCmd(cmd)).toBe(family);
+});
+
 test("long recovery preserves old fix, chronological sample and full count", async () => {
   await call("failed", "bash", "vitest", 1);
   await call("old-edit", "edit");

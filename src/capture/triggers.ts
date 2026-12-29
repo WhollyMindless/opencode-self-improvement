@@ -200,29 +200,53 @@ export function touchedFiles(sid: string): string[] {
   return all.slice(0, MAX_FILES);
 }
 
-// A gate is a command whose exit status is the repo's own verdict on the work:
-// a test run, a typecheck, a lint, a build. `gateRecovered` (FAIL then PASS of
-// the same family) is the strongest capture signal there is, and attested
-// failure lessons are keyed on it.
-//
-// `test` was missing from this table, so `bun test`, `npm test` and `pytest`
-// registered as no gate at all: a session could go red-green-red and the ledger
-// would never see it. The matcher is anchored on the RUNNER rather than on the
-// word, because the word appears everywhere in a repo that has a test directory
-// — `ls src/test` and `cat test/fixtures/a.json` are not test runs.
-const GATE_CMDS: [RegExp, string][] = [
-  [/vitest/, "vitest"],
-  [/playwright/, "playwright"],
-  [/(?:^|[\s;&|(])(?:bun|npm|pnpm|yarn|deno|npx)\s+(?:run\s+)?test\b/, "test"],
-  [/(?:^|[\s;&|(])(?:pytest|py\.test)\b/, "test"],
-  [/(?:^|[\s;&|(])go\s+test\b/, "test"],
-  [/(?:^|[\s;&|(])make\s+test\b/, "test"],
-  [/lint/, "lint"],
-  [/build:source|tsc\b/, "tsc"],
-];
+// Only the invoked runner can attest a gate. A filename, search pattern or
+// argument naming a different runner says nothing about the command's result.
+const PACKAGE_RUNNER = /^(?:bunx?|npm|npx|pnpm|yarn|deno)$/;
 
 export function gateCmd(cmd: string): string | null {
-  for (const [re, name] of GATE_CMDS) if (re.test(cmd)) return name;
+  // Keep quoted patterns and escaped separators inside their arguments.
+  // Consider only the final command: a shell result has just one exit code.
+  const line = cmd
+    .replace(/"(?:[^"\\]|\\.)*"|'[^']*'|\\./gs, (s) =>
+      s.startsWith("\\")
+        ? "_"
+        : s.slice(1, -1).replace(/[\s;&|#]/g, "_") || "_",
+    )
+    .replace(/(^|\s)#.*/g, "$1")
+    .trimEnd();
+  // A successful left side can skip the entire fallback.
+  if (line.includes("||") || line.includes("<<") || line.endsWith("&"))
+    return null;
+  const segment = line
+    .split(/[;|\n]+|(?<![<>])&+/)
+    .findLast((part) => part.trim());
+  if (!segment) return null;
+  const words = segment
+    .trim()
+    .replace(/^\(\s*|\)$/g, "")
+    .split(/\s+/);
+  let i = words[0] === "env" ? 1 : 0;
+  while (/^[A-Za-z_]\w*=/.test(words[i] ?? "")) i++;
+  const head = words[i++]?.split("/").pop();
+  if (!head) return null;
+  if (/^(?:go|make)$/.test(head)) return words[i] === "test" ? "test" : null;
+  if (/^python[23]?$/.test(head) && words[i] === "-m")
+    return words[i + 1] === "pytest" ? "test" : null;
+
+  let runner = head;
+  if (PACKAGE_RUNNER.test(head)) {
+    if (words[i] === "--filter" || words[i] === "--workspace") i += 2;
+    if (/^(?:run|exec|dlx|x)$/.test(words[i] ?? "")) i++;
+    if (words[i] === "--" || words[i] === "--yes" || words[i] === "-y") i++;
+    runner = (words[i++] ?? "").split("@", 1)[0];
+    if (/^test(?:$|[:-])/.test(runner)) return "test";
+  }
+  if (runner === "pytest" || runner === "py.test") return "test";
+  if (runner === "vitest" || runner === "playwright") return runner;
+  if (runner === "biome" && words[i] === "lint") return "lint";
+  if (/^(?:lint|eslint|stylelint|pylint)(?:$|:)/.test(runner)) return "lint";
+  if (runner === "tsc" || runner === "build:source") return "tsc";
   return null;
 }
 
