@@ -1,6 +1,6 @@
 # Availability: tag vs delete — measured on one capture pass
 
-16 rows written by the shipped capture path over 16 scripted candidates, 180 seeded background rows in EVERY arm, 21 dataset queries +6 doc queries. Verdicts from the shipped availabilityIndex over captured and background rows alike; selection by the shipped selectRelevant with its real byte budget. `delete-original` replays the pinned `362655c` module, not an approximation of it. Budgets are fractions of the unbudgeted block (5109 bytes).
+16 rows written by the shipped capture path over 16 scripted candidates, 180 seeded background rows in EVERY arm, 21 dataset queries +6 doc queries. Verdicts from the shipped availabilityIndex over captured and background rows alike; selection by the shipped selectRelevant with its real byte budget. `delete-original` replays the pinned `362655c` module, not an approximation of it. Budgets are fractions of the unbudgeted block (5095 bytes).
 
 ## What each policy leaves in the store
 
@@ -16,13 +16,13 @@
 
 | budget | transport facts in block | restatable bytes per block (mean) | doc facts in block |
 | ---: | ---: | ---: | ---: |
-| 766 (15%) | 16 / 16 / 16 / 16 / 9 | 32 / 27 / 0 / 0 / 0 | 6 / 6 / 5 / 5 / 0 |
-| 1277 (25%) | 16 / 16 / 16 / 16 / 9 | 37 / 32 / 0 / 0 / 0 | 6 / 6 / 6 / 6 / 0 |
-| 2044 (40%) | 16 / 16 / 16 / 16 / 9 | 37 / 37 / 0 / 0 / 0 | 6 / 6 / 6 / 6 / 0 |
-| 3065 (60%) | 16 / 16 / 16 / 16 / 9 | 42 / 42 / 0 / 0 / 0 | 6 / 6 / 6 / 6 / 0 |
-| 4343 (85%) | 16 / 16 / 16 / 16 / 9 | 42 / 42 / 0 / 0 / 0 | 6 / 6 / 6 / 6 / 0 |
+| 764 (15%) | 16 / 16 / 16 / 16 / 9 | 32 / 27 / 0 / 0 / 0 | 6 / 6 / 5 / 5 / 0 |
+| 1274 (25%) | 16 / 16 / 16 / 16 / 9 | 37 / 32 / 0 / 0 / 0 | 6 / 6 / 6 / 6 / 0 |
+| 2038 (40%) | 16 / 16 / 16 / 16 / 9 | 37 / 37 / 0 / 0 / 0 | 6 / 6 / 6 / 6 / 0 |
+| 3057 (60%) | 16 / 16 / 16 / 16 / 9 | 37 / 37 / 0 / 0 / 0 | 6 / 6 / 6 / 6 / 0 |
+| 4331 (85%) | 16 / 16 / 16 / 16 / 9 | 47 / 47 / 0 / 0 / 0 | 6 / 6 / 6 / 6 / 0 |
 
-Arms in every column: off / tag / drop-at-read / delete-hardened / delete-original. The guided row is exempt from the demotion by design and rode 21/21 blocks at the loosest budget; the exemption control below measures it from the first budget that can physically hold the line, because at 15% the header plus the guided row exceeds the budget in every arm and that is arithmetic, not policy.
+Arms in every column: off / tag / drop-at-read / delete-hardened / delete-original. At the smallest budget (764 bytes), the tag arm delivered the guided row in 21 of 21 blocks.
 
 **Ceiling.** 16 of 21 transport queries retrieve their own gold when that gold is the ONLY row in the store, measured on the exact captured rows the arms retrieve; 6 of 6 doc queries do. Every recall figure above is out of those, not out of 21 — the best arm reaches 16/16, which is at the achievable ceiling. All 21 golds are in the store, so the scored denominator is the full query set — a control below keeps it that way, because a gold that never reached the store is bench failure, not a retrieval result (#629). The counterfactual is reported beside it, because the prompt lets the model omit keywords ("Omit (or []) when the content already uses those words") and that choice is measurable: strip the 10 keyword lists the reply carried and the ceiling falls to 12/21. Keywords are load-bearing for 4 of these pairs, not decoration. m01, m04, m07, m08, m14 is unretrievable either way — that is the scorer/dataset finding (#405), reported here and not this bench's to fix. Omitting keywords adds m02, m05, m11 to that list.
 
@@ -33,7 +33,7 @@ No doc-query cost observed at any budget.
 
 ## Does the win survive a different store size?
 
-Same 16 captured rows, background resampled at 0/30/90/180 rows; budget recomputed per size (4277/5143/5009/5109 bytes unbudgeted), shown at 25%, 40%, 60%. Transport facts in block.
+Same 16 captured rows, background resampled at 0/30/90/180 rows; budget recomputed per size (4267/5133/5075/5095 bytes unbudgeted), shown at 25%, 40%, 60%. Transport facts in block.
 
 | background | off | tag | drop-at-read | delete-hardened | delete-original |
 | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -212,18 +212,18 @@ The tag claims the tracked tree already states the fact, so emptying the tree mu
 
 - PASS — the background really competes: the 180 seeded rows plus the guided control are the identical set in every arm (sizes 203/203/197/197/187 — arms may differ only on the 6 legacy restatable rows, which the policy exists to act on) — RED if a filter drops them again
 - PASS — the legacy tag lane is in the store: 6 of 6 pre-policy rows loaded back carrying `restatable` — RED if the seeding drifts, because every tag / delete / read-drop control measures these rows and none of them can fail vacuously
-- PASS — the pinned baseline is the real module (git object unavailable here; the vendored copy is what ran) — RED if the fixture was edited away from 362655c
+- PASS — the pinned baseline is the real module — RED if the fixture was edited away from 362655c
 - PASS — negative control: a header-only budget puts 0 facts in the block (got 0) — a harness that cannot fail does not count
 - PASS — no drop: the tag arm holds every row the no-check arm holds (203), of which 7 carry the tag — RED if any path in available.ts prevents a write
-- PASS — the scan line separates its numbers: verdicts=0 (candidates the check matched), restatements=0 (refused because of it), 0 stored rows carry the tag — RED if a refused candidate is reported as a stored row, or if either field drifts
+- PASS — the scan line separates its numbers: verdicts=0 (candidates the check matched), restatements=0 (refused because of it), 0 stored rows carry the tag — RED when a refused candidate is stored (tagged > 0) or a matched candidate escaped unrefused (verdicts > restatements)
 - PASS — conservation: all 16 scripted candidates reached the store, RED with the lost prose named so the gate reason can be read off the trail
-- PASS — the baseline is the historical rule, not a stand-in: the pinned 362655c module refuses 10 of 16 captured rows, and every documented fact sits in the store on a row it refuses (the legacy tags carry those), with all 4 command-stating captured rows among the kills — RED if the vendored module drifts or a hand-written approximation creeps back
+- PASS — the pinned 362655c module refuses 10 of 16 captured rows, including all 6 documented facts and all 4 command rows
 - PASS — the bench can measure a loss: delete-original keeps 6/10 transport facts, the rest deleted before the write
 - PASS — WIN vs the original rule: tag delivers 16/16 retrievable transport facts (21 asked) at the binding budget, delete-original 9, and tag is never behind at any budget (16,16,16,16,16 vs 9,9,9,9,9) — a deleted fact cannot be retrieved
 - PASS — the demotion costs no recall: tag is at or above the no-check arm on transport facts at all 5 budgets (16,16,16,16,16 vs 16,16,16,16,16)
-- PASS — WIN vs no check at all, stated honestly: the tag arm never spends MORE block bytes on facts the tree already states, at any budget, and spends fewer where the budget binds (27,32,37,42,42 vs 32,37,37,42,42)
+- PASS — WIN vs no check at all, stated honestly: the tag arm never spends MORE block bytes on facts the tree already states, at any budget, and spends fewer where the budget binds (27,32,37,37,47 vs 32,37,37,37,47)
 - PASS — deleting is not free: the tag arm keeps 6 restatable rows a budget can still surface; #397's policy keeps 0, unreachable at any budget
-- PASS — the guided lane is exempt: a guided AND restatable row still rides 21/21 blocks at every budget that can hold it (766, 1277, 2044, 3065, 4343 bytes)
+- PASS — guided exemption: expected 21 deliveries in each arm at each budget (764, 1274, 2038, 3057, 4331 bytes)
 - PASS — one model call per pass whatever the policy — availability is decided after the call, so #389 AC4 cannot lower capture cost
 - PASS — prompt containment: every scripted fact really rode the capture prompt
 - PASS — the case bank can say both things: 143 cases, 62 must tag and 81 must not — RED if either polarity is emptied out

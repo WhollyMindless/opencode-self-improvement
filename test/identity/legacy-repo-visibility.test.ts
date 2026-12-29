@@ -25,6 +25,7 @@ import {
   setRepoScope,
 } from "../../src/identity/repokey.ts";
 import { relevantKnowledge } from "../../src/recall/relevant.ts";
+import { importMemories } from "../../src/portable/import.ts";
 import { appendMemory } from "../../src/store/files/append.ts";
 import {
   ADMIN_READER,
@@ -94,6 +95,36 @@ function siblings() {
 describe.skipIf(foldsCase)(
   "legacy folded keys on case-sensitive volumes",
   () => {
+    test("portable file keys stay with the legacy owner before import restamps the row", async () => {
+      const { owner, other, stamp } = siblings();
+      const file = join(root, "memory", "legacy.jsonl");
+      mkdirSync(join(root, "memory"), { recursive: true });
+      writeFileSync(
+        file,
+        [
+          JSON.stringify({ _export: "opencode-self-improvement", version: 1 }),
+          JSON.stringify({
+            ...stamp,
+            type: "pattern",
+            scope: "api",
+            content: "Staging traffic has a separate limit.",
+            files: ["src/staging.ts"],
+          }),
+        ].join("\n"),
+      );
+      for (const scope of [other, owner]) {
+        setRepoScope(scope);
+        const keys: Array<string[] | undefined> = [];
+        await importMemories(file, async (c) => {
+          keys.push(c.files);
+          return { action: "promoted" };
+        });
+        expect(keys).toEqual([
+          scope === owner ? ["src/staging.ts"] : undefined,
+        ]);
+      }
+    });
+
     test("owner retrieval survives; the lowercase sibling cannot retrieve the row", async () => {
       const { owner, other, stamp } = siblings();
       const content =

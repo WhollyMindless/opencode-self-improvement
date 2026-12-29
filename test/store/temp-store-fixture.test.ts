@@ -15,13 +15,14 @@ import {
 import { tmpdir } from "node:os";
 import { basename, join, sep } from "node:path";
 import { pathToFileURL } from "node:url";
+import { heldLockSectionsUnder, withStoreLock } from "../../src/store/lock.ts";
 import { withTempStore } from "../harness.ts";
 import {
   removeStore,
   removeWhileBusy,
   removeWhileBusyAsync,
 } from "../helpers/remove-store.ts";
-import { heldLockSectionsUnder, withStoreLock } from "../../src/store/lock.ts";
+import { checkpoint } from "../simulator/control.ts";
 
 let root: string;
 beforeEach(() => {
@@ -229,33 +230,55 @@ describe("a store whose lock section outlived its test", () => {
   const busy = (code: string) =>
     Object.assign(new Error(`${code}: resource busy or locked`), { code });
 
-  const tempStore = () =>
-    mkdtempSync(join(realpathSync(tmpdir()), "osi-held-store-"));
+  const tempStore = () => mkdtempSync(join(root, "osi-held-store-"));
 
   /** A real `withStoreLock` section, pending until `release()`. */
-  async function pendingSection(dir: string) {
+  async function withPendingSection(
+    dir: string,
+    run: (section: {
+      release: () => void;
+      finished: () => boolean;
+    }) => void | Promise<void>,
+  ) {
     const file = join(dir, "2026-11-20.logfmt");
     writeFileSync(file, "content=held\n");
-    let release!: () => void;
-    const gate = new Promise<void>((r) => (release = r));
+    const entered = Promise.withResolvers<void>();
+    const gate = Promise.withResolvers<void>();
     let finished = false;
     const holder = withStoreLock(
       file,
       async () => {
-        await gate;
+        entered.resolve();
+        await gate.promise;
         finished = true;
       },
       { onTimeout: "fail" },
     );
-    // The section is open once the lock is acquired; poll the seam rather than
-    // guess how many microtasks that takes.
-    for (let i = 0; i < 200 && heldLockSectionsUnder(dir).length === 0; i++)
-      await new Promise((r) => setTimeout(r, 1));
-    return {
-      release,
-      holder,
-      finished: () => finished,
-    };
+    const errors: unknown[] = [];
+    try {
+      await checkpoint(
+        "enter temporary store lock section",
+        Promise.race([entered.promise, holder]),
+      );
+      expect(heldLockSectionsUnder(dir)).toHaveLength(1);
+      await run({ release: gate.resolve, finished: () => finished });
+    } catch (error) {
+      errors.push(error);
+    } finally {
+      gate.resolve();
+      try {
+        await checkpoint(
+          "exit temporary store lock section",
+          holder,
+          errors.length ? 3000 : undefined,
+        );
+      } catch (error) {
+        if (!errors.includes(error)) errors.push(error);
+      }
+    }
+    if (errors.length > 1)
+      throw new AggregateError(errors, "Store lock test and cleanup failed");
+    if (errors.length) throw errors[0];
   }
 
   /** The Windows rule, injected: a directory this process still locks is not deletable. */
@@ -330,34 +353,41 @@ describe("a store whose lock section outlived its test", () => {
 
   test("an async teardown yields to the real section and reclaims the store", async () => {
     const dir = tempStore();
-    const section = await pendingSection(dir);
-    expect(heldLockSectionsUnder(dir)).toHaveLength(1);
-    // The holder is where the reported 45 ms timer was: it needs the loop.
-    setTimeout(() => section.release(), 40);
-    const cleaned = await removeWhileBusyAsync(dir, () =>
-      removeIfUnlocked(dir),
-    );
-    await section.holder;
-    expect(cleaned).toBe(true);
-    expect(section.finished()).toBe(true);
+    await withPendingSection(dir, async (section) => {
+      let blocked = false;
+      const cleaned = await checkpoint(
+        "reclaim store after lock refusal",
+        removeWhileBusyAsync(dir, () => {
+          if (!blocked && heldLockSectionsUnder(dir).length) {
+            // The first refusal schedules release. A synchronous retry
+            // loop cannot yield to this callback.
+            blocked = true;
+            setImmediate(section.release);
+            throw busy("EBUSY");
+          }
+          removeIfUnlocked(dir);
+        }),
+      );
+      expect(blocked).toBe(true);
+      expect(cleaned).toBe(true);
+      expect(section.finished()).toBe(true);
+    });
     expect(existsSync(dir)).toBe(false);
   });
 
   test("the same section makes a synchronous teardown give up with it pending", async () => {
     const dir = tempStore();
-    const section = await pendingSection(dir);
-    const seen: string[] = [];
-    const cleaned = removeWhileBusy(dir, () => removeIfUnlocked(dir), {
-      budgetMs: 150,
-      warn: (m) => seen.push(m),
+    await withPendingSection(dir, (section) => {
+      const seen: string[] = [];
+      const cleaned = removeWhileBusy(dir, () => removeIfUnlocked(dir), {
+        budgetMs: 150,
+        warn: (m) => seen.push(m),
+      });
+      expect(cleaned).toBe(false);
+      expect(section.finished()).toBe(false);
+      expect(seen).toHaveLength(1);
+      expect(seen[0]).toContain("store-lock section");
     });
-    expect(cleaned).toBe(false);
-    // The section never resumed, so the wait would have bought nothing.
-    expect(section.finished()).toBe(false);
-    expect(seen).toHaveLength(1);
-    expect(seen[0]).toContain("store-lock section");
-    section.release();
-    await section.holder;
     expect(removeStore(dir)).toBe(true);
   });
 
