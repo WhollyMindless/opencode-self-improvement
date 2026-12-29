@@ -1,17 +1,10 @@
-// The tokenizer moved out of gates.ts verbatim so the rejection-sketch
-// (tombstones.ts) scores similarity with EXACTLY the same notion of a "token"
-// the write gates use. One definition on purpose: if the two ever disagreed, a
-// near-match could be claimed in one place and denied in the other, and the
-// reason a write was refused would stop being reproducible.
-//
-// Deliberately its own module rather than exported from gates.ts, because
-// gates.ts now depends on tombstones.ts — a shared leaf keeps that one-way.
+// The rejection sketch and write gates must agree on what counts as a
+// token so a refusal can be reproduced. Keeping their definitions here
+// lets the gates consult tombstones without a circular dependency.
 
-// Filler words that carry no claim. Used where a score must not be diluted by
-// prose glue (delta-token selection in gates.ts; the rejection sketch in
-// tombstones.ts, which filters them so a stopword-heavy rewording of a rejected
-// value still matches it). NOT used by tokens() itself: GATE-3's rivalry floors
-// have always scored on the unfiltered token set, and this move preserves that.
+// Ignore filler words when selecting delta tokens and matching a rejection
+// sketch. Keep tokens() unfiltered because the GATE-3 rivalry thresholds
+// assume the full token set.
 export const STOPWORDS: ReadonlySet<string> = new Set([
   "use",
   "using",

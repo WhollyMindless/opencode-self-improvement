@@ -1,4 +1,3 @@
-// report — split from src/status.ts. Declaration bodies are unchanged.
 import { join } from "node:path";
 import { cacheRate, estTok, fmtBytes, fmtCount, fmtMs } from "./format.ts";
 import {
@@ -307,9 +306,8 @@ function captureStateLines(c: CaptureHealth, days?: number): string[] {
             cutClause,
         ];
       // Inert means NO execution evidence at all: no candidate line and no
-      // `capture_lag` completion receipt. A successful capture whose model
-      // returned `[]` writes only the receipt, and is alive, not inert
-      // ( F1).
+      // `capture_lag` completion receipt. A successful capture that returned
+      // `[]` writes only the receipt and still counts as execution.
       if (!c.lastExecuted && c.rows === 0 && c.blocked === 0) {
         // No completion, no promoted row, no refusal in the window. Rank the
         // remaining signals by SEVERITY, never by recency: a later benign line

@@ -110,6 +110,33 @@ describe("captureSignalSince", () => {
     expect(captureSignalSince(s, 2).why).toBe("gateRecovered");
   });
 
+  test("same-turn gates with identical timestamps recover only in ledger order", () => {
+    const gate = { tool: "bash", turn: 5, gateCheck: true, cmd: "vitest" };
+    const pass = call({ ...gate, status: "PASS" });
+    const fail = call({ ...gate, status: "FAIL" });
+    const reversed = state([pass, fail]);
+    expect(captureSignalSince(reversed, 4).why).toBe("newCommandPassed");
+    expect(attestedGateFailures(reversed, 4)).toEqual([{ cmd: "vitest" }]);
+    const recovered = state([fail, pass]);
+    expect(captureSignalSince(recovered, 4).why).toBe("gateRecovered");
+    expect(attestedGateFailures(recovered, 4)).toEqual([]);
+  });
+
+  test("a later gate in a successful chain can recover the only failure", () => {
+    const gate = { tool: "bash", turn: 5, gateCheck: true };
+    const s = state([
+      call({ ...gate, status: "FAIL", cmd: "test" }),
+      call({
+        ...gate,
+        status: "PASS",
+        cmd: "lint",
+        passedGates: ["lint", "test"],
+      }),
+    ]);
+    expect(captureSignalSince(s, 4).why).toBe("gateRecovered");
+    expect(attestedGateFailures(s, 4)).toEqual([]);
+  });
+
   test("an unrecovered gate failure is a signal without edits or successes", () => {
     const s = state([
       call({

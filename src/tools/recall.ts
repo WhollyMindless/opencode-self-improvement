@@ -1,7 +1,4 @@
-// The memory_recall tool, extracted from index.ts. Schema, description
-// and handler are byte-identical to the pre-split source; closure access arrives
-// through ToolDeps.
-
+// memory_recall receives its setup dependencies through ToolDeps.
 import { firstFrontierTap, markFrontierTap } from "../capture/triggers.ts";
 import { formatMemory } from "../inject/format.ts";
 import { ambiguousLine } from "../recall/ambiguous.ts";

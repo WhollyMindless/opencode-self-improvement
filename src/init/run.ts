@@ -1,4 +1,3 @@
-// run — split from src/init.ts. Declaration bodies are unchanged.
 // Repository init: re-derive build/test command memories through the write gate
 // and record an init stamp keyed on git HEAD. Deterministic (no model calls):
 // manifests are parsed locally and every write goes through the 4-gate pipeline
@@ -82,12 +81,12 @@ export async function runInit(args: InitArgs): Promise<InitSummary> {
     ...writeEvidence(args.sessionID ?? getCurrent().sid),
     hasGateCheck: hasGateCheck(args.sessionID ?? getCurrent().sid),
     // Stamps land on the caller's session even though runInit awaits git
-    // probing before the gate writes ( / write-side root cause).
+    // probing before the gate writes.
     sessionID: args.sessionID,
     trusted: true,
   };
 
-  // repair rows written before screened init's output. This runs
+  // Repair rows written before init screened its output. This runs
   // BEFORE the stamp check on purpose — the common poisoned store belongs to a
   // repository init has already stamped, and returning early would leave the
   // poisoned row live forever. The scan is one store read and five regexes per

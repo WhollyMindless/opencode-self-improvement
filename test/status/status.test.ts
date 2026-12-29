@@ -12,7 +12,7 @@ import {
   rmdirSync,
   writeFileSync,
 } from "node:fs";
-import { readdir } from "node:fs/promises";
+import { readdir, utimes } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { evidenceDir, memoryRoot } from "../../src/core/config/paths.ts";
@@ -323,16 +323,23 @@ describe("status files", () => {
   });
 
   test("LRU cap prunes the oldest per-session files", async () => {
+    // Seed the oldest three out of filename and insertion order. The
+    // newest write is always newer than every staged file at prune time.
+    const oldest = [12, 7, 24];
     for (let i = 0; i < 35; i++) {
-      await writeStatus(payload({ sessionID: `ses_${i}` }));
-      await Bun.sleep(2); // distinct mtimes so the prune order is deterministic
+      const sessionID = `ses_${i}`;
+      await writeStatus(payload({ sessionID }));
+      const rank = oldest.indexOf(i);
+      const mtime = new Date(Date.UTC(2020, 0, 1, 0, rank < 0 ? i + 3 : rank));
+      await utimes(sessionStatusFile(sessionID), mtime, mtime);
     }
     const files = (await readdir(statusDir())).filter((n) =>
       n.endsWith(".json"),
     );
     expect(files.length).toBe(32);
     expect(await readStatus("ses_34")).not.toBeNull(); // newest survives
-    expect(await readStatus("ses_0")).toBeNull(); // oldest pruned
+    expect(await readStatus("ses_0")).not.toBeNull();
+    for (const i of oldest) expect(await readStatus(`ses_${i}`)).toBeNull();
   });
 });
 

@@ -1,6 +1,4 @@
-// The memory_undo tool, extracted from index.ts. Schema, description
-// and handler are byte-identical to the pre-split source; closure access arrives
-// through ToolDeps.
+// memory_undo receives its setup dependencies through ToolDeps.
 import type { ToolRegister } from "./deps.ts";
 import { memoryRoot } from "../core/config/paths.ts";
 import { readerFromSid } from "../store/model/visibility.ts";

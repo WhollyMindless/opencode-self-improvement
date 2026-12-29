@@ -97,17 +97,16 @@ export function captureEvidenceContext(sessionID?: string): EvidenceContext {
   // explicit "?" keeps the ambient call only when cur.sid is also "?";
   // otherwise it stays absent, even if a later setCurrent supplies a call.
   // Normal tool hooks setCurrent before execute; this snapshot never guesses
-  // a missing operation call from a later hook. See for identity context.
+  // a missing operation call from a later hook.
   const sid = sessionID ?? cur.sid;
   const call =
     sessionID !== undefined && sessionID !== cur.sid ? undefined : cur.call;
-  // Read-side partitioning of the shared log (the rule, applied to
-  // evidence; the re-review closed the last two gaps in it). A NAMED session
+  // To keep the shared evidence log partitioned by repository, a named session
   // is stamped from its OWN resolved scope only — the module scope is never
   // the fallback here: in a process that loaded several plugin instances it
   // belongs to whoever set up LAST, and A's evidence must not live in B's
   // repository. A named session whose repository is unresolvable writes an
-  // UNSTAMPED line that stays private to that session (memory.ts
+  // UNSTAMPED line that stays private to that session (src/store/model/visibility.ts
   // evidenceVisibleTo pairs with this choice): "unknown" is never
   // "everything", and it is never somebody else's repo either. Only a
   // genuinely session-less line — out-of-plugin maintenance, viewer, CLI —

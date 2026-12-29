@@ -94,8 +94,23 @@ describe("memory_update reports post-append failures truthfully", () => {
     // sitting on two active versions of the row (acceptance: "make retry
     // finish or explicitly recover the incomplete update").
     const all = await loadAll();
-    expect(all.some((m) => m.content.includes("every morning"))).toBe(true);
-    expect(all.find((m) => m.ts === original)?.superseded_by).toBeDefined();
+    const replacement = all.find((m) => m.content.includes("every morning"));
+    if (!replacement) throw new Error("Missing replacement after audit fault");
+    expect(replacement.superseded_by).toBeUndefined();
+    expect(all.find((m) => m.ts === original)?.superseded_by).toBe(
+      replacement.ts,
+    );
+    expect(result.content).toContain(
+      `replacement ${replacement.ts} IS on disk`,
+    );
+    expect(result.content).toContain(`retired ${original}`);
+    expect(result.content).toContain("ENOSPC");
+    expect(result.content).toContain(
+      "write_promoted audit line may be missing",
+    );
+    expect(result.content).toContain("without a query");
+    expect(result.content).toContain("memory_evidence");
+    expect(result.content).not.toMatch(/memory_undo|reports the duplicate/);
     const retry = await pa.tools.memory_update.execute(
       {
         type: "context",

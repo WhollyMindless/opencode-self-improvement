@@ -1,6 +1,13 @@
 //through the shipped tool: memory_consolidate proposes, reports, and never
 // writes. The store before and after the call must be byte-identical.
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  setSystemTime,
+  test,
+} from "bun:test";
 import { mkdirSync, mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -8,7 +15,7 @@ import { memoryRoot } from "../../src/core/config/paths.ts";
 import { resetState } from "../../src/core/state.ts";
 import { appendMemory } from "../../src/store/files/append.ts";
 import { loadAll, memoryFiles } from "../../src/store/files/load.ts";
-import { recordHits } from "../../src/telemetry/ledger.ts";
+import { recordHits, resetHitThrottle } from "../../src/telemetry/ledger.ts";
 import { loadPlugin } from "../harness.ts";
 import { removeStore } from "../helpers/remove-store.ts";
 
@@ -146,6 +153,7 @@ describe("memory_consolidate tool", () => {
             status: "settled",
             content,
             kw: [keyword],
+            files: [`src/${keyword}.ts`],
           });
         }
         const recall = async (keyword: string) =>
@@ -174,8 +182,107 @@ describe("memory_consolidate tool", () => {
         expect(canonical.ts).toBe(commands[0]!.survivor);
         for (const { keyword } of rows) {
           expect(await recall(keyword)).toContain(canonical.content);
+          expect(await recall(`src/${keyword}.ts`)).toContain(
+            canonical.content,
+          );
         }
       } finally {
+        await plugin.cleanup();
+      }
+    },
+  );
+
+  test.each(["fresh", "stale", "full", "full camelCase", "full sibling"])(
+    "%s consolidation commands account for the survivor's last file slot",
+    async (scenario) => {
+      const plugin = await loadPlugin(root);
+      const ctx = { sessionID: "ses_file_proposal" };
+      const run = async (name: string, args: Record<string, unknown>) =>
+        (await plugin.tools[name]!.execute(args, ctx)).content;
+      const append = (content: string, files: string[], kw?: string[]) =>
+        appendMemory({
+          type: "learning",
+          scope: "build",
+          status: "settled",
+          content,
+          files,
+          kw,
+        });
+      const recall = (query: string) => run("memory_recall", { query });
+      const path =
+        scenario === "full camelCase" ? "src/buildBox.ts" : "src/hematite.ts";
+      const full = scenario.startsWith("full");
+      const suffix = full ? " for hematite" : "";
+      const now = Date.now();
+      try {
+        setSystemTime(now);
+        const loser = await append(B + suffix, [path]);
+        setSystemTime(now + 1000);
+        // Fill the keyword budget so only the file projection can change.
+        const survivor = await append(
+          A + suffix,
+          Array.from({ length: full ? 8 : 7 }, (_, i) =>
+            scenario === "full sibling" && i === 0
+              ? "test/hematite.ts"
+              : `src/slot${i}.ts`,
+          ),
+          [
+            "alabaster",
+            "basalt",
+            "cinnabar",
+            "dolomite",
+            "emerald",
+            "fluorite",
+            "galena",
+            "jasper",
+          ],
+        );
+        expect(await recall(path)).toContain(B);
+        setSystemTime(now + 2000);
+        expect(await recall("alabaster")).toContain(A);
+        const report = await run("memory_consolidate", {});
+        const [command] = resolveCommands(report);
+        expect(command).toMatchObject({ loser, survivor });
+        if (scenario !== "stale") {
+          expect(await run("memory_merge_review", command!)).toContain(
+            "Resolved merge:",
+          );
+          const found = await recall(path);
+          if (full) {
+            expect(found).not.toContain(A);
+            expect(found).not.toContain(B);
+            expect(report).toMatch(
+              /reads  2 logged .*best member alone 1 .*merged 1/,
+            );
+            return;
+          }
+          expect(found).toContain(A);
+          expect(await recall("alabaster")).toContain(A);
+          expect(report).toMatch(/reads  2 logged .*merged 2/);
+          return;
+        }
+        setSystemTime(now + 3000);
+        const other = await append(
+          "the arm64 build box compiles the flimflam service with bun build and no extra flags",
+          ["src/ilmenite.ts"],
+        );
+        const [overlap] = resolveCommands(
+          await run("memory_consolidate", { jaccard: 0.8 }),
+        );
+        expect(overlap).toMatchObject({ loser: other, survivor });
+        expect(await run("memory_merge_review", overlap!)).toContain(
+          "Resolved merge:",
+        );
+        const snapshot = async () =>
+          (await memoryFiles()).map((file) => readFileSync(file));
+        const before = await snapshot();
+        expect(await run("memory_merge_review", command!)).toContain(
+          "Run memory_consolidate again",
+        );
+        expect(await snapshot()).toEqual(before);
+        expect(await recall(path)).toContain(B);
+      } finally {
+        setSystemTime();
         await plugin.cleanup();
       }
     },
@@ -200,6 +307,8 @@ describe("memory_consolidate tool", () => {
       const files = async () =>
         (await memoryFiles()).map((path) => readFileSync(path));
       try {
+        const start = Date.UTC(2026, 0, 1, 12);
+        setSystemTime(new Date(start));
         const survivor = await append(A, [
           "alabaster",
           "basalt",
@@ -209,9 +318,13 @@ describe("memory_consolidate tool", () => {
           "fluorite",
           "galena",
         ]);
+        setSystemTime(new Date(start + 1000));
         const firstLoser = await append(B, ["hematite"]);
+        // A was written first but recalled last. Equal read timestamps
+        // would select B by creation time instead.
+        setSystemTime(new Date(start + 2000));
         expect(await recall("hematite")).toContain(B);
-        await Bun.sleep(5);
+        setSystemTime(new Date(start + 3000));
         expect(await recall("alabaster")).toContain(A);
         const initial = await run("memory_consolidate", {});
         expect(initial).toMatch(/reads  2 logged .*merged 2/);
@@ -253,7 +366,10 @@ describe("memory_consolidate tool", () => {
         expect(await files()).toEqual(before);
         expect(await recall("hematite")).toContain(B);
       } finally {
+        setSystemTime();
         await plugin.cleanup();
+        // Each scenario reuses the same session and controlled row IDs.
+        resetHitThrottle();
       }
     },
   );

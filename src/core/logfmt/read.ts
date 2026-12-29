@@ -1,4 +1,3 @@
-// read — split from src/logfmt.ts. Declaration bodies are unchanged.
 import { readFile } from "node:fs/promises";
 
 export async function readLines(file: string): Promise<string[]> {

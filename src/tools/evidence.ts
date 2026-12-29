@@ -1,6 +1,4 @@
-// The memory_evidence tool, extracted from index.ts. Schema, description
-// and handler are byte-identical to the pre-split source; closure access arrives
-// through ToolDeps.
+// memory_evidence receives its setup dependencies through ToolDeps.
 import type { ToolRegister } from "./deps.ts";
 import { evidenceFileFor } from "../telemetry/record.ts";
 import { parseLine } from "../core/logfmt/format.ts";

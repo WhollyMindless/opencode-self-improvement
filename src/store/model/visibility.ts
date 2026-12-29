@@ -42,7 +42,7 @@ export const ADMIN_READER: Reader = { kind: "admin" };
 // global-only. The module scope is NOT a fallback here: in a process that
 // loaded more than one plugin instance it belongs to whoever set up LAST,
 // which is another workspace (multi-setup gap). Plugin flows bind an
-// unbound caller to their OWN setup location at entry (index.ts), so ordinary
+// unbound caller to their OWN setup location at entry, so ordinary
 // single-workspace sessions resolve through the session map, never here.
 export function readerForSession(sid?: unknown): Reader {
   const scope = sessionScope(sid);
@@ -139,8 +139,8 @@ export function lineVisibleTo(line: string, reader: Reader): boolean {
 // `repo=global` line is global, and a line with no stamp AND no named
 // session (legacy, or an out-of-plugin maintenance write) keeps its
 // historical global reading. But a line a NAMED session wrote while its
-// repository was unresolvable (evidence.ts) belongs to that session alone —
-// visible back to the same session and to the admin surface, never to a
+// repository was unresolvable (src/telemetry/record.ts) is visible
+// only to that session and the admin surface, never to a
 // stranger's memory_evidence. `callerSid` is the reading session's own id
 // captured at flow entry; without it the private branch can only fail
 // closed (admin sees all, everyone else does not).

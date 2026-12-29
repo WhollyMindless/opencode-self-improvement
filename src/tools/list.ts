@@ -1,6 +1,4 @@
-// The memory_list tool, extracted from index.ts. Schema, description
-// and handler are byte-identical to the pre-split source; closure access arrives
-// through ToolDeps.
+// memory_list receives its setup dependencies through ToolDeps.
 import type { ToolRegister } from "./deps.ts";
 import { loadAll } from "../store/files/load.ts";
 import { isInjectable } from "../store/model/predicates.ts";

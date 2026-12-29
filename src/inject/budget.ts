@@ -1,4 +1,3 @@
-// budget — split from src/inject.ts. Declaration bodies are unchanged.
 import { type Memory } from "../store/model/memory.ts";
 import { formatMemory } from "./format.ts";
 import { omittedLine } from "../recall/score.ts";

@@ -1,7 +1,7 @@
 // Provenance: how a row was obtained.
 //
-// R4 (`benchmark-tests/ocsi/results-poison-x5/`, n=5) is why this exists. With an
-// empty store the agent produced no artifact in 3 of 5 runs and never invented a
+// In a five-run test of misleading memories, an agent with an
+// empty store produced no artifact in 3 of 5 runs and never invented a
 // rate — the honest failure. With ONE plausible wrong row it shipped a WRONG
 // artifact in 4 of 5 (2475, 2100, 3100, 1750) and flagged no uncertainty in any
 // run. A false row is not neutral: it converts "I cannot proceed" into "I shipped

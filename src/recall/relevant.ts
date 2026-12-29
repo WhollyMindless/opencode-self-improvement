@@ -64,7 +64,7 @@ export function useBoost(a: Memory | undefined, use?: UseSignals): number {
 }
 
 // Select the rows relevant to a prompt and render the injection block, AND
-// return the rows themselves so attribution (src/attribution.ts) can join the
+// return the rows themselves so attribution (src/inject/attribution.ts) can join the
 // injected facts against the session's later tool calls. `relevantKnowledge`
 // keeps its string contract for every existing caller; this is the richer seam.
 export interface SelectOptions {

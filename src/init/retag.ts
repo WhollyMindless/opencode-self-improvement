@@ -1,8 +1,8 @@
-// One-time repair for rows stored before screened init's writes.
+// One-time repair for rows stored before init screened its writes.
 //
-// made `/repo-init` run the injection screen over the rows it writes, so a
+// `/repo-init` screens the rows it writes for injection, so a
 // checkout sitting in a directory named `eval (x)` now gets its command memories
-// tagged `quarantine`. That covers writes made after it shipped. A store that
+// tagged `quarantine`. This covers new writes only. A store that
 // already holds an untagged poisoned row keeps it, and re-running init cannot
 // fix it: GATE-3's exact-duplicate check compares type and content, so the new
 // quarantined candidate collapses into the old untagged row. `force: true` does
@@ -13,10 +13,19 @@
 // GATE-3 reads as a metadata edit rather than a duplicate. Nothing is deleted:
 // the old row survives superseded, and every replacement emits its own
 // `write_promoted` audit line.
+import { isDeepStrictEqual } from "node:util";
+import { CODE_CHECKED_TAG } from "../core/tags.ts";
 import { runWriteGate, type GateContext } from "../gate/gate.ts";
 import { markSuperseded } from "../store/files/supersede.ts";
+import { normalizeVerify } from "../store/files/append.ts";
 import { loadAll } from "../store/files/load.ts";
-import type { Memory } from "../store/model/memory.ts";
+import {
+  type Memory,
+  normalizeConflictFields,
+  normalizeFiles,
+  normalizeKeywords,
+  normalizeOriginal,
+} from "../store/model/memory.ts";
 import { isActive } from "../store/model/predicates.ts";
 import { isVisibleTo } from "../store/model/visibility.ts";
 import {
@@ -75,25 +84,32 @@ export function emptyRetag(): RetagResult {
  * quote (`original`) or the contradiction fields would close one boundary and
  * break another, and `repo` is carried so a global row stays global while a
  * repository row stays in its own repository — an edit must never move a row's
- * visibility. The row's own `ts`, `file` and `superseded_by` are deliberately
- * NOT carried: the gate mints a fresh identity for the replacement.
+ * visibility. The gate mints a new identity. Storage coordinates and
+ * retirement markers belong to the old row.
  */
+type RetagFields = Omit<
+  Memory,
+  "ts" | "file" | "index" | "superseded_by" | "reason"
+>;
+
 function reTagged(row: Memory, tags: string[]) {
   return {
     type: row.type,
     scope: row.scope,
     content: row.content,
-    ...(row.issue ? { issue: row.issue } : {}),
-    ...(row.kw ? { kw: row.kw } : {}),
-    ...(row.ref ? { ref: row.ref } : {}),
-    ...(row.claim ? { claim: row.claim } : {}),
-    ...(row.klass ? { klass: row.klass } : {}),
-    ...(row.original ? { original: row.original } : {}),
+    issue: row.issue,
+    kw: row.kw,
+    files: row.files,
+    verify: row.verify,
+    ref: row.ref,
+    claim: row.claim,
+    klass: row.klass,
+    original: row.original,
     status: row.status ?? "settled",
     repo: row.repo ?? "global",
     repoPath: row.repo ? row.repoPath : undefined,
     tags,
-  };
+  } satisfies Record<keyof RetagFields, unknown>;
 }
 
 /**
@@ -123,11 +139,39 @@ export async function retagQuarantinedRows(
   for (const row of hits.slice(0, MAX_RETAGS_PER_RUN)) {
     const tagged = quarantineCandidate(row);
     const durable: string[] = [];
-    const outcome = await runWriteGate(reTagged(row, tagged.tags ?? []), {
+    // A certificate-backed row earns its marker again at render time. If
+    // append rejects a missing certificate, no stale marker can survive.
+    const tags = tagged.tags ?? [];
+    const replacement = reTagged(
+      row,
+      row.verify ? tags.filter((tag) => tag !== CODE_CHECKED_TAG) : tags,
+    );
+    // Compare against what append can store, including on a retry while a
+    // certificate is unavailable. Append still validates at the write boundary.
+    const conflict = normalizeConflictFields(replacement);
+    const stored = {
+      ...replacement,
+      kw: normalizeKeywords(replacement.kw),
+      files: normalizeFiles(replacement.files),
+      verify: normalizeVerify(replacement.verify),
+      original: normalizeOriginal(replacement.original),
+      ref: conflict.ref,
+      claim: conflict.claim,
+      klass: conflict.klass,
+    };
+    const outcome = await runWriteGate(replacement, {
       ...ctx,
       supersedesTs: row.ts,
+      isRetagTwin: (other) =>
+        isActive(other) &&
+        isDeepStrictEqual(reTagged(other, other.tags ?? []), stored),
       durable,
     });
+    // The gate can retire stale rows even when it blocks this write.
+    // The explicit retirement below is part of the repair itself.
+    for (const ts of durable)
+      if (ts !== row.ts && !out.collateral.includes(ts))
+        out.collateral.push(ts);
     if (outcome.action !== "promoted" && outcome.action !== "collapsed") {
       // Blocked: the untagged row stays exactly as it was, and the operator
       // has to hear that rather than read a clean repair.
@@ -139,10 +183,8 @@ export async function retagQuarantinedRows(
     //     twin from an earlier interrupted repair is already durable, and the
     //     only missing step is retiring the original. Refusing to act on the
     //     collapse left the row unquarantined forever (retagged=0, blocked=1
-    //     on every retry). The collapse survivor IS the twin: the re-tagged
-    //     candidate differs from the original only by tags, and the
-    //     supersedesTs carve-out keeps the original from matching as its own
-    //     duplicate, so an exact-content match is the prior replacement.
+    //     on every retry). The gate checks the replacement fields as well
+    //     as the prose before treating a previous copy as complete.
     // (b) markSuperseded can REJECT (lock contention), not just return false.
     //     The twin is durable either way, so the failure lands in `partial`
     //     with its reason instead of escaping as if nothing was written —
@@ -155,24 +197,18 @@ export async function retagQuarantinedRows(
     }
     let retired = false;
     try {
-      retired = await markSuperseded(
-        row.ts,
-        {
-          superseded_by: successor,
-          reason: "init",
-          symbol: row.ts,
-          from: row.ts,
-          to: successor,
-        },
-        durable,
-      );
+      retired = await markSuperseded(row.ts, {
+        superseded_by: successor,
+        reason: "init",
+        symbol: row.ts,
+        from: row.ts,
+        to: successor,
+      });
     } catch (err) {
       out.failures.push(
         `${row.ts}: ${err instanceof Error && err.message ? err.message : String(err)}`,
       );
     }
-    for (const ts of durable)
-      if (!out.collateral.includes(ts)) out.collateral.push(ts);
     if (!retired) {
       // The replacement IS durable. Name which half did not land, in the shape
       // memory_update uses, instead of counting a clean re-tag.

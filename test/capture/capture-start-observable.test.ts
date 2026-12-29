@@ -29,7 +29,7 @@
 // full coverage. The band has a name from the other side: `auto_capture_seen`,
 // the arrival receipt at the dispatch head, makes the same stretch "arrived,
 // never started", pinned in `test/capture/capture-arrival-receipt.test.ts`.
-import { afterEach, beforeEach, expect, test } from "bun:test";
+import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
 import {
   chmodSync,
   existsSync,
@@ -39,20 +39,23 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { evidenceDir } from "../../src/core/config/paths.ts";
 import { resetState } from "../../src/core/state.ts";
+import * as time from "../../src/core/time.ts";
 import { setRepoScope } from "../../src/identity/repokey.ts";
 import { resetCaptureCooldowns } from "../../src/index.ts";
-import { evidenceDir } from "../../src/core/config/paths.ts";
-import { dateStr } from "../../src/core/time.ts";
 import { captureHealth } from "../../src/status/metrics.ts";
 import { captureLines } from "../../src/status/report.ts";
+import * as evidence from "../../src/telemetry/record.ts";
 import {
   captureEvidenceContext,
+  droppedEvidenceWrites,
   recordSync,
 } from "../../src/telemetry/record.ts";
 import { type LoadedPlugin, loadPlugin } from "../harness.ts";
-import { readEvidenceLog, sleep } from "../helpers/logfmt.ts";
+import { readEvidenceLog } from "../helpers/logfmt.ts";
 import { removeStore } from "../helpers/remove-store.ts";
+import { waitFor } from "../helpers/wait-for.ts";
 
 let root: string;
 let plugin: LoadedPlugin | undefined;
@@ -78,17 +81,9 @@ afterEach(async () => {
   removeStore(root);
 });
 
-async function waitFor(cond: () => boolean, timeoutMs = 10_000): Promise<void> {
-  const start = Date.now();
-  while (!cond()) {
-    if (Date.now() - start > timeoutMs) throw new Error("waitFor timed out");
-    await sleep(5);
-  }
-}
-
 /** The raw evidence lines, as `captureHealth` reads them. */
 function rawLines(): string[] {
-  const file = join(evidenceDir(), `${dateStr()}.logfmt`);
+  const file = join(evidenceDir(), `${time.dateStr()}.logfmt`);
   return existsSync(file)
     ? readFileSync(file, "utf8")
         .split("\n")
@@ -225,6 +220,14 @@ test("a cut outranks a later dispose from another instance", () => {
   expect(rendered).not.toContain("NEVER FIRED");
 });
 
+// Keep evidence on one day across UTC midnight. Explicit dates and the
+// real clock used by the watchdog keep their usual behavior.
+function pinEvidenceDay() {
+  const day = new Date();
+  const format = time.dateStr;
+  return spyOn(time, "dateStr").mockImplementation((d = day) => format(d));
+}
+
 test("an unwritable evidence log does not stop the capture model call", async () => {
   const loaded = await loadPlugin(root, {
     autoCapture: true,
@@ -232,35 +235,72 @@ test("an unwritable evidence log does not stop the capture model call", async ()
   });
   plugin = loaded;
   const sid = "ses-ro";
-  // The receipt is the first write after plugin_load. Make it fail: the evidence
-  // file exists and is set read-only, so the synchronous append throws EACCES
-  // before the model call. The pass must still reach generate.text — an
-  // observability write cannot be allowed to cancel the capture it reports.
-  const file = join(evidenceDir(), `${dateStr()}.logfmt`);
-  await waitFor(() => existsSync(file), 3000);
-  chmodSync(file, 0o400);
   const park = parked();
+  loaded.capture.context.messages = thickMessages();
+  loaded.capture.generate.park = park.promise;
+  loaded.capture.generate.response = "[]";
+  await waitFor(() => loaded.capture.events.waiting === 2, {
+    message: "both listeners ready for ses-ro",
+  });
+  const date = pinEvidenceDay();
+  // Arrival and inference also write to the log. Inspect the real start
+  // write synchronously before the next event replaces the drop receipt.
+  const starts: {
+    session: string | undefined;
+    calls: number;
+    increment: number;
+    lastEvent?: string;
+    error?: string;
+  }[] = [];
+  const write = evidence.recordSyncBestEffort;
+  const observer = spyOn(evidence, "recordSyncBestEffort").mockImplementation(
+    (...args: Parameters<typeof write>) => {
+      if (args[0] !== "auto_capture_start") return write(...args);
+      const before = droppedEvidenceWrites()?.dropped ?? 0;
+      write(...args);
+      const lost = droppedEvidenceWrites();
+      starts.push({
+        session: args[3],
+        calls: loaded.capture.generate.calls.length,
+        increment: (lost?.dropped ?? 0) - before,
+        lastEvent: lost?.lastEvent,
+        error: lost?.lastError,
+      });
+    },
+  );
+  const file = join(evidenceDir(), `${time.dateStr()}.logfmt`);
+  let readOnly = false;
   try {
-    loaded.capture.context.messages = thickMessages();
-    loaded.capture.generate.park = park.promise;
-    loaded.capture.generate.response = "[]";
-    await waitFor(() => loaded.capture.events.subscribeCalls === 2);
+    recordSync("baseline", {});
+    expect(droppedEvidenceWrites()).toBeNull();
+    chmodSync(file, 0o400);
+    readOnly = true;
     loaded.capture.events.push({
       type: "session.execution.succeeded",
       data: { sessionID: sid },
     });
-    let reached = false;
-    try {
-      await waitFor(() => loaded.capture.generate.calls.length === 1, 3000);
-      reached = true;
-    } catch {
-      reached = false;
-    }
-    expect(reached).toBe(true);
+    await waitFor(() => loaded.capture.generate.calls.length === 1, {
+      message: "ses-ro model call after the dropped start",
+    });
+    expect(starts).toEqual([
+      {
+        session: sid,
+        calls: 0,
+        increment: 1,
+        lastEvent: "auto_capture_start",
+        error: expect.stringMatching(/EACCES|EPERM/),
+      },
+    ]);
+    expect(loaded.capture.context.calls).toEqual([sid]);
   } finally {
-    chmodSync(file, 0o600);
+    observer.mockRestore();
+    date.mockRestore();
     park.release();
+    if (readOnly) chmodSync(file, 0o600);
   }
+  await waitFor(() => loaded.capture.events.waiting === 2, {
+    message: "both listeners finished ses-ro",
+  });
 });
 
 test("every line a pass writes names that pass", async () => {
@@ -279,26 +319,40 @@ test("every line a pass writes names that pass", async () => {
     },
   ]);
   await waitFor(() => loaded.capture.events.subscribeCalls === 2);
-  const passes: string[] = [];
-  for (const sid of ["ses-one", "ses-two"]) {
-    loaded.capture.events.push({
-      type: "session.execution.succeeded",
-      data: { sessionID: sid },
-    });
-    const own = () =>
-      readEvidenceLog().filter((l) => l.sid === sid || l.session === sid);
-    await waitFor(() => own().some((l) => l.ev === "auto_capture_finish"));
-    // The arrival line comes before the pass exists.
-    const lines = own().filter((l) => l.ev !== "auto_capture_seen");
-    const events = lines.map((l) => l.ev);
-    // The write gate logs its own lines.
-    for (const ev of ["auto_capture_start", "gate_start", "capture_lag"])
-      expect(events).toContain(ev);
-    const ids = new Set(lines.map((l) => String(l.pass)));
-    expect([...ids]).toEqual([expect.stringMatching(/^[0-9a-f-]{36}$/)]);
-    passes.push(...ids);
+  const date = pinEvidenceDay();
+  try {
+    const passes: string[] = [];
+    for (const sid of ["ses-one", "ses-two"]) {
+      loaded.capture.events.push({
+        type: "session.execution.succeeded",
+        data: { sessionID: sid },
+      });
+      // Seeing a finish prefix does not guarantee the pass field is readable.
+      await waitFor(() => loaded.capture.events.waiting === 2, {
+        message: `both listeners finished ${sid}`,
+      });
+      // The arrival line comes before the pass exists.
+      const lines = readEvidenceLog().filter(
+        (l) =>
+          (l.sid === sid || l.session === sid) && l.ev !== "auto_capture_seen",
+      );
+      const events = lines.map((l) => l.ev);
+      // The write gate logs its own lines.
+      for (const ev of [
+        "auto_capture_start",
+        "gate_start",
+        "capture_lag",
+        "auto_capture_finish",
+      ])
+        expect(events).toContain(ev);
+      const ids = new Set(lines.map((l) => String(l.pass)));
+      expect([...ids]).toEqual([expect.stringMatching(/^[0-9a-f-]{36}$/)]);
+      passes.push(...ids);
+    }
+    expect(new Set(passes).size).toBe(2);
+  } finally {
+    date.mockRestore();
   }
-  expect(new Set(passes).size).toBe(2);
 });
 
 test("a pass refused before it starts does not hide an earlier cut", async () => {

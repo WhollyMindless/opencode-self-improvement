@@ -239,7 +239,7 @@ function render() {
       ? `<button class="btn warn" data-action="unblock" data-ts="${esc(m.ts)}" title="Restore this memory to the read paths">unblock</button>`
       : kind === "deleted"
         ? `<button class="btn warn" data-action="restore-deleted" data-ts="${esc(m.ts)}" data-type="${esc(m.type)}" data-scope="${esc(m.scope)}" data-content="${esc(m.content)}" data-repo="${esc(m.repo ?? "")}" data-repo-path="${esc(m.repoPath ?? "")}" title="Re-add this deleted entry to memory">restore</button>`
-        : `<button class="btn" data-action="edit" data-ts="${esc(m.ts)}" title="Edit: snapshot, supersede this entry, append the replacement">edit</button>
+        : `${typeof m.superseded_by === "string" ? "" : `<button class="btn" data-action="edit" data-ts="${esc(m.ts)}" title="Edit: snapshot, append the replacement, supersede this entry">edit</button>`}
            <button class="btn danger" data-action="delete" data-ts="${esc(m.ts)}" title="Delete: snapshot the file, then remove this entry (audited)">delete</button>
            <button class="btn danger" data-action="block" data-ts="${esc(m.ts)}" title="Block (poison): keep on disk but hide from recall/inject">block</button>
            ${m.quarantined && !m.superseded_by ? `<button class="btn warn" data-action="release-quarantine" data-ts="${esc(m.ts)}" title="Approve this content for recall and injection">release quarantine</button>` : ""}`;

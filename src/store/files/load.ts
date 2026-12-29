@@ -1,4 +1,3 @@
-// load — split from src/memory.ts. Declaration bodies are unchanged.
 // Durable memory store engine. Reproduces the opencode-memory logfmt format
 // (MIT, github.com/shuans/opencode-memory; license retained under
 // vendor/opencode-memory/LICENSE) and extends it with the fields the write-gate

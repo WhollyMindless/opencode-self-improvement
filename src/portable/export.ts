@@ -1,7 +1,6 @@
-// export — split from src/portable.ts. Declaration bodies are unchanged.
 // Portability: JSONL export/import of the durable store, plus the
 // stale-open-thread query that backs memory_decay. Import NEVER writes: every
-// row flows through the caller-provided gate callback (index.ts wires it to
+// row flows through the caller-provided gate callback (src/tools/import.ts wires it to
 // runWriteGate), so moving memories between machines cannot bypass the 4-gate
 // moat. Decay is supersede-not-delete and snapshot-first, mirroring prune.
 import { constants } from "node:fs";
@@ -18,6 +17,7 @@ import { loadAll } from "../store/files/load.ts";
 import { redactSecrets } from "../store/secrets.ts";
 import { isActive } from "../store/model/predicates.ts";
 import { isVisibleTo, readerFromSid } from "../store/model/visibility.ts";
+import { fileOwner, portableFiles } from "./files.ts";
 
 // --- export -------------------------------------------------------------------
 
@@ -27,7 +27,8 @@ import { isVisibleTo, readerFromSid } from "../store/model/visibility.ts";
 // gate, so it must not be granted by an attacker-chosen field in a
 // hand-written JSONL. The header is friction, not a boundary (anyone can
 // paste one); the real defense against planted content is the injection
-// framing + provenance in inject.ts and the write gates.
+// frame in src/inject/budget.ts, the provenance marker in src/inject/format.ts
+// and the write gates.
 export const EXPORT_HEADER = "opencode-self-improvement";
 
 export const EXPORT_VERSION = 1;
@@ -134,7 +135,8 @@ export async function writeExport(
 }
 
 // Write the ACTIVE store as JSONL — a header line followed by one JSON object
-// per line carrying {ts,type,scope,content,status,tags,issue}. Superseded rows
+// per line carrying {ts,type,scope,content,status,tags,kw,files,issue,repo,repoPath}.
+// Superseded rows
 // are not exported: the export is the live store, and history stays auditable
 // where it lives (the original logfmt files + snapshots). The header is always
 // written, even for an empty store, so "has header" is a format invariant.
@@ -152,6 +154,8 @@ export async function exportMemories(
 ): Promise<ExportResult> {
   const path = await resolveExportTarget(opts.file);
   const reader = readerFromSid(opts.sessionID);
+  const ownsFiles =
+    reader.kind === "repo" ? fileOwner(reader.scope) : undefined;
   let mems = (await loadAll())
     .filter(isActive)
     .filter((m) => isVisibleTo(m, reader));
@@ -166,7 +170,7 @@ export async function exportMemories(
   // stored before the write-side redaction existed. Redaction is
   // applied to the value being serialised, never to the row: export stays a
   // read path, and the store remains the byte-of-record for memory_undo.
-  // extends the same rule to the metadata fields: `scope`, `tags` and `kw`
+  // Redact the metadata fields too: `scope`, `tags` and `kw`
   // are free prose a row can carry, and a legacy or hand-edited row can hold a
   // credential in them even though new writes refuse it. `repo`/`repoPath` stay
   // as stored — they are derived stamps, not prose, and rewriting them would
@@ -180,6 +184,12 @@ export async function exportMemories(
       status: m.status,
       tags: m.tags?.map(redactSecrets),
       kw: m.kw?.map(redactSecrets),
+      files:
+        m.repo &&
+        m.repo !== "global" &&
+        (reader.kind === "admin" || ownsFiles?.(m.repo, m.repoPath))
+          ? portableFiles(m.files)
+          : undefined,
       issue: m.issue === undefined ? m.issue : redactSecrets(m.issue),
       // Origin stamps ride along so a same-repo machine hop can retain them.
       // Import validates them against its current repo before promotion.
@@ -210,7 +220,7 @@ export async function exportMemories(
 // Recognize the export header line (see EXPORT_HEADER). A version NEWER than
 // we understand does NOT grant the frontier exemption — we cannot know what
 // its writer meant (fail closed).
-export function exportHeader(line: string): { version: number } | null {
+export function exportHeader(line: string): { version?: number } | null {
   let row: unknown;
   try {
     row = JSON.parse(line);
@@ -220,5 +230,5 @@ export function exportHeader(line: string): { version: number } | null {
   if (!row || typeof row !== "object" || Array.isArray(row)) return null;
   const r = row as Record<string, unknown>;
   if (r._export !== EXPORT_HEADER) return null;
-  return { version: typeof r.version === "number" ? r.version : 1 };
+  return typeof r.version === "number" ? { version: r.version } : {};
 }

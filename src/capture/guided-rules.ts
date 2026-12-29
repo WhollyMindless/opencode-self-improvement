@@ -1,8 +1,7 @@
-// guided-rules — deterministic guided-candidate pre-pass (POC, FINDINGS
-// 2026-11-08 §4). Plugin option `captureGuidedRules`, default OFF.
+// The deterministic guided-candidate pass runs only when captureGuidedRules
+// is enabled. The default is off.
 //
-// Mystery 2's last stochastic link is capture EMISSION: the capture model
-// flagged the user-stated fact guided in 5 of 7 runs (attr + ARM F). The
+// A model can omit a user-stated rule or fail to flag it as guided. The
 // field's convergent fix is "LLM proposes, rules dispose" (arXiv 2604.27906
 // schema-grounded memory; neuro-symbolic extraction, Nat. Comm. Med. 2025;
 // MEDIQA-SYNUR 2026 exact-evidence grounding): decide WHAT must be guided

@@ -1,5 +1,3 @@
-// format — split from src/status.ts. Declaration bodies are unchanged.
-
 import { type Measured, type StatusPayload } from "./payload.ts";
 
 /** Human byte count, base 1024, one decimal above a kilobyte. */
