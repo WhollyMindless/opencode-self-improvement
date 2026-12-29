@@ -116,7 +116,11 @@ describe("ledger attestation", () => {
       guided: true,
       original: "The sales tax rate is 8.25 percent.",
     };
-    const rows = withholdUngroundedGuidance([refused, kept], "bun test");
+    const rows = withholdUngroundedGuidance(
+      [refused, kept],
+      "bun test",
+      kept.original,
+    );
     expect(rows).toBe(1);
     expect(refused.guided).toBe(false);
     expect(refused.original).toBeUndefined();
@@ -130,10 +134,11 @@ describe("ledger attestation", () => {
     expect(kept.original).toBe("The sales tax rate is 8.25 percent.");
   });
   test("junk input yields no refusals", () => {
-    expect(withholdUngroundedGuidance([], "")).toBe(0);
+    expect(withholdUngroundedGuidance([], "", "")).toBe(0);
     expect(
       withholdUngroundedGuidance(
         [{ type: "context", scope: "a", content: "x", kw: [null as never] }],
+        "",
         "",
       ),
     ).toBe(0);

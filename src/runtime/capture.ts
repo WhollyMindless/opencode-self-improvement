@@ -1192,8 +1192,8 @@ export function configureAutoCapture(
         // Scan only structured user turns so assistant output cannot supply a
         // quote. An assistant can quote a line beginning with `user:`, so
         // matching that prefix in rendered text cannot prove authorship.
+        const ruleUserText = redactSecrets(userTurns);
         if (guidedRules) {
-          const ruleUserText = redactSecrets(userTurns);
           if (!ruleUserText.trim()) {
             // No user turn in what was mined (a seeded transcript with no message
             // array, or a session that has only said nothing). Fail closed: with
@@ -1257,7 +1257,7 @@ export function configureAutoCapture(
           // drops the field, never the row: the distilled prose still
           // deserved storage, it just cannot be vouched for as the user's
           // own words.
-          const quoteHay = redactSecrets(userTurns).replace(/\s+/g, " ");
+          const quoteHay = ruleUserText.replace(/\s+/g, " ");
           for (const c of candidates) {
             if (
               c.original !== undefined &&
@@ -1277,6 +1277,7 @@ export function configureAutoCapture(
         const echoes = withholdUngroundedGuidance(
           candidates,
           ledgerText(session(sid).calls),
+          ruleUserText,
         );
         if (echoes)
           await recordBestEffort(

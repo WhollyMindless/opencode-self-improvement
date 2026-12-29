@@ -31,6 +31,16 @@ For numeric constants, `0.5` and `50%` agree. String versions like `"1.1"` and
 `"1.10"` remain distinct. A missing claim or an unexplained unit difference
 like `50` versus `50 minutes` also warrants a question when specs compete.
 
+## Evidence for a captured requirement
+
+For a new specification, capture checks the symbol and value against a
+direct statement in the user's turns. A saved quote must also support the
+claim. A number in a test failure or an assistant summary is insufficient.
+For example, “Set TAX_RATE to 8.25%” can support `0.0825`. “Fix the failing
+tax test” cannot. Indirect wording and conflicting declarations may lose
+guidance priority. The ordinary capture checks still apply to the prose.
+This check does not reclassify existing rows.
+
 ## What the check will read
 
 One thing: a unique top-level `const` with a literal value. Comments, string
