@@ -6,7 +6,7 @@ const PATH =
   /(?<!\S)(["'`])([^"'`\r\n]+)\1|(?:file:\/\/\/|\*\*[\\/])?(?:[a-z]:(?=[\\/]))?[\p{L}\p{N}_.\\/+$@#()[\]-]+/giu;
 
 const REFERENCE =
-  /(?:file:\/\/\/|\*\*[\\/])?(?:[a-z]:(?=[\\/]))?[\p{L}\p{N}_.\\/+$@[\]-]+/giu;
+  /(?:file:\/\/\/|\*\*[\\/])?(?:[a-z]:(?=[\\/]))?(?:[\p{L}\p{N}_.\\/+$@[\]-]|\([^()\\/\s]+\)(?=[\\/]))+/giu;
 
 function normalize(path: string): string {
   const normalized = path
@@ -45,13 +45,18 @@ export function fileQuery(query: string, rows: readonly Memory[]) {
   } else {
     for (const [match, , quoted] of trimmed.matchAll(PATH)) {
       const raw = quoted ?? match;
-      // Keep the path intact when the checkout prefix differs. Splitting a
-      // quoted directory or route group can turn a fragment into a false hit.
-      const grouped = /[\\/]\([^()\\/]+\)[\\/]/.test(raw);
+      // Quotes also wrap commands. Keep a spaced path intact only when
+      // the stored key agrees across a complete directory boundary.
+      const normalized = normalize(raw);
       const spaced =
-        quoted && /\s/.test(raw) && /^(?:file:\/\/|[a-z]:)?[\\/]/i.test(raw);
+        quoted &&
+        /\s/.test(raw) &&
+        [...literal].some(
+          (key) =>
+            normalized.endsWith("/" + key) || key.endsWith("/" + normalized),
+        );
       const tokens =
-        grouped || spaced || literal.has(normalize(raw))
+        spaced || literal.has(normalized)
           ? [raw]
           : (raw.match(REFERENCE) ?? []);
       for (const token of tokens) {

@@ -352,6 +352,20 @@ test("deduplication still prefers the newest copy for the same file", async () =
   expect(result).not.toContain("primary");
 });
 
+test.each([
+  "`/review src/pricing.ts`",
+  '"/usr/bin/env bun test src/pricing.ts"',
+  '"/repo/src/pricing.ts is missing"',
+  "run `bun test src/pricing.ts app/(group)/page.tsx`",
+])("quoted command retains individual file arguments in %s", async (query) => {
+  expect(await recall(["src/pricing.ts"], query)).toContain(content);
+});
+
+test("a dotted prose identifier may have a stopword stem", async () => {
+  const hit = "run.sh starts development";
+  expect(await recallRows([{ content: hit }], "run.sh")).toContain(hit);
+});
+
 test("short dotted identifiers in prose stay searchable as a single concept", async () => {
   const hit = "db.ts controls database initialization";
   const result = await recallRows(
@@ -363,6 +377,16 @@ test("short dotted identifiers in prose stay searchable as a single concept", as
 });
 
 test.each([
+  [
+    'read "repo/work tree/src/pricing.ts"',
+    "work tree/src/pricing.ts",
+    "tree/src/pricing.ts",
+  ],
+  [
+    "(see app/(group)/page.tsx)",
+    "app/(group)/page.tsx",
+    "app/(other)/page.tsx",
+  ],
   [
     "/repo/app/(group)/page.tsx",
     "app/(group)/page.tsx",

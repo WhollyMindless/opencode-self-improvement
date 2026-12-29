@@ -80,11 +80,12 @@ export function queryConcepts(query: string): string[] {
 function literalConcepts(query: string): string[] {
   const out: string[] = [];
   for (const id of queryIdentifiers(query.toLowerCase())) {
-    const pieces = id.split(WORD);
-    // db.ts has no word above the length floor. Keep its whole token
+    const pieces = id
+      .split(WORD)
+      .filter((w) => w.length > 2 && !QUERY_STOPWORDS.has(w));
+    // db.ts and run.sh have no eligible words. Keep the whole token
     // without giving Node.js a second vote for the same concept.
-    if (id.includes(".") && !pieces.some((w) => w.length > 2))
-      pieces.push(...words(id));
+    if (id.includes(".") && !pieces.length) pieces.push(...words(id));
     for (const w of pieces)
       if (w.length > 2 && !QUERY_STOPWORDS.has(w) && !out.includes(w))
         out.push(w);

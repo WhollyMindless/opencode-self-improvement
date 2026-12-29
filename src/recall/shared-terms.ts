@@ -11,7 +11,7 @@ export function sharedTerms(query: string, m: Memory, cap = 8): string[] {
     if (
       path.length > 2 &&
       path.includes("/") &&
-      /^@?[\p{L}\p{N}_.+/\[\]-]+$/u.test(path)
+      /^(?:[a-z]:\/|@)?[\p{L}\p{N}_.+/$ ()\[\]-]+$/u.test(path)
     )
       for (const key of m.files)
         if (key.toLowerCase().replaceAll("\\", "/") === path) return [path];

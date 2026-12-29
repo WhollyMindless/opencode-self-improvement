@@ -199,6 +199,9 @@ describe("memory_consolidate tool", () => {
     "full camelCase",
     "full sibling",
     "full Windows",
+    "full drive",
+    "full route",
+    "full space",
     "brackets",
     "package",
   ])(
@@ -222,11 +225,19 @@ describe("memory_consolidate tool", () => {
         new Map([
           ["full camelCase", "src/buildBox.ts"],
           ["full Windows", "src\\hematite.ts"],
+          ["full drive", "C:\\src\\hematite.ts"],
+          ["full route", "app/(group)/page.tsx"],
+          ["full space", "work tree/hematite.ts"],
           ["brackets", "pages/[id].tsx"],
           ["package", "@types/widget.ts"],
         ]).get(scenario) ?? "src/hematite.ts";
       const full = scenario.startsWith("full");
-      const suffix = full ? " for hematite" : "";
+      const suffix =
+        scenario === "full route"
+          ? " for group page"
+          : full
+            ? " for hematite"
+            : "";
       const now = Date.now();
       try {
         setSystemTime(now);
