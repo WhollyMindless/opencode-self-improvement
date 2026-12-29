@@ -15,7 +15,14 @@
 //   default store), never by a path re-derived through the resolver, so a root
 //   the resolver refuses still has a readable receipt. One store's broken log
 //   is not another store's.
-import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
+import {
+  afterEach,
+  beforeEach,
+  expect,
+  setSystemTime,
+  spyOn,
+  test,
+} from "bun:test";
 import { spawnSync } from "node:child_process";
 import {
   chmodSync,
@@ -26,13 +33,15 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { resetState } from "../../src/core/state.ts";
-import { setRepoScope } from "../../src/identity/repokey.ts";
-import { resetCaptureCooldowns } from "../../src/index.ts";
+import { basename, join } from "node:path";
 import { evidenceDir, memoryRootKey } from "../../src/core/config/paths.ts";
 import { guarded } from "../../src/core/hooks.ts";
+import { resetState } from "../../src/core/state.ts";
 import { dateStr } from "../../src/core/time.ts";
+import { setRepoScope } from "../../src/identity/repokey.ts";
+import { resetCaptureCooldowns } from "../../src/index.ts";
+import { evidenceWriteLines } from "../../src/status/report.ts";
+import * as evidence from "../../src/telemetry/record.ts";
 import {
   droppedEvidenceWrites,
   record,
@@ -42,10 +51,10 @@ import {
   recordSyncBestEffort,
   safeErrorMessage,
 } from "../../src/telemetry/record.ts";
-import { evidenceWriteLines } from "../../src/status/report.ts";
 import { type LoadedPlugin, loadPlugin } from "../harness.ts";
 import { readEvidenceLog, sleep } from "../helpers/logfmt.ts";
 import { removeStore } from "../helpers/remove-store.ts";
+import { checkpoint } from "../simulator/control.ts";
 
 let root: string;
 let plugin: LoadedPlugin | undefined;
@@ -77,18 +86,6 @@ async function waitFor(cond: () => boolean, timeoutMs = 10_000): Promise<void> {
     if (Date.now() - start > timeoutMs) throw new Error("waitFor timed out");
     await sleep(5);
   }
-}
-
-async function settles(
-  cond: () => boolean,
-  timeoutMs = 3000,
-): Promise<boolean> {
-  const start = Date.now();
-  while (!cond()) {
-    if (Date.now() - start > timeoutMs) return false;
-    await sleep(5);
-  }
-  return true;
 }
 
 /** The day file, created by a first successful write and then made unwritable. */
@@ -336,22 +333,47 @@ test("memory_status reports dropped evidence writes after a broken log", async (
   ];
   loaded.capture.generate.response = "[]";
   await waitFor(() => loaded.capture.events.subscribeCalls === 2);
-  const file = join(evidenceDir(), `${dateStr()}.logfmt`);
-  await waitFor(() => existsSync(file), 3000);
-  chmodSync(file, 0o400);
+  // Keep the pass on the same UTC day as the read-only log. The
+  // checkpoint uses a real timer, independent of the fixture date.
+  const sid = "ses-broken";
+  const finished = Promise.withResolvers<{ reason: unknown; before: number }>();
+  const write = evidence.recordBestEffort;
+  const observer = spyOn(evidence, "recordBestEffort").mockImplementation(
+    async (...args: Parameters<typeof write>) => {
+      const [event, fields] = args;
+      if (event !== "auto_capture_finish" || fields?.session !== sid)
+        return write(...args);
+      const before = droppedEvidenceWrites()?.dropped ?? 0;
+      await write(...args);
+      finished.resolve({ reason: fields.reason, before });
+    },
+  );
+  let file: string | undefined;
   try {
+    setSystemTime(new Date());
+    file = await unwritableDayFile();
     loaded.capture.events.push({
       type: "session.execution.succeeded",
-      data: { sessionID: "ses-broken" },
+      data: { sessionID: sid },
     });
-    await waitFor(() => loaded.capture.generate.calls.length === 1);
-    // Give the pass time to reach the receipt that fails after the model call.
-    await settles(() => (droppedEvidenceWrites()?.dropped ?? 0) >= 1);
+    const { reason, before } = await checkpoint(
+      "auto_capture_finish for ses-broken with a read-only log",
+      finished.promise,
+    );
+    expect(reason).toBe("completed");
+    expect(loaded.capture.generate.calls).toHaveLength(1);
+    const lost = droppedEvidenceWrites();
+    expect(lost?.dropped).toBe(before + 1);
+    expect(lost?.lastEvent).toBe("auto_capture_finish");
     const report = await loaded.tools.memory_status!.execute({});
-    expect(report.content).toContain("evidence writes dropped:");
+    expect(report.content).toContain(
+      `evidence writes dropped: ${lost?.dropped} by this process (last auto_capture_finish:`,
+    );
     expect(report.content).toContain("capture kept running");
   } finally {
-    chmodSync(file, 0o600);
+    observer.mockRestore();
+    setSystemTime();
+    if (file) chmodSync(file, 0o600);
   }
 });
 
@@ -409,7 +431,8 @@ test("a relative store root is refused before it writes into a checkout", () => 
 test("the drop receipt stays readable while the store root is refused", () => {
   const previousDir = process.env.OPENCODE_MEMORY_DIR;
   try {
-    process.env.OPENCODE_MEMORY_DIR = "relative-store";
+    // Drop counts persist by raw root across same-process repeats.
+    process.env.OPENCODE_MEMORY_DIR = `relative-${basename(root)}`;
     expect(() => recordSyncBestEffort("capture_cost", {})).not.toThrow();
     expect(() => recordSyncBestEffort("auto_capture_start", {})).not.toThrow();
     const lost = droppedEvidenceWrites();
@@ -431,7 +454,7 @@ test("the drop receipt stays readable while the store root is refused", () => {
 test("the drop receipt keeps the fix instruction for a long refused value", () => {
   const previousDir = process.env.OPENCODE_MEMORY_DIR;
   try {
-    process.env.OPENCODE_MEMORY_DIR = `relative-${"y".repeat(300)}`;
+    process.env.OPENCODE_MEMORY_DIR = `relative-${basename(root)}-${"y".repeat(300)}`;
     expect(() => recordSyncBestEffort("auto_capture_start", {})).not.toThrow();
     const lost = droppedEvidenceWrites();
     expect(lost?.dropped).toBe(1);
@@ -475,7 +498,7 @@ test("re-spelling the store root starts a new drop bucket and does not move the 
     expect(droppedEvidenceWrites()).toBeNull();
 
     // And a refused value's losses never report against another root's bucket.
-    process.env.OPENCODE_MEMORY_DIR = "refused-relative-spelling-probe";
+    process.env.OPENCODE_MEMORY_DIR = `refused-relative-${basename(root)}`;
     expect(() => recordSyncBestEffort("auto_capture_start", {})).not.toThrow();
     expect(droppedEvidenceWrites()?.dropped).toBe(1);
     process.env.OPENCODE_MEMORY_DIR = blocked;
