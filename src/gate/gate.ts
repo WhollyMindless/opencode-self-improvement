@@ -143,6 +143,8 @@ export interface GateContext {
   // excludes it from rivalry: the update IS the sanctioned supersession, so it
   // must never be blocked as a conflict with the row it is about to supersede.
   supersedesTs?: string;
+  // Init can reuse a previous repair only when its metadata survived.
+  isRetagTwin?: (row: Memory) => boolean;
   // Optional caller-owned ledger: GATE-2's drift/canonical
   // supersessions append the ts values they made durable HERE, immediately
   // after the batch publish and BEFORE their audit lines — so a failed audit
@@ -824,8 +826,16 @@ export async function runWriteGate(
   const active = scopeMems.filter((m) => !m.superseded_by);
   // Exact duplicates are detected against the full scope (a drift-superseded
   // twin still collapses), but overlap/merge only considers live entries.
+  // A partial copy with identical prose is neither a completed repair nor
+  // a competing rewording. Keep it visible to all other gate checks.
+  const comparable = (m: Memory) =>
+    !ctx.isRetagTwin ||
+    m.type !== candidate.type ||
+    m.content !== candidate.content ||
+    ctx.isRetagTwin(m);
   const exactPoll = scopeMems.filter(
-    (m) => m.superseded_by === undefined || m.reason === "drift",
+    (m) =>
+      (m.superseded_by === undefined || m.reason === "drift") && comparable(m),
   );
   // Byte-exact duplicate prose collapses (Principle 2) — with one UPDATE-only
   // carve-out: the row being replaced counts as a duplicate of the candidate
@@ -861,7 +871,8 @@ export async function runWriteGate(
   // Same-type live rows that could compete with the incoming statement; the
   // row an update replaces is never a contender.
   const live = active.filter(
-    (m) => m.type === candidate.type && m.ts !== ctx.supersedesTs,
+    (m) =>
+      m.type === candidate.type && m.ts !== ctx.supersedesTs && comparable(m),
   );
   const divergent = live.filter((m) => m.content !== candidate.content);
 
