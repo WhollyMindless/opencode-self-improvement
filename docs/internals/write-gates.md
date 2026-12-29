@@ -56,8 +56,10 @@ Naming a row that an earlier update already superseded reports the duplicate whe
 
 ## Recovering from a partial update
 
-Read the `PARTIAL` reply before retrying. If the replacement is on disk and the old row was retired, a missing `write_promoted` audit entry does not require another write.
+Read the `PARTIAL` reply before retrying. If the replacement is on disk and the old row was retired, the correction was saved. A missing `write_promoted` entry can also mean the gate failed while retiring other conflicting rows. Check for stale values even when the named row was retired.
 
-If retirement failed or another writer changed the target, check current memories with `memory_recall` and available history with `memory_evidence`. A retry looks up the target again. It can finish a pending retirement, but it can also find no match if another writer retired the row in favor of a different successor. Check any other retirements listed in the reply even if no replacement was written.
+Use `memory_recall` with the same scope and type. Omit the search query to avoid grouping similar results and raise `limit` if needed. Check any other retirements listed in the reply, even if no replacement was written. `memory_evidence` can help trace events, but its history may be incomplete.
 
-To correct the text again, verify the current row and pass its exact ID to `memory_update`. Use `memory_undo` only for file snapshot recovery. Merging can leave the correction active, and forcing a snapshot taken between the append and retirement can make both versions active. A restore can also affect unrelated rows in the same file.
+If the original row is still active and the correction is still intended, retry with the original ID as `query`. This can finish the retirement. Omitting `query` can select the new row instead. If another writer retired the original in favor of a different successor, retrying by the original ID can find no match.
+
+To correct the text again, verify the current row and pass its exact ID or a unique substring of its text to `memory_update`. Use `memory_undo` only for file snapshot recovery. Merging can leave the correction active, and forcing a snapshot taken between the append and retirement can make both versions active. A restore can also affect unrelated rows in the same file.

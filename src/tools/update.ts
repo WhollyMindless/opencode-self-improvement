@@ -22,9 +22,6 @@ import type { ToolRegister } from "./deps.ts";
 import { UpdateArgs, validated } from "./schema.ts";
 import { UNVERIFIED_QUOTE, userSaid } from "./user-quote.ts";
 
-const CHECK_UPDATE =
-  "Check current memories with memory_recall and the available history with memory_evidence before retrying.";
-
 export const register: ToolRegister = (editor, deps) => {
   const {
     toolIds,
@@ -34,6 +31,8 @@ export const register: ToolRegister = (editor, deps) => {
     gateContext,
     sessions,
   } = deps;
+  const checkUpdate =
+    "Use memory_recall with scope and type, without a query (raise limit if needed). Review available history with memory_evidence before retrying.";
   editor.add(
     validated(UpdateArgs, {
       name: "memory_update",
@@ -239,13 +238,15 @@ export const register: ToolRegister = (editor, deps) => {
                 const retired = target.ts;
                 // Appending, retiring the target and recording the audit can
                 // succeed independently. A retry re-resolves the target.
-                const audit =
+                // The gate also reports failed numeric conflict retirements
+                // through evidenceError, before it attempts write_promoted.
+                const followUp =
                   outcome.evidenceError !== undefined
-                    ? ` The write_promoted audit line was not recorded (${outcome.evidenceError}).`
+                    ? ` A follow-up step failed (${outcome.evidenceError}). The write_promoted audit line may be missing. Conflicting rows may still be active.`
                     : "";
-                const partial = (result: string, advice: string) => ({
+                const partial = (result: string, advice = "") => ({
                   content:
-                    `memory_update PARTIAL: replacement ${replacement} IS on disk. ${result}.${audit} ${advice}` +
+                    `memory_update PARTIAL: replacement ${replacement} IS on disk. ${result}.${followUp} ${checkUpdate}${advice}` +
                     // narrowed a single-row supersede to the day file its ts
                     // names, so a busy file now faults HERE instead of faulting
                     // somewhere in the gate's sweep. The gate may still have
@@ -270,21 +271,15 @@ export const register: ToolRegister = (editor, deps) => {
                 } catch (err) {
                   return partial(
                     `Retiring ${retired} failed: ${err instanceof Error && err.message ? err.message : String(err)}`,
-                    CHECK_UPDATE,
+                    ` If the original is still active and the change is still intended, retry with query="${retired}".`,
                   );
                 }
                 if (!retiredNow) {
                   return partial(
                     `This call did not retire ${retired}. Another writer may have chosen a different successor`,
-                    CHECK_UPDATE,
                   );
                 }
-                if (audit) {
-                  return partial(
-                    `This call retired ${retired}`,
-                    "No retry is needed to save this update.",
-                  );
-                }
+                if (followUp) return partial(`This call retired ${retired}`);
                 const written =
                   outcome.updateLine && parseLine(outcome.updateLine);
                 const successor = written && toMemory(written, "", 0);
@@ -448,13 +443,13 @@ export const register: ToolRegister = (editor, deps) => {
           return {
             content: mutated
               ? `memory_update PARTIAL: a step after the durable write failed: ${msg}. ` +
-                CHECK_UPDATE
+                checkUpdate
               : gateDurable.length > 0
                 ? `memory_update PARTIAL: ${msg} No replacement was written, but this call had ALREADY retired ` +
                   `${gateDurable.length} row(s) (${gateDurable.join(", ")}): those retirements ARE on ` +
                   "disk and their audit lines may not all have landed. Re-running this update will not undo " +
                   "them. " +
-                  CHECK_UPDATE
+                  checkUpdate
                 : `memory_update blocked: ${msg} Nothing was written.`,
           };
         }

@@ -104,10 +104,12 @@ describe("memory_update reports post-append failures truthfully", () => {
       `replacement ${replacement.ts} IS on disk`,
     );
     expect(result.content).toContain(`retired ${original}`);
+    expect(result.content).toContain("ENOSPC");
     expect(result.content).toContain(
-      "write_promoted audit line was not recorded",
+      "write_promoted audit line may be missing",
     );
-    expect(result.content).toContain("No retry is needed");
+    expect(result.content).toContain("without a query");
+    expect(result.content).toContain("memory_evidence");
     expect(result.content).not.toMatch(/memory_undo|reports the duplicate/);
     const retry = await pa.tools.memory_update.execute(
       {
