@@ -181,7 +181,10 @@ async function main() {
     console.error(
       "no fan-out dispatched — could not confirm the engine download",
     );
-    process.exit(1);
+    // Let Node finish closing the registry request. Forcing exit here can
+    // trip a libuv assertion on Windows. Never fall through to dispatch.
+    process.exitCode = 1;
+    return;
   }
   const failures = [];
   for (const repo of REPOS) {

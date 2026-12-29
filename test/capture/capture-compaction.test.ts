@@ -34,7 +34,7 @@ import { resetCaptureCooldowns } from "../../src/index.ts";
 import { loadAll } from "../../src/store/files/load.ts";
 import { isActive } from "../../src/store/model/predicates.ts";
 import { type LoadedPlugin, loadPlugin } from "../harness.ts";
-import { readEvidenceLog as evidence, sleep } from "../helpers/logfmt.ts";
+import { readEvidenceLog as evidence } from "../helpers/logfmt.ts";
 import { removeStore } from "../helpers/remove-store.ts";
 import { waitFor } from "../helpers/wait-for.ts";
 
@@ -82,7 +82,9 @@ async function driveCompaction(
     system: [] as Array<{ type: string; text: string }>,
     messages,
   };
-  await loaded.sessionHooks["compaction"]?.(event);
+  const hook = loaded.sessionHooks["compaction"];
+  if (!hook) throw new Error("Missing session.compaction hook");
+  await hook(event);
   return event;
 }
 
@@ -201,25 +203,38 @@ describe("auto-capture end-to-end (session.compaction hook -> gate)", () => {
       autoCapture: true,
       captureModel: "fake/model",
     });
-    await waitFor(() => loaded.capture.events.subscribeCalls === 2);
-    loaded.capture.context.messages = [{ role: "user", content: THICK_TEXT }];
-    loaded.capture.generate.response = JSON.stringify([
-      { type: "learning", scope: "api", content: FRESH_CONTENT },
-    ]);
-    await sleep(100); // let any (mis)wired listener spin
+    try {
+      await waitFor(() => loaded.capture.events.subscribeCalls === 2);
+      loaded.capture.context.messages = [{ role: "user", content: THICK_TEXT }];
+      loaded.capture.generate.response = JSON.stringify([
+        { type: "learning", scope: "api", content: FRESH_CONTENT },
+      ]);
+      // Exercise a live session without sending either capture trigger.
+      await ground(loaded, "ses-no-compaction");
+      expect(
+        evidence().some(
+          (l) => l.ev === "tool_result" && l.sid === "ses-no-compaction",
+        ),
+      ).toBe(true);
+      expect(
+        evidence().some((l) => String(l.ev).startsWith("auto_capture_")),
+      ).toBe(false);
+    } finally {
+      await loaded.cleanup();
+    }
 
     expect(loaded.capture.generate.calls.length).toBe(0);
     expect(loaded.capture.context.calls.length).toBe(0);
     expect(
-      evidence().some((l) => String(l.ev).startsWith("auto_capture_")),
-    ).toBe(false);
+      evidence().filter((l) => String(l.ev).startsWith("auto_capture_")),
+    ).toMatchObject([
+      { ev: "auto_capture_dispose", turn_end_events: "0", passes: "0" },
+    ]);
     expect(
       (await loadAll()).some((m) =>
         m.tags?.includes("auto_capture_compaction"),
       ),
     ).toBe(false);
-
-    await loaded.cleanup();
   });
 
   test("autoCapture false: the compaction hook stays model-free", async () => {
@@ -228,7 +243,7 @@ describe("auto-capture end-to-end (session.compaction hook -> gate)", () => {
       captureOnCompact: true,
     });
     await driveCompaction(loaded, "ses-off", thickMessages());
-    await sleep(50);
+    await loaded.cleanup();
     expect(loaded.capture.generate.calls.length).toBe(0);
     expect(loaded.capture.context.calls.length).toBe(0);
     expect(
@@ -236,7 +251,6 @@ describe("auto-capture end-to-end (session.compaction hook -> gate)", () => {
     ).toBe(false);
     // autoCapture is the master switch: captureOnCompact alone subscribes nothing
     expect(loaded.capture.events.subscribeCalls).toBe(1); // measured listener only
-    await loaded.cleanup();
   });
 
   test("captureOnCompact:false isolates the trigger; idle capture keeps working", async () => {
@@ -246,13 +260,7 @@ describe("auto-capture end-to-end (session.compaction hook -> gate)", () => {
       captureOnCompact: false,
     });
     await driveCompaction(loaded, "ses-cc-off", thickMessages());
-    await sleep(50);
-    expect(loaded.capture.generate.calls.length).toBe(0);
-    expect(
-      evidence().some((l) =>
-        String(l.ev).startsWith("auto_capture_compaction_"),
-      ),
-    ).toBe(false);
+    expect(loaded.capture.generate.calls).toHaveLength(0);
 
     // Same options, idle trigger: still captures, and the row is NOT tagged
     // as compaction-triggered.
@@ -269,6 +277,8 @@ describe("auto-capture end-to-end (session.compaction hook -> gate)", () => {
       evidence().some((l) => l.ev === "auto_capture_promoted"),
     );
 
+    // Both triggers have now had the opportunity to finish.
+    await loaded.cleanup();
     expect(loaded.capture.generate.calls.length).toBe(1);
     expect(
       evidence().some((l) =>
@@ -278,8 +288,6 @@ describe("auto-capture end-to-end (session.compaction hook -> gate)", () => {
     const row = (await loadAll()).find((m) => m.content === FRESH_CONTENT);
     expect(row?.tags).toContain("auto-capture");
     expect(row?.tags ?? []).not.toContain("auto_capture_compaction");
-
-    await loaded.cleanup();
   });
 
   test("cooldown bounds repeated compactions; triggers keep separate cooldowns", async () => {
@@ -293,14 +301,21 @@ describe("auto-capture end-to-end (session.compaction hook -> gate)", () => {
     ]);
 
     await driveCompaction(loaded, "ses-cool", thickMessages());
-    await waitFor(() =>
-      evidence().some((l) => l.ev === "auto_capture_compaction_promoted"),
+    await waitFor(
+      () =>
+        evidence().some(
+          (l) =>
+            l.ev === "auto_capture_finish" &&
+            l.trigger === "compaction" &&
+            l.session === "ses-cool" &&
+            l.reason === "completed",
+        ),
+      { message: "first ses-cool compaction to complete" },
     );
     expect(loaded.capture.generate.calls.length).toBe(1);
 
     // A second compaction in the same session, inside the cooldown: skipped.
     await driveCompaction(loaded, "ses-cool", thickMessages());
-    await sleep(100);
     expect(loaded.capture.generate.calls.length).toBe(1);
     expect(
       evidence().filter((l) => l.ev === "auto_capture_compaction_promoted")
@@ -318,11 +333,18 @@ describe("auto-capture end-to-end (session.compaction hook -> gate)", () => {
     await waitFor(() =>
       evidence().some((l) => l.ev === "auto_capture_collapsed"),
     );
+    await loaded.cleanup();
     expect(loaded.capture.generate.calls.length).toBe(2);
+    expect(
+      evidence().filter(
+        (l) =>
+          l.ev === "auto_capture_start" &&
+          l.trigger === "compaction" &&
+          l.sid === "ses-cool",
+      ),
+    ).toHaveLength(1);
     const collapsed = evidence().find((l) => l.ev === "auto_capture_collapsed");
     expect(collapsed?.trigger).toBe("idle");
-
-    await loaded.cleanup();
   });
 
   test("hosts without hook messages fall back to session.context", async () => {
@@ -358,15 +380,23 @@ describe("auto-capture end-to-end (session.compaction hook -> gate)", () => {
     await driveCompaction(loaded, "ses-thin", [
       { role: "user", content: "also short" },
     ]);
-    await waitFor(() => loaded.capture.context.calls.length === 1);
-    await sleep(50);
+    await loaded.cleanup();
+    expect(loaded.capture.context.calls).toEqual(["ses-thin"]);
+    expect(
+      evidence().some(
+        (l) =>
+          l.ev === "auto_capture_skipped" &&
+          l.trigger === "compaction" &&
+          l.session === "ses-thin" &&
+          l.reason === "transcript_too_thin",
+      ),
+    ).toBe(true);
     expect(loaded.capture.generate.calls.length).toBe(0);
     expect(
       evidence().some((l) =>
         String(l.ev).startsWith("auto_capture_compaction_"),
       ),
     ).toBe(false);
-    await loaded.cleanup();
   });
 
   test("no extra subscription; cleanup makes the compaction trigger inert", async () => {
@@ -374,10 +404,12 @@ describe("auto-capture end-to-end (session.compaction hook -> gate)", () => {
       autoCapture: true,
       captureModel: "fake/model",
     });
-    await waitFor(() => loaded.capture.events.subscribeCalls === 2);
-    expect(loaded.capture.events.signals.length).toBe(2); // measured + idle capture
-
-    await loaded.cleanup();
+    try {
+      await waitFor(() => loaded.capture.events.subscribeCalls === 2);
+      expect(loaded.capture.events.signals.length).toBe(2); // measured + idle capture
+    } finally {
+      await loaded.cleanup();
+    }
     expect(loaded.capture.events.signals.every((s) => s.aborted)).toBe(true);
     const beforeLateHook = evidence();
 
@@ -386,7 +418,7 @@ describe("auto-capture end-to-end (session.compaction hook -> gate)", () => {
       { type: "learning", scope: "api", content: FRESH_CONTENT },
     ]);
     await driveCompaction(loaded, "ses-post", thickMessages());
-    await sleep(50);
+    // The disposed hook returns before it hands anything to the runtime.
     expect(loaded.capture.generate.calls.length).toBe(0);
     expect(loaded.capture.context.calls.length).toBe(0);
 

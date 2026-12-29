@@ -20,7 +20,7 @@ import * as epochs from "../../src/inject/epochs.ts";
 import { loadAll } from "../../src/store/files/load.ts";
 import { isActive } from "../../src/store/model/predicates.ts";
 import { loadPlugin } from "../harness.ts";
-import { readEvidenceLog as evidence, sleep } from "../helpers/logfmt.ts";
+import { readEvidenceLog as evidence } from "../helpers/logfmt.ts";
 import { removeStore } from "../helpers/remove-store.ts";
 import { waitFor } from "../helpers/wait-for.ts";
 
@@ -108,12 +108,18 @@ describe("auto-capture end-to-end (turn end -> gate)", () => {
     // The one supported opt-out. An explicit false is the only way to keep the
     // plugin from reading sessions or calling a model.
     const loaded = await loadCapturePlugin({ autoCapture: false });
-    expect(loaded.capture.events.subscribeCalls).toBe(1);
-    loaded.capture.events.push({
-      type: "session.execution.succeeded",
-      data: { sessionID: "ses-off" },
-    });
-    await sleep(50);
+    try {
+      expect(loaded.capture.events.subscribeCalls).toBe(1);
+      loaded.capture.events.push({
+        type: "session.execution.succeeded",
+        data: { sessionID: "ses-off" },
+      });
+      await waitFor(() => loaded.capture.events.waiting === 1, {
+        message: "measured listener to consume the turn end",
+      });
+    } finally {
+      await loaded.cleanup();
+    }
     expect(loaded.capture.generate.calls.length).toBe(0);
     expect(loaded.capture.context.calls.length).toBe(0);
   });
@@ -139,11 +145,20 @@ describe("auto-capture end-to-end (turn end -> gate)", () => {
       autoCapture: true,
       captureModel: "fake/model",
     });
-    await waitFor(() => loaded.capture.events.subscribeCalls === 2);
-    loaded.capture.events.push({ type: "session.updated", sessionID: "ses-x" });
-    await sleep(50);
+    try {
+      await waitFor(() => loaded.capture.events.subscribeCalls === 2);
+      loaded.capture.events.push({
+        type: "session.updated",
+        sessionID: "ses-x",
+      });
+      await waitFor(() => loaded.capture.events.waiting === 2, {
+        message: "both listeners to consume session.updated",
+      });
+    } finally {
+      await loaded.cleanup();
+    }
     expect(loaded.capture.context.calls.length).toBe(0);
-    await loaded.cleanup();
+    expect(loaded.capture.generate.calls).toHaveLength(0);
   });
 
   test("thin transcript: session.context runs but the model is not called", async () => {
@@ -1200,80 +1215,89 @@ describe("auto-capture end-to-end (turn end -> gate)", () => {
       captureMax: 3,
     });
 
-    // Ground the session: a recorded code-tool result makes the gate accept
-    // ref-free candidates (behavior-grounded promotion), exactly as for
-    // model-authored writes.
-    await loaded["tool.execute.after"]!(
-      {
-        tool: "read",
-        sessionID: "ses-cap",
-        callID: "C1",
-        args: { filePath: "x.ts" },
-      },
-      { title: "read", output: "content", metadata: {} },
-    );
+    try {
+      // Ground the session: a recorded code-tool result makes the gate accept
+      // ref-free candidates (behavior-grounded promotion), exactly as for
+      // model-authored writes.
+      await loaded["tool.execute.after"]!(
+        {
+          tool: "read",
+          sessionID: "ses-cap",
+          callID: "C1",
+          args: { filePath: "x.ts" },
+        },
+        { title: "read", output: "content", metadata: {} },
+      );
 
-    loaded.capture.context.messages = [
-      {
-        role: "user",
-        content:
-          "We finished the alpha build switch. Remember that alpha builds are run with make all " +
-          "from the repository root directory. Also the staging API rate limit is 120 requests " +
-          "per minute per key as of October 2026, which matters for the batch importer.",
-      },
-    ];
-    loaded.capture.generate.response = JSON.stringify([
-      { type: "pattern", scope: "build", content: DUP_CONTENT }, // exact dupe of the seeded row
-      { type: "learning", scope: "api", content: FRESH_CONTENT }, // genuinely new
-    ]);
+      loaded.capture.context.messages = [
+        {
+          role: "user",
+          content:
+            "We finished the alpha build switch. Remember that alpha builds are run with make all " +
+            "from the repository root directory. Also the staging API rate limit is 120 requests " +
+            "per minute per key as of October 2026, which matters for the batch importer.",
+        },
+      ];
+      loaded.capture.generate.response = JSON.stringify([
+        { type: "pattern", scope: "build", content: DUP_CONTENT }, // exact dupe of the seeded row
+        { type: "learning", scope: "api", content: FRESH_CONTENT }, // genuinely new
+      ]);
 
-    loaded.capture.events.push({
-      type: "session.execution.succeeded",
-      data: { sessionID: "ses-cap" },
-    });
-    await waitFor(
-      () =>
-        evidence().some((l) => l.ev === "auto_capture_collapsed") &&
-        evidence().some((l) => l.ev === "auto_capture_promoted"),
-    );
+      loaded.capture.events.push({
+        type: "session.execution.succeeded",
+        data: { sessionID: "ses-cap" },
+      });
+      await waitFor(
+        () =>
+          evidence().some((l) => l.ev === "auto_capture_collapsed") &&
+          evidence().some((l) => l.ev === "auto_capture_promoted"),
+      );
 
-    // Exactly ONE new active memory, the fresh one, tagged auto-capture.
-    const mems = (await loadAll()).filter(isActive);
-    const captured = mems.filter((m) => m.tags?.includes("auto-capture"));
-    expect(captured.length).toBe(1);
-    expect(captured[0].content).toBe(FRESH_CONTENT);
-    // The dupe did NOT write a second row (gate collapsed it, not capture).
-    expect(mems.filter((m) => m.content === DUP_CONTENT).length).toBe(1);
+      // Exactly ONE new active memory, the fresh one, tagged auto-capture.
+      const mems = (await loadAll()).filter(isActive);
+      const captured = mems.filter((m) => m.tags?.includes("auto-capture"));
+      expect(captured.length).toBe(1);
+      expect(captured[0].content).toBe(FRESH_CONTENT);
+      // The dupe did NOT write a second row (gate collapsed it, not capture).
+      expect(mems.filter((m) => m.content === DUP_CONTENT).length).toBe(1);
 
-    // Evidence: one collapsed line naming the session, one promoted line.
-    const collapsed = evidence().filter(
-      (l) => l.ev === "auto_capture_collapsed",
-    );
-    expect(collapsed.length).toBe(1);
-    expect(String(collapsed[0].session)).toBe("ses-cap");
+      // Evidence: one collapsed line naming the session, one promoted line.
+      const collapsed = evidence().filter(
+        (l) => l.ev === "auto_capture_collapsed",
+      );
+      expect(collapsed.length).toBe(1);
+      expect(String(collapsed[0].session)).toBe("ses-cap");
+      expect(
+        evidence().filter((l) => l.ev === "auto_capture_promoted").length,
+      ).toBe(1);
+
+      // The model call carried the parsed model ref and the capture prompt.
+      expect(loaded.capture.generate.calls.length).toBe(1);
+      expect(loaded.capture.generate.calls[0].model).toEqual({
+        providerID: "fake",
+        id: "model",
+      });
+      expect(loaded.capture.generate.calls[0].prompt).toContain("JSON array");
+
+      // Cooldown: a second idle for the same session (well within 5 minutes)
+      // must not trigger another context read or model call.
+      loaded.capture.events.push({
+        type: "session.execution.succeeded",
+        data: { sessionID: "ses-cap" },
+      });
+      await waitFor(() => loaded.capture.events.waiting === 2, {
+        message: "both listeners to consume the second ses-cap turn",
+      });
+    } finally {
+      await loaded.cleanup();
+    }
     expect(
-      evidence().filter((l) => l.ev === "auto_capture_promoted").length,
-    ).toBe(1);
-
-    // The model call carried the parsed model ref and the capture prompt.
-    expect(loaded.capture.generate.calls.length).toBe(1);
-    expect(loaded.capture.generate.calls[0].model).toEqual({
-      providerID: "fake",
-      id: "model",
-    });
-    expect(loaded.capture.generate.calls[0].prompt).toContain("JSON array");
-
-    // Cooldown: a second idle for the same session (well within 5 minutes)
-    // must not trigger another context read or model call.
-    loaded.capture.events.push({
-      type: "session.execution.succeeded",
-      data: { sessionID: "ses-cap" },
-    });
-    await sleep(100);
+      evidence()
+        .filter((l) => l.ev === "auto_capture_seen" && l.sid === "ses-cap")
+        .map((l) => l.discard),
+    ).toEqual(["none", "cooldown"]);
     expect(loaded.capture.generate.calls.length).toBe(1);
     expect(loaded.capture.context.calls.length).toBe(1);
-
-    await loaded.cleanup();
   });
 
   test("a credential-shaped captured scope is blocked and never reaches evidence", async () => {
@@ -1395,21 +1419,30 @@ describe("auto-capture end-to-end (turn end -> gate)", () => {
       autoCapture: true,
       captureModel: "fake/model",
     });
-    await waitFor(() => loaded.capture.events.subscribeCalls === 2);
-    expect(loaded.capture.events.signals.length).toBe(2); // measured + capture
-    expect(loaded.capture.events.signals.every((s) => !s.aborted)).toBe(true);
+    try {
+      await waitFor(() => loaded.capture.events.subscribeCalls === 2);
+      expect(loaded.capture.events.signals.length).toBe(2); // measured + capture
+      expect(loaded.capture.events.signals.every((s) => !s.aborted)).toBe(true);
 
-    await loaded.cleanup();
-    expect(loaded.capture.events.signals.every((s) => s.aborted)).toBe(true);
-
-    loaded.capture.context.messages = [
-      { role: "user", content: "x".repeat(300) },
-    ];
+      loaded.capture.context.messages = [
+        { role: "user", content: "x".repeat(300) },
+      ];
+    } catch (error) {
+      await loaded.cleanup();
+      throw error;
+    }
+    // Queue the event before the aborted iterators can exit.
+    const closing = loaded.cleanup();
     loaded.capture.events.push({
       type: "session.execution.succeeded",
       data: { sessionID: "ses-post" },
     });
-    await sleep(50);
+    await closing;
+    expect(loaded.capture.events.signals.every((s) => s.aborted)).toBe(true);
+    await waitFor(() => loaded.capture.events.ended === 2, {
+      message: "both event subscriptions to exit after cleanup",
+    });
+    expect(loaded.capture.events.subscribeCalls).toBe(2);
     expect(loaded.capture.context.calls.length).toBe(0);
     expect(loaded.capture.generate.calls.length).toBe(0);
   });
