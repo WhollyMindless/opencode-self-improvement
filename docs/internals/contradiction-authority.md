@@ -50,21 +50,23 @@ a full user statement stored verbatim can keep its tag without a code verdict. T
 still apply to the prose.
 This check does not reclassify existing rows.
 
-## Numbers in unclassified guidance
+## Numbers in guided captures
 
-A model can omit the class and even the comparison fields. Before giving
-that prose priority in future sessions, capture checks that the numbers in
-the prose and claim occur in user turns and in the retained quote, if any.
+Before giving a row priority in future sessions, capture checks that the
+numbers in the prose and claim occur in user turns and in the retained
+quote, if any. This applies to specifications, behavior reports and
+unclassified guidance, even when the comparison fields are missing.
 For example, a quote saying `83` cannot support a proposed `47`. An explicit
 percentage can match its decimal equivalent. A missing value removes the
-priority, quote and comparison fields. Ordinary capture checks still apply.
+priority, quote and comparison fields. With `captureGuidedRules` enabled,
+that rewrite leaves the original rule available for verbatim capture.
 
 This checks numeric evidence only. A matching number could refer to
 another setting or use different units. An extra line number or a
 changed spelling like `v1.4.4` to `1.4.4` can cost a row its priority. The
 ordinary code check can then refuse the row if it contradicts the tree.
-Matching a number supplies no conflict verdict and cannot establish a
-specification. Existing rows and classified claims are unchanged.
+Matching a number alone cannot establish a specification. The authority
+rules above still determine conflict verdicts. Existing rows are unchanged.
 
 ## What the check will read
 

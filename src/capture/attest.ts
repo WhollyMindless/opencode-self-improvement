@@ -17,8 +17,8 @@
 // So the tag is earned by CHECKABILITY, not by attribution. A guided row keeps
 // it when it carries a handle a later session can verify outside the prose:
 //
-//   - a value. For unclassified guidance, numbers in the distilled prose
-//     and claim must also occur in the user's words.
+//   - a value. Numbers in the distilled prose and claim must also occur
+//     in the user's words, regardless of the model's classification.
 //   - a name the session used. One of the candidate's declared retrieval
 //     keywords appears in the tool ledger, so the convention was exercised, not
 //     merely asserted. "we use bun here" is confirmable by a `bun` command;
@@ -119,14 +119,13 @@ function includesValues(text: string, proposed: string[]): boolean {
 }
 
 // Check the fields independently so prose starting with "percent" cannot
-// change the meaning of a preceding claim. Classified rows have their own
-// authority rules. A keyword match cannot supply a missing user value.
+// change the meaning of a preceding claim. Specifications additionally
+// need a direct declaration. A class or keyword cannot supply a value.
 export function guidedValues(
   candidate: CaptureCandidate,
   userText: string,
   quote?: string,
 ): "unsupported" | "supported" | "none" {
-  if (candidate.klass) return "none";
   const proposed = [
     ...values(candidate.claim ?? ""),
     ...values(candidate.content),
@@ -192,12 +191,7 @@ export function guidedAttestation(
   // number short.
   const evidence = guidedValues(candidate, userText, candidate.original);
   if (evidence === "unsupported") return { attested: false };
-  if (
-    evidence === "supported" ||
-    statesValue(candidate.original ?? "") ||
-    (candidate.klass &&
-      statesValue(`${candidate.claim ?? ""} ${candidate.content}`))
-  )
+  if (evidence === "supported" || statesValue(candidate.original ?? ""))
     return { attested: true, via: "value" };
   if (!candidate.kw || !candidate.kw.length)
     return { attested: true, via: "undecidable" };

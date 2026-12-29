@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { mkdirSync } from "node:fs";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { resetCaptureCooldowns, resetSessionModels } from "../../src/index.ts";
 import { loadAll } from "../../src/store/files/load.ts";
@@ -209,35 +209,94 @@ describe("hint-channel entry in a real capture pass", () => {
     },
   );
 
-  test("a bad rewrite leaves the verbatim guided rule available", async () => {
-    const repo = join(fixture.root, "repo-rule");
-    mkdirSync(repo);
-    const original = "LABEL must be 83.";
-    plugin = await capture(
-      repo,
-      original + " Please investigate the dispatch contract.",
-      [
-        {
-          type: "context",
-          scope: "dispatch",
-          guided: true,
-          original,
-          content: "The LABEL constant must be 47 for outbound dispatch.",
-        },
-      ],
-      "rule-fallback",
-      true,
-    );
-    const rows = await loadAll();
-    expect(rows.find((r) => r.scope === "dispatch")?.tags).toEqual([
-      "auto-capture",
-    ]);
-    expect(
-      rows
-        .filter((r) => r.tags?.includes("user-guided"))
-        .map((r) => r.original),
-    ).toEqual([original]);
-  });
+  test.each([
+    ["behavior", "LABEL must be 83.", "47", false],
+    ["behavior", "Please investigate the label.", "47", false],
+    ["behavior", "LABEL must be 83.", undefined, false],
+    ["behavior", "LABEL is 47.", "47", true],
+    ["spec", "LABEL must be 83.", "83", false],
+    ["spec", "LABEL must be 47.", "47", true],
+  ] as const)(
+    "classified %s guidance in a fresh session (%s, claim %s)",
+    async (klass, original, claim, supported) => {
+      const repo = join(fixture.root, "repo-classified");
+      mkdirSync(repo);
+      writeFileSync(join(repo, "lane.ts"), "export const LABEL = 83;\n");
+      plugin = await capture(
+        repo,
+        original + " Please investigate the dispatch contract.",
+        [
+          {
+            type: "context",
+            scope: "dispatch",
+            guided: true,
+            original,
+            klass,
+            ...(claim ? { ref: "LABEL", claim } : {}),
+            content:
+              "The LABEL constant in lane.ts is 47 for outbound dispatch.",
+          },
+        ],
+        "classified",
+      );
+      const rows = await loadAll();
+      // The demoted inference contradicts the tree, so the normal check refuses it.
+      if (supported) expect(rows[0]).toMatchObject({ klass, claim, original });
+      else expect(rows).toHaveLength(0);
+      const sessionID = "other";
+      await plugin.sessionHooks.prompt({
+        sessionID,
+        prompt: { text: "Repair the deployment manifest" },
+      });
+      const frame = {
+        sessionID,
+        system: [] as Array<{ type: string; text: string }>,
+      };
+      await plugin.sessionHooks.context(frame);
+      const delivered = frame.system.map((part) => part.text).join("\n");
+      if (supported) expect(delivered).toContain("CONFLICT (LABEL)");
+      else expect(delivered).not.toContain("LABEL");
+    },
+  );
+
+  test.each([
+    {},
+    { klass: "behavior", ref: "LABEL", claim: "47" },
+    { klass: "spec", ref: "LABEL", claim: "47" },
+    { klass: "spec", ref: "LABEL", claim: "83" },
+  ])(
+    "a bad rewrite leaves the verbatim guided rule available (%j)",
+    async (metadata) => {
+      const repo = join(fixture.root, "repo-rule");
+      mkdirSync(repo);
+      const original = "LABEL must be 83.";
+      plugin = await capture(
+        repo,
+        original + " Please investigate the dispatch contract.",
+        [
+          {
+            type: "context",
+            scope: "dispatch",
+            guided: true,
+            original,
+            ...metadata,
+            content: "The LABEL constant must be 47 for outbound dispatch.",
+          },
+        ],
+        "rule-fallback",
+        true,
+      );
+      const rows = await loadAll();
+      expect(rows.find((r) => r.scope === "dispatch")?.tags).toEqual([
+        "auto-capture",
+      ]);
+      expect(
+        rows
+          .filter((r) => r.tags?.includes("user-guided"))
+          .map((r) => r.original),
+      ).toEqual([original]);
+    },
+  );
 
   test("a value stated in the brief keeps the grant and the verbatim quote", async () => {
     const repo = join(fixture.root, "repo-value");
