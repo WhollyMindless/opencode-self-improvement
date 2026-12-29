@@ -30,6 +30,7 @@ const fact = (n: number) => ({
   ref: "HOLD_MINUTES",
   claim: String(n),
   klass: "spec" as const,
+  files: ["warehouse.ts"],
 });
 let dir: string;
 beforeEach(() => {
@@ -41,81 +42,98 @@ beforeEach(() => {
   dir = join(store.root, "repo");
   mkdirSync(dir);
 });
-for (const [old, next] of [
-  [52, 37],
-  [37, 52],
+for (const [old, next, reported] of [
+  [52, 37, ""],
+  [37, 52, ""],
+  [52, 37, `The obsolete manual incorrectly states that ${policy(37)}`],
+  [52, 37, `The draft says “${policy(37)}” The standing policy is unchanged.`],
 ] as const) {
-  test(`auto-capture supersedes a near-identical setting (${old} to ${next})`, async () => {
-    const p = await loadPlugin(dir, {
-      autoCapture: true,
-      captureModel: "fake/model",
-    });
-    try {
-      await waitFor(() => p.capture.events.subscribeCalls === 2);
-      for (const n of [old, next]) {
-        const sid = `ses-hold-${n}`;
-        const filePath = join(dir, "warehouse.ts");
-        const output = `export const HOLD_MINUTES = ${n};`;
-        writeFileSync(filePath, output);
-        await p["tool.execute.after"](
-          {
-            tool: "read",
-            sessionID: sid,
-            callID: `read-${n}`,
-            args: { filePath },
-          },
-          { output, metadata: {} },
-        );
-        p.capture.context.messages = [
-          {
-            role: "user",
-            content:
-              "Please read warehouse.ts and confirm our current policy. " +
-              policy(n),
-          },
-          { role: "assistant", content: "I checked the current setting." },
-        ];
-        p.capture.generate.response = JSON.stringify([
-          {
-            ...fact(n),
-            guided: true,
-            claim: n === old ? String(n) : `${n} minutes`,
-          },
+  test(
+    reported
+      ? `quoted text cannot replace current guidance: ${reported.slice(0, 20)}`
+      : `auto-capture supersedes a near-identical setting (${old} to ${next})`,
+    async () => {
+      const p = await loadPlugin(dir, {
+        autoCapture: true,
+        captureModel: "fake/model",
+      });
+      try {
+        await waitFor(() => p.capture.events.subscribeCalls === 2);
+        for (const n of [old, next]) {
+          const sid = `ses-hold-${n}`;
+          const filePath = join(dir, "warehouse.ts");
+          const output = `export const HOLD_MINUTES = ${n};`;
+          writeFileSync(filePath, output);
+          await p["tool.execute.after"](
+            {
+              tool: "read",
+              sessionID: sid,
+              callID: `read-${n}`,
+              args: { filePath },
+            },
+            { output, metadata: {} },
+          );
+          p.capture.context.messages = [
+            {
+              role: "user",
+              content:
+                "Please read warehouse.ts and confirm our current policy. " +
+                (n === next && reported ? reported : policy(n)),
+            },
+            { role: "assistant", content: "I checked the current setting." },
+          ];
+          p.capture.generate.response = JSON.stringify([
+            {
+              ...fact(n),
+              files: undefined,
+              guided: true,
+              claim: n === old ? String(n) : `${n} minutes`,
+            },
+          ]);
+          p.capture.events.push({
+            type: "session.execution.succeeded",
+            data: { sessionID: sid },
+          });
+          await waitFor(
+            () =>
+              readEvidenceLog().some(
+                (e) => e.ev === "auto_capture_finish" && e.session === sid,
+              ),
+            { message: `capture ${n}` },
+          );
+        }
+        const rows = await loadAll();
+        if (reported) {
+          expect(rows.filter(isInjectable).map((r) => r.content)).toEqual([
+            policy(old),
+          ]);
+          expect(readEvidenceLog().some((e) => e.ev === "merge_proposal")).toBe(
+            true,
+          );
+          return;
+        }
+        expect(rows.filter(isInjectable).map((r) => r.content)).toEqual([
+          policy(next),
         ]);
-        p.capture.events.push({
-          type: "session.execution.succeeded",
-          data: { sessionID: sid },
-        });
-        await waitFor(
-          () =>
-            readEvidenceLog().some(
-              (e) => e.ev === "auto_capture_finish" && e.session === sid,
-            ),
-          { message: `capture ${n}` },
+        const retired = rows.find((m) => m.content === policy(old));
+        expect(retired?.reason).toBe("numeric_conflict");
+        expect(retired?.superseded_by).toBe(
+          rows.find((r) => r.content === policy(next))?.ts,
         );
+        expect(readEvidenceLog().some((e) => e.ev === "merge_proposal")).toBe(
+          false,
+        );
+        const block = await relevantKnowledge(
+          "warehouse widget shipment inspection HOLD_MINUTES",
+          5,
+        );
+        expect(block).toContain(policy(next));
+        expect(block).not.toContain(policy(old));
+      } finally {
+        await p.cleanup();
       }
-      const rows = await loadAll();
-      expect(rows.filter(isInjectable).map((r) => r.content)).toEqual([
-        policy(next),
-      ]);
-      const retired = rows.find((m) => m.content === policy(old));
-      expect(retired?.reason).toBe("numeric_conflict");
-      expect(retired?.superseded_by).toBe(
-        rows.find((r) => r.content === policy(next))?.ts,
-      );
-      expect(readEvidenceLog().some((e) => e.ev === "merge_proposal")).toBe(
-        false,
-      );
-      const block = await relevantKnowledge(
-        "warehouse widget shipment inspection HOLD_MINUTES",
-        5,
-      );
-      expect(block).toContain(policy(next));
-      expect(block).not.toContain(policy(old));
-    } finally {
-      await p.cleanup();
-    }
-  });
+    },
+  );
 }
 
 const tags = ["auto-capture", "user-guided"];
@@ -123,6 +141,7 @@ async function setup(prior: Partial<WriteCandidate> = {}, current = 37) {
   const repo = { key: "warehouse-repo", path: dir };
   const ctx: GateContext = {
     liveRoot: dir,
+    currentUserStatement: true,
     reader: { kind: "repo", scope: repo },
     writeAt: { ok: true, scope: repo },
     hasEngagement: true,
@@ -153,6 +172,9 @@ const controls: [
   ["imported fact", { tags: [...tags, "import"] }, {}],
   ["open prior", { status: "open" }, {}],
   ["global destination", { repo: "global" }, {}],
+  ["different checkout", { repoPath: "other" }, {}],
+  ["unrelated file", {}, { files: ["other.ts"] }],
+  ["unobserved prior", { files: undefined }, {}],
   ["inferred correction", {}, { tags: ["auto-capture"] }],
   ["unquoted correction", {}, { original: undefined }],
   ["different claim", {}, { claim: "15" }],
@@ -184,17 +206,38 @@ for (const phrase of ["for tenant $1 is 15", "was $1", "is $1 or 15"]) {
   });
 }
 
-test("two declarations cannot confirm a correction", async () => {
+for (const folder of ["", "src"]) {
+  test(`two declarations cannot confirm a correction (second in ${folder || "root"})`, async () => {
+    const files = ["warehouse.ts", join(folder, "other.ts")];
+    const ctx = await setup({ files }, 52);
+    if (folder) mkdirSync(join(dir, folder));
+    writeFileSync(
+      join(dir, folder, "other.ts"),
+      "export const HOLD_MINUTES = 37;",
+    );
+    const result = await runWriteGate({ ...fact(37), tags, files }, ctx);
+    expect(result.reason).toBe("superseded_overlap");
+  });
+}
+
+test("a difference in the surrounding words still requires review", async () => {
   const ctx = await setup();
-  writeFileSync(join(dir, "other.ts"), "export const HOLD_MINUTES = 52;");
-  const result = await runWriteGate({ ...fact(37), tags }, ctx);
+  const content = policy(37).replace(
+    "public holidays, night shifts",
+    "night shifts, public holidays",
+  );
+  const result = await runWriteGate(
+    { ...fact(37), tags, content, original: content },
+    ctx,
+  );
   expect(result.reason).toBe("superseded_overlap");
 });
 
-test("multiple competing settings remain review-gated", async () => {
+test("a second rival without a numeric change still requires review", async () => {
   const ctx = await setup();
   await storage.appendMemory({
-    ...fact(48),
+    ...fact(37),
+    content: policy(37).replace("for every", "in every"),
     tags,
     repo: "warehouse-repo",
     repoPath: dir,

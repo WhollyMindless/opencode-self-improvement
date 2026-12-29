@@ -37,6 +37,7 @@
 //      the only thing that changed; anything coexisting is the pre-correction
 //      state — both rows inject, retrieval prefers the newer — never a
 //      hidden fact.
+import { resolve } from "node:path";
 import {
   AUTO_CAPTURE_TAG,
   USER_GUIDED_TAG,
@@ -59,7 +60,14 @@ export interface ValueConflict {
 
 type SettingRow = Pick<
   Memory,
-  "content" | "original" | "tags" | "ref" | "claim" | "klass" | "status"
+  | "content"
+  | "original"
+  | "tags"
+  | "ref"
+  | "claim"
+  | "klass"
+  | "status"
+  | "files"
 >;
 
 // A near-duplicate normally needs review. Only accept a verbatim user spec
@@ -77,9 +85,10 @@ function quotedSetting(row: SettingRow) {
     row.original !== row.content
   )
     return;
-  const match = /^([A-Z][A-Z0-9_]{2,}) is (\d+)( [a-zA-Z]+)([^\d]*)$/.exec(
-    row.content,
-  );
+  const match =
+    /^([A-Z][A-Z0-9_]{2,}) is (\d+)( [a-zA-Z]+)([^\d.!?]*\.?)$/.exec(
+      row.content,
+    );
   if (!match || row.ref !== match[1] || !row.claim) return;
   const [, symbol, value, unit, rest] = match;
   if (row.claim !== value && row.claim !== value + unit) return;
@@ -106,7 +115,12 @@ export function confirmsSettingChange(
     a.tail !== b.tail
   )
     return false;
-  return findConstant(root, change.symbol)?.value === change.to;
+  if (!incoming.files?.length || !prior.files?.length) return false;
+  const fact = findConstant(root, change.symbol, "repository");
+  if (fact?.value !== change.to) return false;
+  const file = resolve(root, fact.file);
+  const touched = (path: string) => resolve(root, path) === file;
+  return incoming.files.some(touched) && prior.files.some(touched);
 }
 
 // How far after a symbol a number may sit and still be that symbol's value.

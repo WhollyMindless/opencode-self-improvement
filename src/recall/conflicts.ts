@@ -164,9 +164,15 @@ function readBounded(file: string): string | undefined {
  * a behavior implemented as computed logic is deliberately not guessed: the
  * caller keeps the plain row and its verify-against-code caveat instead.
  */
-export function findConstant(dir: string, ref: string): CodeFact | null {
+export function findConstant(
+  dir: string,
+  ref: string,
+  scan: "prefer-src" | "repository" = "prefer-src",
+): CodeFact | null {
   const files: string[] = [];
-  walk(join(dir, "src"), 0, files);
+  // Automatic retirement needs to see competing declarations outside
+  // src/ too. Keep the same bounded walk and default for existing callers.
+  if (scan === "prefer-src") walk(join(dir, "src"), 0, files);
   if (!files.length) walk(dir, 0, files);
   if (files.length > MAX_FILES) return null;
   let fact: CodeFact | null = null;

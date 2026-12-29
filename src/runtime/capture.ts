@@ -104,6 +104,7 @@ import {
   releaseSeatClaim,
 } from "../capture/seat-gate.ts";
 import {
+  conversationTurns,
   flattenTranscript,
   splitTranscript,
   userTurnText,
@@ -1037,6 +1038,16 @@ export function configureAutoCapture(
         // out of rendered text. Everything that vouches for "these
         // are the user's own words" goes through this.
         const userTurns = userTurnText(msgs);
+        // A substring is enough for attribution, but a clause quoted from
+        // an obsolete manual must not authorize automatic replacement.
+        const lastUser = conversationTurns(msgs).findLast(
+          (t) => t.role === "user",
+        );
+        const finalStatement =
+          lastUser &&
+          normWs(lastUser.text)
+            .split(/(?<=[.!?])\s+/)
+            .at(-1);
         // Read known rows within the request deadline, before calling the model.
         const knownRows = await pass.request.run(() =>
           knownRowsFor(captureReader),
@@ -1364,7 +1375,12 @@ export function configureAutoCapture(
                   ...(c.guided ? [USER_GUIDED_TAG] : []),
                 ],
               }),
-              { ...captureGate, durable },
+              {
+                ...captureGate,
+                durable,
+                currentUserStatement:
+                  !!original && normWs(original) === finalStatement,
+              },
             );
           } catch (err) {
             writeFailed = true;

@@ -109,6 +109,9 @@ export const auditCaveat = (outcome: GateOutcome): string =>
 
 export interface GateContext {
   liveRoot: string;
+  // Capture alone can attest that the quote is the final complete
+  // statement of the latest structured user turn. Never stored.
+  currentUserStatement?: boolean;
   // Capture authority before awaiting locks, model calls, or gate evidence.
   // Named callers read their repo; named-unbound callers read global-only;
   // absent/"?" callers capture ambient authority at entry (not after awaits).
@@ -934,7 +937,7 @@ export async function runWriteGate(
     candidate.type === "context" &&
     !candidate.session &&
     candidate.repo === undefined &&
-    candidate.original &&
+    ctx.currentUserStatement &&
     writeAt.ok &&
     writeAt.scope &&
     rival.m.repo === writeAt.scope.key &&
