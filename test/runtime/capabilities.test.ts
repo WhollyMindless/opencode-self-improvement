@@ -380,25 +380,20 @@ for (const first of ["answers", "fails", "finds nothing"] as const) {
     mkdirSync(setup);
     mkdirSync(own);
     const d = new TestHost("early", { directory: setup });
-    const started = Promise.withResolvers<void>();
-    const answer = Promise.withResolvers<string | undefined>();
-    let calls = 0;
-    d.host.tools.directories.fromSession = async () => {
-      if (++calls === 1) {
-        started.resolve();
-        return answer.promise;
-      }
-      return own;
-    };
+    const row = d.sessionDirectoryReads.pause("early session lookup");
+    d.directories.set("writer", own);
     const register = d.host.lifecycle.register;
     d.host.lifecycle.register = async (handlers) => {
       const registration = await register(handlers);
       handlers.identity({ sessionID: "writer" });
-      await started.promise;
+      expect(await row.entered).toBe("writer");
       return registration;
     };
-    const runtime = await d.start();
     try {
+      await d.start();
+      const transcript = d.transcriptDirectoryReads.pause(
+        "writer identity lookup",
+      );
       const write = d.invoke("writer", "memory_remember", {
         type: "context",
         scope: "archive",
@@ -406,20 +401,26 @@ for (const first of ["answers", "fails", "finds nothing"] as const) {
         content:
           "The archive rollout will evaluate retention policies before the next deployment.",
       });
-      await Bun.sleep(20);
-      expect(calls).toBe(1);
+      expect(await transcript.entered).toBe("writer");
+      transcript.resolve(undefined);
+      // With no transcript match, the remaining promise continuations run
+      // up to the pending session row before the next event-loop turn.
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      expect(Bun.peek.status(write)).toBe("pending");
+      expect(d.sessionDirectoryReads.calls).toEqual(["writer"]);
       expect(await loadAll()).toHaveLength(0);
-      if (first === "fails") answer.reject(new Error("unavailable"));
-      else answer.resolve(first === "answers" ? own : undefined);
+      if (first === "fails") row.reject(new Error("unavailable"));
+      else row.resolve(first === "answers" ? own : undefined);
       await write;
-      expect(calls).toBe(first === "answers" ? 1 : 2);
+      expect(d.sessionDirectoryReads.calls).toEqual(
+        first === "answers" ? ["writer"] : ["writer", "writer"],
+      );
       expect((await loadAll()).map((row) => row.repoPath)).toEqual([
         resolveRepo(own).path,
       ]);
       expect(sessionDirFirm("writer")).toBe(own);
     } finally {
-      answer.resolve(own);
-      await runtime.dispose();
+      await d.close();
     }
   });
 }
