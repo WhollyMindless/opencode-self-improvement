@@ -58,7 +58,7 @@ A pass can complete with zero new rows even when the report shows earlier saves.
   `write_status=possibly_incomplete`.
 
 The **plugin SDK calls** line counts observed generation attempts by trigger
-(turn-end, cadence or compaction) and selected provider/model. A compaction
+(turn-end, cadence or [compaction](../STYLE.md#compaction)) and selected provider/model. A compaction
 summary belongs to the host. Only the separate memory review adds a call.
 OpenCode observes both `generate.text` and `session.generate` after route
 checks. The latter inherits the live session model, so the selection may

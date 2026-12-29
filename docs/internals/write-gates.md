@@ -12,14 +12,14 @@ If redaction leaves only placeholders, optional quotes, credential labels or
 a Bearer prefix, `memory_remember` and `memory_update` refuse the write.
 No session fact or durable row is added, and an update leaves the active row
 unchanged. Look for `credential_only` in `memory_evidence ev=write_blocked`.
-Store an environment variable name instead. Literal placeholders alone do
+Save an environment variable name instead. Literal placeholders alone do
 not trigger refusal. Mixed prose still goes through the usual redaction and gates.
 
 ## When the user asks for a memory
 
 A memory the user asked for is tagged `user-stated`. To earn the tag, `memory_remember` or `memory_update` passes `userQuote`: the user's own words, copied from one message they typed in the current session. "Remember this" is enough, and "this" can refer to an earlier message. The quote must match, ignoring case and spacing. It needs at least 8 characters unless it is the whole message. The quote itself is not stored.
 
-The host supplies the messages, leaving out text the user did not type. In OpenCode that excludes the agent's own text, tool output, injected memories, compaction summaries, files attached with `opencode run --file` and any session an agent started. If the host cannot supply them, or the quote does not match, the memory is not tagged and goes through the ordinary gates. The reply says so.
+The host supplies the messages, leaving out text the user did not type. In OpenCode that excludes the agent's own text, tool output, injected memories, [compaction](../STYLE.md#compaction) summaries, files attached with `opencode run --file` and any session an agent started. If the host cannot supply them, or the quote does not match, the memory is not tagged and goes through the ordinary gates. The reply says so.
 
 The match shows that the user typed those words. It cannot show that they meant them as a request to save this memory.
 

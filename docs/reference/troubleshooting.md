@@ -40,7 +40,7 @@ New `tool_result` events record the tool and its heuristic status.
 The status defaults to `PASS` for read, edit and write. Check the tool itself
 to confirm success. When capture fails on a provider call, `auto_capture_refused`
 records a reason code such as `quota_exhausted` or `capture_threw`. These events omit
-tool output and provider error messages. For compaction, use the refusal
+tool output and provider error messages. For [compaction](../STYLE.md#compaction), use the refusal
 event to find the reason behind a `capture_failed` warning. Existing session-fact
 and rejected-candidate records have separate retention rules.
 
