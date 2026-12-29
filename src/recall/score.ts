@@ -1,8 +1,14 @@
 // Recall scoring: the matcher over the store.
-import { type Memory } from "../store/model/memory.ts";
-import { isInjectable } from "../store/model/predicates.ts";
+
 import { cmpTs } from "../core/cmp-ts.ts";
-import { matchOrder, fileQuery, fileMatch } from "./file-match.ts";
+import type { Memory } from "../store/model/memory.ts";
+import { isInjectable } from "../store/model/predicates.ts";
+import {
+  fileMatch,
+  fileQuery,
+  matchOrder,
+  preferExactNames,
+} from "./file-match.ts";
 import { type UseSignals, useBoost } from "./relevant.ts";
 
 /**
@@ -170,6 +176,25 @@ function queryConcepts(term: string): Set<string>[] {
   return groups;
 }
 
+// Count a file as one concept, even when its name contains punctuation.
+// A row can match several paths. Test each against the remaining prose.
+export function fileContext(term: string, concepts = queryConcepts(term)) {
+  const cache = new Map<string, Set<string>[]>();
+  function outside(token: string) {
+    let rest = cache.get(token);
+    if (!rest) {
+      const path = new Set(words(token));
+      rest = concepts.filter((c) => ![...c].some((w) => path.has(w)));
+      cache.set(token, rest);
+    }
+    return rest;
+  }
+  return {
+    outside,
+    long: (token: string) => outside(token).length + 1 >= LONG_QUERY_TOKENS,
+  };
+}
+
 export function scoreMemories(
   term: string,
   mems: Memory[],
@@ -180,6 +205,7 @@ export function scoreMemories(
   const live = mems.filter(isInjectable);
   const concepts = queryConcepts(term);
   const files = fileQuery(term, live);
+  const context = fileContext(term, concepts);
   if (
     !concepts.length &&
     (!files.paths.size || QUERY_STOPWORDS.has(files.whole))
@@ -192,12 +218,10 @@ export function scoreMemories(
   const n = live.length || 1;
   const hits = live
     .map((m, i) => {
-      const { rank, token, multiple } = fileMatch(files, m.files);
-      // Count the matched path once, including repeated stems and the
-      // segments of Windows paths. Other dotted terms remain prose evidence.
-      const pathWords = rank ? new Set(words(token)) : undefined;
-      let outside = 0;
-      let corroborated = multiple;
+      const { rank, token, tokens, multiple, exactName, absolute } = fileMatch(
+        files,
+        m.files,
+      );
       let shared = 0;
       let score = 0;
       for (const c of concepts) {
@@ -206,17 +230,11 @@ export function scoreMemories(
         // agreements, so a row cannot out-rank another by spelling the same
         // identifier in more granularities.
         let best = 0;
-        let inPath = false;
         for (const w of c) {
-          if (pathWords?.has(w)) inPath = true;
           if (hays[i]!.has(w)) {
             const d = df.get(w) ?? 0;
             best = Math.max(best, Math.log(1 + (n - d + 0.5) / (d + 0.5)));
           }
-        }
-        if (!inPath) {
-          outside++;
-          if (best > 0) corroborated = true;
         }
         if (best > 0) {
           shared++;
@@ -224,7 +242,14 @@ export function scoreMemories(
         }
       }
       const fileHit =
-        rank > 0 && (outside + 1 < LONG_QUERY_TOKENS || corroborated);
+        multiple ||
+        tokens.some(
+          (path) =>
+            !context.long(path) ||
+            context
+              .outside(path)
+              .some((c) => [...c].some((w) => hays[i]!.has(w))),
+        );
       // A tool result can resolve a tie between basename-only argument
       // hits before the pull window is cut. Exact and prose hits keep priority.
       const position = rank === 1 && !score ? (combined?.indexOf(m) ?? -1) : -1;
@@ -233,24 +258,26 @@ export function scoreMemories(
         shared,
         score,
         rank,
+        token,
+        exactName,
+        absolute,
         fileHit,
         position: position < 0 ? Number.MAX_SAFE_INTEGER : position,
       };
     })
     .filter((s) => s.fileHit || s.shared >= needShared);
   const compareMatches = matchOrder(files, hits);
-  return hits
-    .sort(
-      (a, b) =>
-        compareMatches(a, b) ||
-        a.position - b.position ||
-        openRank(b.m) - openRank(a.m) ||
-        useBoost(b.m, use) - useBoost(a.m, use) ||
-        cmpTs(use?.get(b.m.ts)?.last ?? "", use?.get(a.m.ts)?.last ?? "") ||
-        cmpTs(b.m.ts, a.m.ts),
-    )
-    .slice(0, limit)
-    .map((s) => s.m);
+  hits.sort(
+    (a, b) =>
+      compareMatches(a, b) ||
+      a.position - b.position ||
+      openRank(b.m) - openRank(a.m) ||
+      useBoost(b.m, use) - useBoost(a.m, use) ||
+      cmpTs(use?.get(b.m.ts)?.last ?? "", use?.get(a.m.ts)?.last ?? "") ||
+      cmpTs(b.m.ts, a.m.ts),
+  );
+  preferExactNames(hits, context.long);
+  return hits.slice(0, limit).map((s) => s.m);
 }
 
 // What a row is matched against. Kept in one place so the bench's arms and

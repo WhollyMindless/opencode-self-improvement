@@ -1,9 +1,17 @@
 // The memory_recall tool, extracted from index.ts. Schema, description
 // and handler are byte-identical to the pre-split source; closure access arrives
 // through ToolDeps.
-import type { ToolRegister } from "./deps.ts";
-import { record } from "../telemetry/record.ts";
+
+import { firstFrontierTap, markFrontierTap } from "../capture/triggers.ts";
 import { formatMemory } from "../inject/format.ts";
+import { ambiguousLine } from "../recall/ambiguous.ts";
+import { dedupeThreshold, dedupeWindowGrouped } from "../recall/dedupe.ts";
+import {
+  fileMatch,
+  fileQuery,
+  matchOrder,
+  preferExactNames,
+} from "../recall/file-match.ts";
 import {
   admitsRow,
   exactAliasMatches,
@@ -11,17 +19,15 @@ import {
   queryConcepts,
   recallHaystack,
 } from "../recall/gate.ts";
-import { loadAll } from "../store/files/load.ts";
-import { readerFromSid } from "../store/model/visibility.ts";
-import type { Memory } from "../store/model/memory.ts";
-import { RecallArgs, validated } from "./schema.ts";
-import { firstFrontierTap, markFrontierTap } from "../capture/triggers.ts";
-import { dedupeThreshold, dedupeWindowGrouped } from "../recall/dedupe.ts";
-import { matchOrder, fileQuery, fileMatch } from "../recall/file-match.ts";
-import { proseQuery, QUERY_STOPWORDS } from "../recall/score.ts";
-import { ambiguousLine } from "../recall/ambiguous.ts";
+import { fileContext, proseQuery, QUERY_STOPWORDS } from "../recall/score.ts";
 import { modelFacingRows } from "../recall/select.ts";
 import { isVerifiedRender, VERIFIED_CAVEAT_BODY } from "../recall/verify.ts";
+import { loadAll } from "../store/files/load.ts";
+import type { Memory } from "../store/model/memory.ts";
+import { readerFromSid } from "../store/model/visibility.ts";
+import { record } from "../telemetry/record.ts";
+import type { ToolRegister } from "./deps.ts";
+import { RecallArgs, validated } from "./schema.ts";
 
 function scoreMemory(m: Memory, q: string): number {
   // Prose uses the injection scorer's indexed fields; file keys use the
@@ -63,6 +69,7 @@ export const register: ToolRegister = (editor, deps) => {
           results = results.filter((m) => m.scope.includes(args.scope!));
         if (args.type) results = results.filter((m) => m.type === args.type);
         const filePriority = new Map<Memory, number>();
+        const displaced = new Map<number, number>();
         if (args.query) {
           const gate = gateEnabled();
           const files = fileQuery(args.query, results);
@@ -72,11 +79,16 @@ export const register: ToolRegister = (editor, deps) => {
           const aliases = exactAliasMatches(args.query, concepts, results);
           const hits = results
             .map((m) => {
-              const rank = allowFile ? fileMatch(files, m.files).rank : 0;
+              const { rank, token, exactName, absolute } = allowFile
+                ? fileMatch(files, m.files)
+                : { rank: 0, token: "", exactName: false, absolute: false };
               if (rank) filePriority.set(m, rank);
               return {
                 m,
                 rank,
+                token,
+                exactName,
+                absolute,
                 score: Math.max(
                   scoreMemory(m, rankingQuery),
                   aliases.has(m) ? 1 : 0,
@@ -92,7 +104,10 @@ export const register: ToolRegister = (editor, deps) => {
                   x.rank > 0 ||
                   admitsRow(x.m, concepts)),
             );
-          results = hits.sort(matchOrder(files, hits)).map((x) => x.m);
+          hits.sort(matchOrder(files, hits));
+          if (allowFile)
+            preferExactNames(hits, fileContext(args.query).long, displaced);
+          results = hits.map((x) => x.m);
         }
         // the default window was 20. A live audit joined 1,090 recall
         // events to their session transcripts: rank-1 rows go on to be
@@ -120,6 +135,7 @@ export const register: ToolRegister = (editor, deps) => {
               dedupeAt,
               undefined,
               filePriority,
+              displaced,
             )
           : { rows: results.slice(-limit), groups: [] };
         const limited = grouped.rows;

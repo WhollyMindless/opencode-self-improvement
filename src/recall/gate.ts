@@ -18,8 +18,8 @@
 // History and measurements: docs/adr/0001.
 import type { Memory } from "../store/model/memory.ts";
 import {
-  LONG_QUERY_TOKENS,
   isRelevanceModifier,
+  LONG_QUERY_TOKENS,
   proseQuery,
   QUERY_STOPWORDS,
   words,

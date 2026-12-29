@@ -235,11 +235,11 @@ export function dedupeWindowGrouped(
   threshold: number,
   groupAdditions: boolean = ambiguousEnabled(),
   filePriority?: ReadonlyMap<Memory, number>,
+  displaced?: ReadonlyMap<number, number>,
 ): GroupedWindow {
   if (threshold <= 0 || ranked.length <= 1)
     return { rows: ranked.slice(0, limit), groups: [] };
-  // Token sets are built lazily and cached per index: the loop stops once
-  // `limit` rows are kept, so eager tokenization of every candidate costs
+  // Token sets are built lazily and cached per index. Eager tokenization costs
   // 1.7ms/12.5ms/96.4ms at 200/2k/10k candidates on every query recall.
   // Lazy cost is window-sized.
   const tokenCache = new Map<number, Set<string>>();
@@ -268,9 +268,25 @@ export function dedupeWindowGrouped(
     return cmpTs(a.ts, b.ts);
   };
   const kept: number[] = [];
-  for (let i = 0; i < ranked.length && kept.length < limit; i++) {
+  let next = 0;
+  let checked = 0;
+  while (next < ranked.length) {
+    // A filename promotion can push a newer correction past the cut.
+    // Revisit only displaced slots from the prefix we actually consumed.
+    // If a correction frees a slot, resume filling at the original cut.
+    const full = kept.length >= limit;
+    let i = next;
+    if (full) {
+      if (!displaced?.size || checked >= next) break;
+      const moved = displaced.get(checked++);
+      if (moved === undefined || moved < next) continue;
+      i = moved;
+    } else {
+      next++;
+      if (checked && kept.includes(i)) continue;
+    }
     if (tokensOf(i).size < MIN_CONTENT) {
-      kept.push(i);
+      if (!full) kept.push(i);
       continue;
     }
     // With grouping off the first clash decides. With grouping on the scan walks
@@ -316,6 +332,7 @@ export function dedupeWindowGrouped(
       if (compare(ranked[k]!, ranked[i]!) >= 0) outranked = true;
       else beaten.push(pos);
     }
+    if (full && collapse < 0) continue;
     if (
       collapse < 0 &&
       addition >= 0 &&

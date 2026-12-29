@@ -18,7 +18,11 @@ import {
   rowConcepts,
   sharedConcepts,
 } from "../../src/recall/gate.ts";
-import { fileMatch, fileQuery } from "../../src/recall/file-match.ts";
+import {
+  fileMatch,
+  fileQuery,
+  preferExactNames,
+} from "../../src/recall/file-match.ts";
 import { scoreMemories } from "../../src/recall/score.ts";
 import { appendMemory } from "../../src/store/files/append.ts";
 import { loadAll } from "../../src/store/files/load.ts";
@@ -203,6 +207,135 @@ describe("file-keyed surfacing", () => {
     expect(scoreMemories("the", [fileRow(["docs/the"])], 1)).toEqual([]);
   });
 
+  test("a filename in a short prompt beats a nested path with the same name", () => {
+    for (const file of [
+      "index.ts",
+      "package.json",
+      "foo+bar.ts",
+      "abc[xyz].tsx",
+    ]) {
+      const exact = fileRow([file]);
+      const nested = { ...fileRow([`apps/web/${file}`]), content: "fix build" };
+      expect(scoreMemories(`fix ${file}`, [nested, exact], 1)).toEqual([exact]);
+    }
+  });
+
+  test("multiple exact filenames keep priority in automatic and pull windows", () => {
+    const exact = fileRow(["index.ts"]);
+    const second = { ...exact, content: "second exact row" };
+    const nested = ["web", "api", "data"].map((dir) => ({
+      ...fileRow([`apps/${dir}/index.ts`]),
+      content: `fix ${dir} build`,
+    }));
+    const rows = [...nested, exact, second];
+    expect(scoreMemories("fix index.ts", rows, 1)[0]?.files).toEqual([
+      "index.ts",
+    ]);
+    const pull = scoreMemories("fix index.ts", rows, 3);
+    expect(pull).toContain(exact);
+    expect(pull).toContain(second);
+  });
+
+  test("bare filename hits leave stronger prose in place even when words overlap", () => {
+    for (const [query, file, content] of [
+      [
+        "migration package.json",
+        "package.json",
+        "Database migration timeout retry uses advisory locks",
+      ],
+      [
+        "database migration troubleshooting database-migration.ts",
+        "database-migration.ts",
+        "database migration troubleshooting uses advisory locks",
+      ],
+      [
+        "why does the user service cache fail in user-service-cache.ts",
+        "user-service-cache.ts",
+        "user service cache fails when redis evicts keys",
+      ],
+    ]) {
+      const rows = Array.from({ length: 5 }, () => fileRow([file]));
+      const answer = { ...fileRow([]), content };
+      expect(scoreMemories(query, [...rows, answer], 3)[0]).toBe(answer);
+    }
+  });
+
+  test("filename priority leaves other filenames and prose in their slots", () => {
+    const rows = [
+      fileRow(["apps/web/index.ts"]),
+      fileRow([]),
+      fileRow(["apps/api/config.ts"]),
+      fileRow(["index.ts"]),
+    ];
+    const query = fileQuery("fix index.ts config.ts", rows);
+    const hits = rows.map((m) => ({
+      m,
+      score: 0,
+      ...fileMatch(query, m.files),
+    }));
+    const displaced = new Map<number, number>();
+    preferExactNames(hits, () => false, displaced);
+    expect(hits.map((hit) => hit.m)).toEqual([
+      rows[3],
+      rows[1],
+      rows[2],
+      rows[0],
+    ]);
+    expect(displaced).toEqual(new Map([[0, 3]]));
+  });
+
+  test("strong prose on a nested file survives five weaker same-name hits", () => {
+    const answer = {
+      ...fileRow(["apps/db/index.ts"]),
+      content: "database migration timeout retry uses advisory locks",
+    };
+    const weak = Array.from({ length: 5 }, (_, i) => ({
+      ...fileRow(["index.ts"]),
+      content: `database reference ${i}`,
+    }));
+    const query = "why does database migration timeout retry fail in index.ts";
+    expect(scoreMemories(query, [...weak, answer], 3)[0]).toBe(answer);
+  });
+
+  test("each matching file can supply evidence regardless of stored order", () => {
+    for (const files of [
+      ["apps/web/other.ts", "index.ts"],
+      ["index.ts", "apps/web/other.ts"],
+    ]) {
+      const row = { ...fileRow(files), content: "index details" };
+      expect(scoreMemories("fix other.ts index.ts", [row], 1)).toEqual([row]);
+      expect(
+        scoreMemories("fix other.ts index.ts", [fileRow(files)], 1),
+      ).toEqual([]);
+    }
+  });
+
+  test("an absolute-path correction keeps its place in a short window", () => {
+    for (const key of ["C:/repo/index.ts", "/repo/index.ts"]) {
+      const correction = {
+        ...fileRow([key]),
+        ts: "2026-02-01T00:00:00.000Z",
+        content: "fix index.ts use new deployment command",
+      };
+      const older = [
+        fileRow(["index.ts"]),
+        fileRow(["index.ts"]),
+        fileRow(["index.ts"]),
+      ];
+      expect(
+        scoreMemories("fix index.ts", [...older, correction], 3),
+      ).toContain(correction);
+    }
+  });
+
+  test("an exact filename breaks a prose tie in a longer query", () => {
+    const exact = { ...fileRow(["index.ts"]), content: "export accounts" };
+    const nested = { ...exact, files: ["apps/web/index.ts"] };
+    expect(
+      scoreMemories("export database index.ts", [nested, exact], 1),
+    ).toEqual([exact]);
+  });
+
   test("a weak filename match cannot crowd out a strong prose answer", () => {
     const answer = {
       ...fileRow([]),
@@ -287,6 +420,10 @@ describe("file-keyed surfacing", () => {
   test("two distinct qualified keys corroborate each other in a long prompt", () => {
     const row = fileRow(["src/pricing.ts", "lib/cache.go"]);
     const one = fileRow(["src/pricing.ts"]);
+    const bare = fileRow(["pricing.ts", "cache.go"]);
+    expect(
+      scoreMemories("inspect pricing.ts cache.go tomorrow", [bare], 3),
+    ).toEqual([]);
     expect(
       scoreMemories(
         "inspect src/pricing.ts lib/cache.go tomorrow",

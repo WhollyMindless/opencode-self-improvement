@@ -182,6 +182,45 @@ describe("pullScopeFrom", () => {
 });
 
 describe("contextualPull scope behaviour", () => {
+  test("a newer absolute-path correction survives three bare names", async () => {
+    for (const name of [
+      "alpha",
+      "bravo",
+      "charlie",
+      "fix index.ts use new deployment command",
+    ]) {
+      await appendMemory({
+        type: "learning",
+        scope: "isolated",
+        content: name,
+        files: [name.startsWith("fix") ? "C:/repo/index.ts" : "index.ts"],
+      });
+    }
+    const rows = await contextualPull(
+      { tool: "grep", args: { pattern: "fix index.ts" } },
+      { output: "" },
+    );
+    expect(rows.map((row) => row.content)).toContain(
+      "fix index.ts use new deployment command",
+    );
+  });
+
+  test("grep output breaks ties between several exact filename hits", async () => {
+    for (const name of ["alpha", "bravo", "charlie", "delta", "echo"]) {
+      await appendMemory({
+        type: "learning",
+        scope: "isolated",
+        content: `${name} detail`,
+        files: ["index.ts"],
+      });
+    }
+    const rows = await contextualPull(
+      { tool: "grep", args: { pattern: "TODO index.ts" } },
+      { output: "12: TODO alpha detail" },
+    );
+    expect(rows[0]?.content).toBe("alpha detail");
+  });
+
   test("a grep result resolves tied basename hits without displacing the exact argument", async () => {
     for (const dir of ["web", "api", "docs", "build", ""]) {
       await appendMemory({

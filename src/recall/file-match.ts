@@ -76,29 +76,84 @@ export function fileMatch(
 ) {
   let rank = 0;
   let token = "";
+  let exactName = false;
+  let absolute = false;
+  const tokens: string[] = [];
   let exact = "";
   let multiple = false;
   for (const file of files ?? []) {
     const key = normalize(file);
     if (key.length < 3) continue;
     if (key === query.whole)
-      return { rank: 4, token: query.trimmed, multiple: false };
+      return {
+        rank: 4,
+        token: query.trimmed,
+        tokens: [query.trimmed],
+        absolute: false,
+        multiple: false,
+        exactName: false,
+      };
     for (const [path, raw] of query.paths.get(basename(key)) ?? []) {
       const [short, long] =
         key.length < path.length ? [key, path] : [path, key];
       if (key !== path && !long.endsWith(`/${short}`)) continue;
+      tokens.push(raw);
       const strength = !short.includes("/") ? 1 : key === path ? 3 : 2;
       if (strength === 3) {
         if (exact && exact !== key) multiple = true;
         exact = key;
       }
-      if (strength > rank) {
+      const literalName = strength === 1 && key === path;
+      if (strength > rank || (strength === rank && literalName && !exactName)) {
         rank = strength;
         token = raw;
+        exactName = literalName;
+        absolute = /^(?:[a-z]:)?\//.test(key);
       }
     }
   }
-  return { rank, token, multiple };
+  return { rank, token, tokens, multiple, exactName, absolute };
+}
+
+// Only exchange slots for the same filename. A global boost would move
+// unrelated prose down, and a pairwise exception would break sort transitivity.
+export function preferExactNames<
+  T extends {
+    rank: number;
+    token: string;
+    exactName: boolean;
+    absolute: boolean;
+    score: number;
+  },
+>(
+  ranked: T[],
+  longQuery: (token: string) => boolean,
+  displaced?: Map<number, number>,
+) {
+  if (!ranked.some((hit) => hit.exactName)) return;
+  const groups = new Map<string, number[]>();
+  for (const [i, hit] of ranked.entries()) {
+    // Without the checkout root, an absolute key might be the exact file.
+    // Keep its original slot so bare names cannot demote a newer correction.
+    if (hit.rank !== 1 || hit.absolute) continue;
+    // In prose a bare name only breaks ties. In a short lookup it takes
+    // priority over nested relative paths even if they match the verb.
+    const group = longQuery(hit.token)
+      ? `${hit.score}:${hit.token}`
+      : `*:${hit.token}`;
+    if (!groups.has(group)) groups.set(group, []);
+    groups.get(group)!.push(i);
+  }
+  for (const slots of groups.values()) {
+    const matches = slots.map((i) => ranked[i]);
+    let next = 0;
+    for (const exact of [true, false])
+      for (const [j, hit] of matches.entries()) {
+        if (hit.exactName !== exact) continue;
+        if (next > j) displaced?.set(slots[j], slots[next]);
+        ranked[slots[next++]] = hit;
+      }
+  }
 }
 
 type Match = { rank: number; score: number };
