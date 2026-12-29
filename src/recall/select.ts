@@ -75,7 +75,8 @@ export function modelFacingRows(
   // Contradiction surface: a bounded, deterministic code read — no model call.
   const conflict = new Map<Memory, Memory>();
   const repoDir = opts.conflictCheck ? opts.repoDir : undefined;
-  const disputedRefs = opts.disputedRefs ?? disputedSpecRefs(kept, repoDir);
+  const disputedRefs =
+    opts.disputedRefs ?? disputedSpecRefs(kept, repoDir, rows);
   if (repoDir) {
     for (const m of kept) {
       const clarified = clarifySpec(m, disputedRefs);

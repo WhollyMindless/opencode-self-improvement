@@ -21,6 +21,7 @@ import type { Expression } from "@babel/types";
 import { type Memory } from "../store/model/memory.ts";
 import { claimKey, numeric } from "../core/claim-key.ts";
 import { CODE_CHECKED_TAG } from "../core/tags.ts";
+import { updatedSpecs } from "./updated-specs.ts";
 
 export interface CodeFact {
   /** Repo-relative path where the declaration was read. */
@@ -220,6 +221,7 @@ function statedValue(claim: string): string | undefined {
 export function disputedSpecRefs(
   rows: readonly Memory[],
   repoDir?: string,
+  store: readonly Memory[] = rows,
 ): Set<string> {
   const disputed = new Set<string>();
   if (!repoDir) return disputed;
@@ -230,10 +232,21 @@ export function disputedSpecRefs(
     if (group) group.push(m);
     else specs.set(m.ref, [m]);
   }
+  if (!specs.size) return disputed;
+  const updates = updatedSpecs(rows, store);
   for (const [ref, group] of specs) {
-    if (group.length < 2) continue;
+    const previous = updates.get(ref);
+    if (group.length < 2 && !previous) continue;
     const fact = findConstant(repoDir, ref);
     if (!fact) continue;
+    // History can veto an edit, never create one. If every live requirement
+    // agrees with the code there is no stale instruction to suppress.
+    if (
+      previous &&
+      group.some((m) => !m.claim || valuesAgree(m.claim, fact.value) !== true)
+    )
+      group.push(...previous);
+    if (group.length < 2) continue;
     // Version strings such as "1.10" and "1.1" can name distinct releases.
     const stringLiteral = /^["']/.test(fact.value);
     let first: string | undefined;
