@@ -171,7 +171,7 @@ export function createOpenCodeLifecycle(
             const ledger = event.replayOnly
               ? new Map(sid && saved ? [[sid, { ...saved }]] : [])
               : deliveredRelevance;
-            injectMetadataRelevance(
+            const delivered = injectMetadataRelevance(
               raw?.messages,
               event.relevance,
               event.sessionID,
@@ -179,6 +179,8 @@ export function createOpenCodeLifecycle(
               event.isRelevanceLive,
               event.resumedFromPrompt || event.freshPrompt,
             );
+            if (delivered && event.relevance !== undefined)
+              await event.confirmRelevance?.(event.relevance);
           }),
         );
         keep(

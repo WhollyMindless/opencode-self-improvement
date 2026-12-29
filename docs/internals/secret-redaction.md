@@ -51,9 +51,21 @@ blocks, and high-entropy values assigned to names ending in `_KEY`, `_TOKEN`,
   best-effort sweep over known token families and high-entropy credential-shaped
   values — an exotic credential can survive it, so an export is still a file you
   hand out deliberately.
-- Deleting a row copies it, it does not scrub it. `deletions.logfmt` keeps the
-  deleted row's `content`, `tags`, `kw` and `issue` exactly as the row held them
-  — a restore-entry built from that line has to re-stamp and re-attach precisely
-  what was there — and redacts only the `reason`. So deleting a row that predates
-  redaction writes its credential into the audit. Snapshots carry whatever a
-  stored row holds, for the same reason. That retention is deliberate (#292).
+- `deletions.logfmt` keeps the deleted row's content, origin, recall keys,
+  issue, status and provenance for restoration. The audit redacts the operator's
+  reason, omits the verbatim user quote (`original`) and skips credential-shaped
+  values in the `verify`, `ref` and `claim` fields. A certificate-backed
+  row must earn its `code-checked` marker again after restore.
+  Deleting a row that predates redaction can still copy a credential from
+  its content or other retained fields into the audit. If restoration redacts
+  the content, it drops the old verification and conflict fields. Snapshots
+  retain the stored row as written (#292).
+
+### Possible follow-up for viewer restore
+
+If exact quotes become necessary for single-entry restore, the viewer could
+recover `original` from the existing pre-deletion snapshot without adding it
+to the deletion log (#950). This would require a reliable link to that
+snapshot and an unambiguous match to the unchanged row. A missing snapshot,
+ambiguous match or edited entry would still restore without a quote. The
+current viewer always omits the quote on single-entry restore.
