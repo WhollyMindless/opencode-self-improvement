@@ -260,7 +260,11 @@ function claimKey(stated: string, stringLiteral: boolean): string {
 function updatedSpecs(rows: readonly Memory[], store: readonly Memory[]) {
   const predecessors = new Map<string, Memory[]>();
   for (const m of store) {
-    if (m.reason !== "update" || !m.superseded_by) continue;
+    if (
+      !m.superseded_by ||
+      (m.reason !== "update" && m.reason !== "human_edit")
+    )
+      continue;
     const prior = predecessors.get(m.superseded_by);
     if (prior) prior.push(m);
     else predecessors.set(m.superseded_by, [m]);
@@ -274,15 +278,15 @@ function updatedSpecs(rows: readonly Memory[], store: readonly Memory[]) {
     predecessors.delete(next.ts);
     for (const m of previous) {
       if (
-        m.repo !== next.repo ||
-        m.repoPath !== next.repoPath ||
-        m.type !== next.type ||
-        m.scope !== next.scope ||
+        (m.repo ?? "global") !== (next.repo ?? "global") ||
+        (m.repo && m.repoPath !== next.repoPath) ||
+        (m.reason === "update" &&
+          (m.type !== next.type || m.scope !== next.scope)) ||
         !isInjectable({ ...m, superseded_by: undefined })
       )
         continue;
       if (!m.klass) pending.push(m);
-      else if (m.klass === "spec" && m.ref && m.claim) {
+      else if (m.klass === "spec" && m.ref) {
         const group = retired.get(m.ref);
         if (group) group.push(m);
         else retired.set(m.ref, [m]);

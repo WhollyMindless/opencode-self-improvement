@@ -17,6 +17,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { memoryRoot } from "../../src/core/config/paths.ts";
+import { editMemory } from "../../src/viewer/mutate.ts";
 import { disputedSpecRefs } from "../../src/recall/conflicts.ts";
 import { loadPlugin } from "../harness.ts";
 import { setCurrent, noteAuthored, resetState } from "../../src/core/state.ts";
@@ -306,6 +307,12 @@ describe("one shared model-facing selection path", () => {
         next,
       ]).has(live.ref);
     expect(disputed({})).toBe(true);
+    expect(disputed({ claim: undefined })).toBe(true);
+    expect(
+      disputedSpecRefs([live, { ...next, repo: "global" }], repo, [prior]).has(
+        live.ref,
+      ),
+    ).toBe(true);
     expect(disputed({ reason: "merge" })).toBe(false);
     expect(disputed({ superseded_by: "missing" })).toBe(false);
     expect(disputed({ claim: "800.00" })).toBe(false);
@@ -345,7 +352,7 @@ describe("one shared model-facing selection path", () => {
     ).toBe(true);
   });
 
-  test.each(["keyword", "prose"])(
+  test.each(["keyword", "prose", "viewer", "legacy"])(
     "a %s edit of the current requirement cannot revive the obsolete directive",
     async (kind) => {
       const plugin = await loadPlugin(repo, { autoCapture: false });
@@ -359,32 +366,68 @@ describe("one shared model-facing selection path", () => {
           claim: "800",
           tags: ["user-guided"],
         });
+        const epochs = createInjectionEpochs({
+          budget: 4000,
+          frontierBudget: 1000,
+          measuredTurns: new Map(),
+          noteHits: async () => {},
+        });
+        const delivered = async () => {
+          const parts: string[] = [];
+          await epochs.deliver(SID, (part) => parts.push(part));
+          return parts.join("\n");
+        };
+        await epochs.prompt(SID, "VAT pricing");
+        expect(await delivered()).toContain("fix fallbackVatBps to 800");
         const content =
           "VAT for the new fiscal policy sets fallbackVatBps to 500. See src/config.ts:1.";
+        if (kind === "legacy") {
+          setRepoScope(null);
+          setCurrent({ sessionID: "?" });
+        }
         const current = await appendMemory({
           ...requirement,
           content,
           claim: "500",
           tags: ["user-guided"],
+          ...(kind === "legacy" ? { sessionID: undefined } : {}),
         });
-        const result = await plugin.tool.memory_update.execute({
-          type: "context",
-          scope: "pricing",
-          query: current,
-          content:
-            kind === "keyword"
-              ? content
-              : "VAT for fallbackVatBps remains 500 after the change. See src/config.ts:1.",
-          kw: ["emergency tax"],
-        });
-        expect(result).toContain("superseded");
+        if (kind === "legacy") setCurrent({ sessionID: SID });
+        if (kind === "legacy")
+          expect(
+            (await loadAll()).find((m) => m.ts === current)?.repo,
+          ).toBeUndefined();
+        if (kind === "viewer") {
+          await editMemory({
+            ts: current,
+            type: "context",
+            scope: "vat",
+            content: content + " Confirmed.",
+            reason: "typo",
+          });
+        } else {
+          const result = await plugin.tool.memory_update.execute({
+            type: "context",
+            scope: "pricing",
+            query: current,
+            content:
+              kind === "keyword"
+                ? content
+                : "VAT for fallbackVatBps remains 500 after the change. See src/config.ts:1.",
+            kw: ["emergency tax"],
+          });
+          expect(result).toContain("superseded");
+        }
         const rows = await loadAll(),
           next = rows.find(
             (m) => m.ts === rows.find((x) => x.ts === current)?.superseded_by,
           );
-        expect(next?.kw).toContain("emergency tax");
+        if (kind !== "viewer") expect(next?.kw).toContain("emergency tax");
+        else expect(next?.scope).toBe("vat");
+        if (kind === "legacy") expect(next?.repo).toBe("global");
         expect(next?.klass).toBeUndefined();
         for (const text of [
+          await delivered(),
           await recallOutput(),
           await injectionBlock(),
           await pullOutput(),

@@ -26,7 +26,9 @@ Retire the obsolete row after confirming the requirement. Editing prose
 or keywords clears the edited row's classification. While that replacement
 is visible, the check follows its update history to keep an older competing
 specification from directing a code change. History can prompt a question.
-It cannot authorize an edit or supply a quote. The check applies when rendering memory. A tool
+It cannot authorize an edit or supply a quote. After confirming the requirement,
+align the code with it or retire the obsolete row or its replacement. This
+also applies to edits in the viewer. The check applies when rendering memory. A tool
 result already handed to the host remains part of its history.
 
 For numeric constants, `0.5` and `50%` agree. String versions like `"1.1"` and
