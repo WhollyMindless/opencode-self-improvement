@@ -167,7 +167,13 @@ export function withholdUngroundedGuidance(
     if (!unsupported && guidedAttestation(c, ledger).attested) continue;
     // A verbatim rule still stands on its own even when the model
     // attached an unsupported classification to it.
-    if (!unsupported || !c.original || c.original !== c.content || !c.guided) {
+    const verbatim =
+      unsupported &&
+      (!c.ref || !c.claim) &&
+      c.guided &&
+      c.original === c.content &&
+      userText.split(/(?<=[.!?])\s+|\n/).some((s) => s.trim() === c.original);
+    if (!verbatim) {
       c.guided = false;
       c.original = undefined;
     }

@@ -42,7 +42,8 @@ beforeEach(() => {
   dir = join(store.root, "repo");
   mkdirSync(dir);
 });
-for (const [old, next, reported] of [
+for (const [old, next, reported, history] of [
+  [52, 37, "", true],
   [52, 37, ""],
   [37, 52, ""],
   [
@@ -60,7 +61,7 @@ for (const [old, next, reported] of [
   test(
     reported
       ? `quoted text cannot replace current guidance: ${reported.slice(0, 20)}`
-      : `auto-capture supersedes a near-identical setting (${old} to ${next})`,
+      : `auto-capture supersedes a near-identical setting (${old} to ${next})${history ? " with prior turns" : ""}`,
     async () => {
       const p = await loadPlugin(dir, {
         autoCapture: true,
@@ -83,6 +84,12 @@ for (const [old, next, reported] of [
             { output, metadata: {} },
           );
           p.capture.context.messages = [
+            ...(history && n === next
+              ? [
+                  { role: "user" as const, content: policy(old) },
+                  { role: "assistant" as const, content: "I checked." },
+                ]
+              : []),
             {
               role: "user",
               content:

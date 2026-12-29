@@ -150,6 +150,22 @@ describe("ledger attestation", () => {
     expect(rule.guided).toBe(true);
     expect(rule.original).toBe(original);
   });
+  test("a substring cannot turn a prohibition into guidance", () => {
+    const original = "set MAX_RETRIES to 47.";
+    const rule = {
+      type: "context",
+      scope: "run",
+      content: original,
+      original,
+      guided: true,
+      klass: "spec" as const,
+      ref: "MAX_RETRIES",
+      claim: "47",
+    };
+    withholdUngroundedGuidance([rule], "", "Do not " + original);
+    expect(rule.guided).toBe(false);
+    expect(rule.original).toBeUndefined();
+  });
   test("junk input yields no refusals", () => {
     expect(withholdUngroundedGuidance([], "", "")).toBe(0);
     expect(

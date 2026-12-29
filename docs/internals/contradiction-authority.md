@@ -39,9 +39,10 @@ claim. Assistant output, fenced blocks and Markdown block quotes do not
 supply evidence. A plain declaration pasted as user text can still look
 like a requirement.
 For example, “Set TAX_RATE to 8.25%” can support `0.0825`. “Fix the failing
-tax test” cannot. Indirect wording and conflicting declarations may lose
-guidance priority. An exact user quote stored as the entire rule can keep
-its guidance tag without a code verdict. The ordinary capture checks
+tax test” cannot. The last direct declaration of the same name takes
+precedence. Indirect wording, extra qualifiers and ambiguous corrections
+can lose guidance priority. If the model supplies an incomplete classification,
+a full user statement stored verbatim can keep its tag without a code verdict. The ordinary capture checks
 still apply to the prose.
 This check does not reclassify existing rows.
 

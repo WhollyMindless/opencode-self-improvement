@@ -10,6 +10,27 @@ test("the user names the subject and value in the same assertion", () => {
   ).toBe(true);
   expect(userSpecified("LABEL", "47", "Set LABEL to 47.")).toBe(true);
   expect(userSpecified("LABEL", "47", "LABEL=47")).toBe(true);
+  expect(userSpecified("LABEL", "47", "LABEL is 47. It should be 83.")).toBe(
+    false,
+  );
+  expect(userSpecified("LABEL", "47", "LABEL is 47. Make it 83.")).toBe(false);
+  expect(userSpecified("LABEL", "47", "LABEL is 47. That is wrong.")).toBe(
+    false,
+  );
+  expect(
+    userSpecified("LABEL", "47", "LABEL is 47, and the correct value is 83."),
+  ).toBe(false);
+  expect(userSpecified("LABEL", "83", "LABEL is 47. LABEL must be 83.")).toBe(
+    true,
+  );
+  expect(userSpecified("LABEL", "47", "~~~~\n~~~\nLABEL=47\n~~~~")).toBe(false);
+  expect(
+    userSpecified(
+      "HOLD_MINUTES",
+      "37",
+      "HOLD_MINUTES is 37 minutes for express, which is wrong.",
+    ),
+  ).toBe(false);
   expect(userSpecified("LABEL", "47", "LABEL is 47, which is wrong.")).toBe(
     false,
   );

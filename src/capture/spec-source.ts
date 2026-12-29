@@ -1,7 +1,42 @@
 import { claimKey } from "../core/claim-key.ts";
 
-// Recognize a narrow set of direct assertions. A model cannot supply the
-// evidence for its own claim. Ambiguity costs priority, never the prose.
+// Restrict comparison to the same literal or an explicit percentage.
+// Numeric-looking text such as versions 1.10 and 1.1 can be distinct.
+function matchesValue(words: string, claim: string, rhs: string): boolean {
+  // A quoted setting may carry the unit named by the identifier and a
+  // description. Keep a list of examples with its introductory clause.
+  const setting =
+    /^(\d+) ([a-zA-Z]+)(?: (?:from|for|after|before|per) [^\d,.!?]+(?:, including [^\d.!?]+)?)?$/.exec(
+      rhs,
+    );
+  if (setting && words.endsWith(" " + setting[2].toLowerCase())) {
+    return claim === setting[1] || claim === setting[1] + " " + setting[2];
+  }
+
+  const [value, ...tail] = rhs.split(/,\s+/);
+  // A subsequent clause might correct this one. Accept an explicit
+  // contrast or a separate named setting, never an implicit correction.
+  if (
+    tail.some(
+      (s) =>
+        !/^not \S+$/i.test(s) &&
+        (!/^(?:and )?the [\w ]+ is /i.test(s) ||
+          /\b(?:correct|value|instead|actually|wrong)\b/i.test(s) ||
+          s.replaceAll("_", " ").toLowerCase().includes(words)),
+    )
+  )
+    return false;
+  if (value === claim) return true;
+  const raw = value.replace(/ percent$/i, "%");
+  return (
+    (raw.endsWith("%") || claim.endsWith("%")) &&
+    claimKey(raw, false) === claimKey(claim, false)
+  );
+}
+
+// Only direct declarations in user turns can support a specification.
+// Keep the latest explicit declaration so an older turn cannot veto a
+// correction. An ambiguous follow-up cannot authorize a code change.
 export function userSpecified(
   ref: string,
   claim: string,
@@ -14,71 +49,43 @@ export function userSpecified(
   let found = false;
   let fence = "";
   for (const line of userText.split("\n")) {
-    const marker = /^\s*(```|~~~)/.exec(line)?.[1];
-    if (marker) {
-      fence = fence === marker ? "" : fence || marker;
+    if (fence) {
+      const close = line.trim();
+      if (
+        close.length >= fence.length &&
+        [...close].every((c) => c === fence[0])
+      )
+        fence = "";
       continue;
     }
+    fence = /^\s*(`{3,}|~{3,})/.exec(line)?.[1] ?? "";
     if (fence || /^\s*>/.test(line)) continue;
     for (const part of line.split(/(?<=[.!?;])\s+/)) {
       if (part.length > 512) continue;
       const statement = part
         .trim()
-        .replace(/[`]/g, "")
+        .replaceAll("`", "")
         .replace(/[.!;]$/, "");
       if (!statement || statement.includes("?")) continue;
       const declaration = statement
+        .replace(/^[-*] +/, "")
         .replace(/^(?:no|actually|instead),\s+/i, "")
-        .replace(/^(?:please )?(?:set|change|update) /i, "")
+        .replace(/^(?:please )?(?:set|make|change|update) /i, "")
         .replace(/^the (?:constant )?/i, "");
+      if (
+        /^(?:it|this|that) (?:is|should|must|needs|has|to|\d)/i.test(
+          declaration,
+        )
+      )
+        found = false;
       const match =
         /^([\w ]+?)(?: in [\w./-]+)?(?: (?:must be|should be|has to be|needs to be|is|to|from \S+ to) | *[:=] *)(.+)$/i.exec(
           declaration,
         );
       if (!match) continue;
       const [, subject, rhs] = match;
-      if (subject !== ref && subject.toLowerCase() !== words) continue;
-      // An explicit setting can carry the unit named by the identifier
-      // and context, as in "HOLD_MINUTES is 37 minutes from arrival".
-      const setting =
-        /^(\d+) ([a-zA-Z]+)(?: (?:from|for|after|before|per) [^\d.!?]+)?$/.exec(
-          rhs,
-        );
-      if (
-        setting &&
-        words.endsWith(" " + setting[2].toLowerCase()) &&
-        (claim === setting[1] || claim === setting[1] + " " + setting[2])
-      ) {
-        found = true;
-        continue;
-      }
-      const [value, ...tail] = rhs.split(/,\s+/);
-      // A second instruction can contradict the first even if the model
-      // copied only the first clause. Allow a separate named declaration.
-      if (
-        tail.some(
-          (s) =>
-            !/^not \S+$/i.test(s) &&
-            (!/^(?:and )?the [\w ]+ is /i.test(s) ||
-              s.includes(ref) ||
-              s.toLowerCase().includes(words)),
-        )
-      )
-        return false;
-      if (value === claim) {
-        found = true;
-        continue;
-      }
-
-      // Only normalize explicit percentages. Text such as release numbers
-      // 1.10 and 1.1 can refer to different things.
-      const raw = value.replace(/ percent$/i, "%");
-      if (
-        !(raw.endsWith("%") || claim.endsWith("%")) ||
-        claimKey(raw, false) !== claimKey(claim, false)
-      )
-        return false;
-      found = true;
+      if (subject === ref || subject.toLowerCase() === words)
+        found = matchesValue(words, claim, rhs);
     }
   }
   return found;
