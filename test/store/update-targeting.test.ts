@@ -181,6 +181,35 @@ describe("memory_update row targeting", () => {
     expect(isActive((await byId(c))!)).toBe(false);
   });
 
+  test("retrying a retired id leaves the row citing it untouched", async () => {
+    const id = await seed(ALPHA);
+    await seed(`beta deploy audit references ${id}`);
+    const edit = { query: id, content: "alpha lint now runs oxlint" };
+    expect(await update(edit)).toContain(`superseded ${id}`);
+    const before = await rows();
+
+    expect(await update(edit)).toContain("was already updated");
+    const changed = await update({ query: id, content: "switch to biome" });
+    expect(changed).toContain("blocked");
+    expect(await rows()).toEqual(before);
+  });
+
+  test("a missing full id cannot select a row by its text", async () => {
+    const id = "2020-01-02T03:04:05Z";
+    const citation = await seed(`beta deploy audit references ${id}`);
+    const before = await rows();
+    const out = await update({
+      query: ` ${id.toLowerCase()} `,
+      content: "alpha lint now runs oxlint",
+    });
+    expect(out).toContain("blocked");
+    expect(await rows()).toEqual(before);
+    expect(resolveMemoryTarget(before, `references ${id}`)).toMatchObject({
+      status: "ok",
+      target: { ts: citation },
+    });
+  });
+
   test("an unmatched query writes nothing", async () => {
     await seed(ALPHA);
     const before = await rows();
@@ -230,6 +259,10 @@ describe("memory_update row targeting", () => {
     const all = await rows();
 
     expect(resolveMemoryTarget(all, a)).toMatchObject({
+      status: "ok",
+      target: { ts: a },
+    });
+    expect(resolveMemoryTarget(all, ` ${a.toLowerCase()} `)).toMatchObject({
       status: "ok",
       target: { ts: a },
     });

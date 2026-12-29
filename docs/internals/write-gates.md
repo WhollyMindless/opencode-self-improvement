@@ -52,6 +52,8 @@ Two limits worth knowing before trusting a clean report. Rows are selected by re
 
 A prose edit carries the previous row's ordinary tags, issue link, retrieval keywords, open/settled standing and repository forward to the new row, so updating a `global` row from one machine keeps it global for every other. Capture-only guidance provenance is stripped by the replacement: an ordinary edit cannot re-mint a `user-guided` tag or a contradiction verdict.
 
+A full timestamp by itself selects only that row ID. To update a memory that mentions a timestamp, include surrounding words in the query or use the citing memory's own ID.
+
 Naming a row that an earlier update already superseded reports the duplicate when the live successor already holds exactly that content. When only the metadata you named differs, the update runs against the successor instead of dead-ending.
 
 If a failure happens after the new row is already durable, the reply says `PARTIAL`. The message names what failed, the replacement stands on disk, and `memory_undo` (merge or force) brings the old row back.
