@@ -12,6 +12,7 @@ import { isIP } from "node:net";
 import { randomBytes, timingSafeEqual } from "node:crypto";
 import { serve, type Server } from "bun";
 import { z, type ZodTypeAny } from "zod";
+import type { EditFields } from "../store/model/rewrite.ts";
 import {
   BlockBody,
   DeleteBody,
@@ -295,35 +296,22 @@ function splitScalar(value: unknown): string[] | undefined {
     : undefined;
 }
 
-// The metadata a deletion audit line carries for the deleted row.
-// Kept out of the client contract: restore resolves it here, from the store's
-// own record, rather than trusting replayed bytes.
-interface DeletionMeta {
-  tags?: string[];
-  kw?: string[];
-  files?: string[];
-  issue?: string;
-  status?: MemoryStatus;
-  repo?: string;
-  repoPath?: string;
-}
+// The client supplies the row text. Even a changed or legacy replay must
+// resolve ownership and recall metadata from the audit when available.
+type DeletionMeta = Omit<EditFields, "type" | "scope" | "content">;
 
 function auditMeta(f: NonNullable<ReturnType<typeof parseLine>>): DeletionMeta {
-  const tags = splitScalar(f.tags);
-  const kw = splitScalar(f.kw);
-  const files = splitScalar(f.files);
+  const status: MemoryStatus | undefined =
+    f.status === "open" || f.status === "settled" ? f.status : undefined;
   return {
-    ...(tags ? { tags } : {}),
-    ...(kw ? { kw } : {}),
-    ...(files ? { files } : {}),
-    ...(typeof f.issue === "string" && f.issue ? { issue: f.issue } : {}),
-    ...(f.status === "open" || f.status === "settled"
-      ? { status: f.status }
-      : {}),
-    ...(typeof f.repo === "string" && f.repo ? { repo: f.repo } : {}),
-    ...(typeof f.repoPath === "string" && f.repoPath
-      ? { repoPath: f.repoPath }
-      : {}),
+    tags: splitScalar(f.tags),
+    kw: splitScalar(f.kw),
+    files: splitScalar(f.files),
+    issue: typeof f.issue === "string" && f.issue ? f.issue : undefined,
+    status,
+    repo: typeof f.repo === "string" && f.repo ? f.repo : undefined,
+    repoPath:
+      typeof f.repoPath === "string" && f.repoPath ? f.repoPath : undefined,
   };
 }
 
