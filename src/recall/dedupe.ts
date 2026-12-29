@@ -236,6 +236,7 @@ export function dedupeWindowGrouped(
   groupAdditions: boolean = ambiguousEnabled(),
   filePriority?: ReadonlyMap<Memory, number>,
   displaced?: ReadonlyMap<number, number>,
+  corrections: readonly number[] = [],
 ): GroupedWindow {
   if (threshold <= 0 || ranked.length <= 1)
     return { rows: ranked.slice(0, limit), groups: [] };
@@ -270,6 +271,7 @@ export function dedupeWindowGrouped(
   const kept: number[] = [];
   let next = 0;
   let checked = 0;
+  let correction = 0;
   while (next < ranked.length) {
     // A filename promotion can push a newer correction past the cut.
     // Revisit only displaced slots from the prefix we actually consumed.
@@ -277,13 +279,18 @@ export function dedupeWindowGrouped(
     const full = kept.length >= limit;
     let i = next;
     if (full) {
-      if (!displaced?.size || checked >= next) break;
-      const moved = displaced.get(checked++);
+      // A bare name can also sort ahead of an absolute correction without
+      // a slot exchange. Check those candidates even at a one-row limit.
+      let moved: number | undefined;
+      if (displaced?.size && checked < next) moved = displaced.get(checked++);
+      else if (correction < corrections.length)
+        moved = corrections[correction++];
+      else break;
       if (moved === undefined || moved < next) continue;
       i = moved;
     } else {
       next++;
-      if (checked && kept.includes(i)) continue;
+      if ((checked || correction) && kept.includes(i)) continue;
     }
     if (tokensOf(i).size < MIN_CONTENT) {
       if (!full) kept.push(i);

@@ -301,15 +301,19 @@ test("bare and mixed filename prompts keep newer corrections with absolute paths
     "fix index.ts",
     "database migration timeout index.ts",
   ]) {
-    const result = await recallRows(
-      [
-        { files: ["index.ts"], content: `${stem} primary` },
-        { files: ["C:/repo/index.ts"], content: `${stem} secondary` },
-      ],
-      query,
-    );
-    expect(result).toContain("secondary");
-    expect(result).not.toContain("primary");
+    for (const limit of [1, 5]) {
+      const result = await recallRows(
+        [
+          { files: ["index.ts"], content: `${stem} primary` },
+          { files: ["C:/repo/index.ts"], content: `${stem} secondary` },
+        ],
+        query,
+        true,
+        limit,
+      );
+      expect(result).toContain("secondary");
+      expect(result).not.toContain("primary");
+    }
   }
 });
 

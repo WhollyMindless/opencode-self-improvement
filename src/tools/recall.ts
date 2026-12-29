@@ -70,9 +70,13 @@ export const register: ToolRegister = (editor, deps) => {
         if (args.type) results = results.filter((m) => m.type === args.type);
         const filePriority = new Map<Memory, number>();
         const displaced = new Map<number, number>();
+        const corrections: number[] = [];
         if (args.query) {
           const gate = gateEnabled();
           const files = fileQuery(args.query, results);
+          const bare =
+            !files.whole.includes("/") &&
+            files.paths.get(files.whole)?.has(files.whole);
           const allowFile = !gate || !QUERY_STOPWORDS.has(files.whole);
           const concepts = gate ? queryConcepts(args.query) : [];
           const rankingQuery = gate ? proseQuery(args.query) : args.query;
@@ -84,11 +88,8 @@ export const register: ToolRegister = (editor, deps) => {
                 : { rank: 0, names: [], exactName: false, absolute: false };
               // A bare query can't distinguish a root file from its absolute
               // path. Let recency decide near-copy clashes for that pair.
-              if (
-                rank &&
-                !(rank === 1 && absolute && !files.whole.includes("/"))
-              )
-                filePriority.set(m, rank);
+              if (rank)
+                filePriority.set(m, bare && rank === 1 && absolute ? 4 : rank);
               return {
                 m,
                 rank,
@@ -113,6 +114,18 @@ export const register: ToolRegister = (editor, deps) => {
           hits.sort(matchOrder(files, hits));
           if (allowFile)
             preferExactNames(hits, fileContext(args.query).long, displaced);
+          const bareNames = new Set<string>();
+          const exactBare = bare && hits[0]?.rank === 4;
+          for (const hit of hits)
+            if (hit.exactName)
+              for (const name of hit.names) bareNames.add(name);
+          if (exactBare || bareNames.size)
+            for (const [i, hit] of hits.entries())
+              if (
+                hit.absolute &&
+                (exactBare || hit.names.some((name) => bareNames.has(name)))
+              )
+                corrections.push(i);
           results = hits.map((x) => x.m);
         }
         // the default window was 20. A live audit joined 1,090 recall
@@ -142,6 +155,7 @@ export const register: ToolRegister = (editor, deps) => {
               undefined,
               filePriority,
               displaced,
+              corrections,
             )
           : { rows: results.slice(-limit), groups: [] };
         const limited = grouped.rows;

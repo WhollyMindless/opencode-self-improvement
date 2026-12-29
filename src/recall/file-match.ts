@@ -139,28 +139,42 @@ export function preferExactNames<
   displaced?: Map<number, number>,
 ) {
   if (!ranked.some((hit) => hit.exactName)) return;
-  const groups = new Map<string, number[]>();
+  // A row naming two files connects their competing slots. Partition each
+  // connected set once, so neither file order nor a second swap loses a hit.
+  const owner = new Map<string, number>();
+  const parent = new Map<number, number>();
+  function root(i: number) {
+    while (parent.has(i)) {
+      const next = parent.get(i)!;
+      parent.set(i, parent.get(next) ?? next);
+      i = next;
+    }
+    return i;
+  }
+  const eligible: number[] = [];
   for (const [i, hit] of ranked.entries()) {
     // Without the checkout root, an absolute key might be the exact file.
-    // Keep its original slot so bare names cannot demote a newer correction.
     if (hit.rank !== 1 || hit.absolute) continue;
-    // In prose a bare name only breaks ties. In a short lookup it takes
-    // priority over nested relative paths even if they match the verb.
-    for (const name of new Set(hit.names)) {
-      const group = longQuery(name) ? `${hit.score}:${name}` : `*:${name}`;
-      if (!groups.has(group)) groups.set(group, []);
-      groups.get(group)!.push(i);
+    eligible.push(i);
+    for (const name of hit.names) {
+      // In prose only break ties. In short lookups prefer the literal name.
+      const key = longQuery(name) ? `${hit.score}:${name}` : `*:${name}`;
+      const first = owner.get(key);
+      if (first === undefined) owner.set(key, i);
+      else {
+        const a = root(first);
+        const b = root(i);
+        if (a !== b) parent.set(Math.max(a, b), Math.min(a, b));
+      }
     }
   }
-  // A multi-file row can compete under either name. Resolve overlaps in
-  // stable name order, and exchange each slot at most once.
-  const used = new Set<number>();
-  for (const key of [...groups.keys()].sort()) {
-    const slots = groups.get(key)!.filter((i) => !used.has(i));
-    const first = slots.findIndex((i) => !ranked[i].exactName);
-    if (first < 0 || !slots.slice(first + 1).some((i) => ranked[i].exactName))
-      continue;
-    for (const i of slots) used.add(i);
+  const groups = new Map<number, number[]>();
+  for (const i of eligible) {
+    const group = root(i);
+    if (!groups.has(group)) groups.set(group, []);
+    groups.get(group)!.push(i);
+  }
+  for (const slots of groups.values()) {
     const matches = slots.map((i) => ranked[i]);
     let next = 0;
     for (const exact of [true, false])

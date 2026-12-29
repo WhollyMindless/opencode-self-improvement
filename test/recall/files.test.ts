@@ -348,6 +348,22 @@ describe("file-keyed surfacing", () => {
     }
   });
 
+  test("overlapping names promote the exact rows before the cutoff", () => {
+    const a = fileRow(["alpha.ts"]);
+    const b = fileRow(["beta.ts"]);
+    const query = "alpha.ts beta.ts";
+    for (const keys of [
+      ["alpha.ts", "beta.ts"],
+      ["beta.ts", "alpha.ts"],
+    ]) {
+      const pair = fileRow(keys);
+      const nested = keys.map((key) => fileRow(["src/" + key]));
+      expect(scoreMemories(query, [...nested, pair], 1)).toEqual([pair]);
+      const both = fileRow(keys.map((key) => "src/" + key));
+      expect(scoreMemories(query, [both, a, b], 2)).toEqual([a, b]);
+    }
+  });
+
   test("an absolute-path correction keeps its place in a short window", () => {
     for (const key of ["C:/repo/index.ts", "/repo/index.ts"]) {
       const correction = {
