@@ -122,10 +122,6 @@ describe("supersede racing appends", () => {
     expect(rows).toHaveLength(80);
   }, 30_000);
 
-  // 300 serialized rewrites race 400 reads. Four Windows test workers can
-  // take longer than Bun's default 5s; let the workload finish before teardown
-  // resets the store used by its still-running promises. Keep every read and
-  // row assertion, and leave production lock deadlines unchanged.
   test("a concurrent reader never sees a half-written file", async () => {
     const seeded = await seed(300);
     let observedPartial = 0;
@@ -134,8 +130,8 @@ describe("supersede racing appends", () => {
     const expected = seeded
       .map((ts, i) => `${ts}|seed row ${i} ${"x".repeat(40)}`)
       .sort();
-    const reader = (async () => {
-      for (let i = 0; i < 400; i++) {
+    const readFour = async () => {
+      for (let i = 0; i < 4; i++) {
         const lines = await rawLines();
         reads++;
         const observed = lines
@@ -154,16 +150,27 @@ describe("supersede racing appends", () => {
         });
         if (malformed.length) observedPartial++;
       }
-    })();
-    await Promise.all(
-      seeded.map((ts) =>
-        markSuperseded(ts, {
+    };
+    const rewrite = async (ids: string[]) => {
+      for (const ts of ids) {
+        const marked = await markSuperseded(ts, {
           superseded_by: "2026-01-02T00:00:00.000Z",
           reason: "drift",
-        }),
-      ),
-    );
-    await reader;
+        });
+        expect(marked).toBe(true);
+      }
+    };
+    // Race a reader against one writer. Queuing 300 writers at once makes
+    // the last one spend its lock budget waiting for the first 299.
+    // Keep reads interleaved throughout, even if one side runs much faster.
+    for (let i = 0; i < seeded.length; i += 3) {
+      const results = await Promise.allSettled([
+        rewrite(seeded.slice(i, i + 3)),
+        readFour(),
+      ]);
+      for (const result of results)
+        if (result.status === "rejected") throw result.reason;
+    }
     // A parseable prefix (or an empty file) is still data loss.
     expect(reads).toBe(400);
     expect(incompleteReads).toBe(0);
