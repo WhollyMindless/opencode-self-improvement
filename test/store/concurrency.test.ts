@@ -17,6 +17,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { memoryRoot } from "../../src/core/config/paths.ts";
 import { parseLine } from "../../src/core/logfmt/format.ts";
+import * as publish from "../../src/core/logfmt/publish.ts";
 import { readLines } from "../../src/core/logfmt/read.ts";
 import { appendMemory } from "../../src/store/files/append.ts";
 import { loadAll } from "../../src/store/files/load.ts";
@@ -130,52 +131,64 @@ describe("supersede racing appends", () => {
     const expected = seeded
       .map((ts, i) => `${ts}|seed row ${i} ${"x".repeat(40)}`)
       .sort();
-    const readFour = async () => {
-      for (let i = 0; i < 4; i++) {
-        const lines = await rawLines();
-        reads++;
-        const observed = lines
-          .map((line) => {
-            const row = parseLine(line);
-            return `${row?.ts}|${row?.content}`;
-          })
-          .sort();
-        if (JSON.stringify(observed) !== JSON.stringify(expected))
-          incompleteReads++;
-        const malformed = lines.filter((l) => {
-          const f = parseLine(l);
-          return (
-            !f || typeof f.ts !== "string" || typeof f.content !== "string"
-          );
-        });
-        if (malformed.length) observedPartial++;
-      }
+    const writeAtomic = publish.writeAtomic;
+    const observe = async () => {
+      const lines = await rawLines();
+      reads++;
+      const observed = lines
+        .map((line) => {
+          const row = parseLine(line);
+          if (typeof row?.ts !== "string" || typeof row.content !== "string")
+            observedPartial++;
+          return `${row?.ts}|${row?.content}`;
+        })
+        .sort();
+      // A parseable prefix (or an empty file) is still data loss.
+      if (JSON.stringify(observed) !== JSON.stringify(expected))
+        incompleteReads++;
     };
-    const rewrite = async (ids: string[]) => {
-      for (const ts of ids) {
+
+    // Start the reader at publication, after lock acquisition and snapshotting.
+    // Keep it running through the real handover, even on a slow filesystem.
+    let publications = 0;
+    const spy = spyOn(publish, "writeAtomic").mockImplementation(
+      async (file, content, since) => {
+        if (file !== store()) return writeAtomic(file, content, since);
+        publications++;
+        let writing = true;
+        const writer = writeAtomic(file, content, since).finally(() => {
+          writing = false;
+        });
+        const reader = (async () => {
+          for (let i = 0; writing || i < 2; i++) await observe();
+        })();
+        for (const result of await Promise.allSettled([writer, reader]))
+          if (result.status === "rejected") throw result.reason;
+      },
+    );
+    const successor = "2026-01-02T00:00:00.000Z";
+    try {
+      // One writer avoids spending the last writer's lock budget waiting
+      // for 299 earlier rewrites. The previous test races multiple writers.
+      for (const ts of seeded) {
         const marked = await markSuperseded(ts, {
-          superseded_by: "2026-01-02T00:00:00.000Z",
+          superseded_by: successor,
           reason: "drift",
         });
         expect(marked).toBe(true);
       }
-    };
-    // Race a reader against one writer. Queuing 300 writers at once makes
-    // the last one spend its lock budget waiting for the first 299.
-    // Keep reads interleaved throughout, even if one side runs much faster.
-    for (let i = 0; i < seeded.length; i += 3) {
-      const results = await Promise.allSettled([
-        rewrite(seeded.slice(i, i + 3)),
-        readFour(),
-      ]);
-      for (const result of results)
-        if (result.status === "rejected") throw result.reason;
+    } finally {
+      spy.mockRestore();
     }
-    // A parseable prefix (or an empty file) is still data loss.
-    expect(reads).toBe(400);
+    expect(publications).toBe(seeded.length);
+    expect(reads).toBeGreaterThanOrEqual(2 * seeded.length);
     expect(incompleteReads).toBe(0);
     expect(observedPartial).toBe(0);
-    expect(await rawLines()).toHaveLength(300);
+    const final = await rawLines();
+    expect(final).toHaveLength(seeded.length);
+    expect(
+      final.every((line) => parseLine(line)?.superseded_by === successor),
+    ).toBe(true);
   }, 30_000);
 });
 
