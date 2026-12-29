@@ -31,9 +31,11 @@ async function capture(
   brief: string,
   response: unknown,
   sid: string,
+  captureGuidedRules = false,
 ): Promise<Awaited<ReturnType<typeof loadPlugin>>> {
   const loaded = await loadPlugin(repo, {
     autoCapture: true,
+    captureGuidedRules,
     captureModel: "fake/model",
   });
   for (const [call, tool, args, output] of [
@@ -156,6 +158,7 @@ describe("hint-channel entry in a real capture pass", () => {
     ["The warehouse rejected the outbound label.", true, false],
     ["LABEL must be 83.", true, false],
     ["LABEL must be 83.", false, false],
+    ["LABEL must be 47_000.", false, false],
     ["LABEL must be 47.", true, true],
     ["LABEL must be 47.", false, true],
   ] as const)(
@@ -205,6 +208,36 @@ describe("hint-channel entry in a real capture pass", () => {
       );
     },
   );
+
+  test("a bad rewrite leaves the verbatim guided rule available", async () => {
+    const repo = join(fixture.root, "repo-rule");
+    mkdirSync(repo);
+    const original = "LABEL must be 83.";
+    plugin = await capture(
+      repo,
+      original + " Please investigate the dispatch contract.",
+      [
+        {
+          type: "context",
+          scope: "dispatch",
+          guided: true,
+          original,
+          content: "The LABEL constant must be 47 for outbound dispatch.",
+        },
+      ],
+      "rule-fallback",
+      true,
+    );
+    const rows = await loadAll();
+    expect(rows.find((r) => r.scope === "dispatch")?.tags).toEqual([
+      "auto-capture",
+    ]);
+    expect(
+      rows
+        .filter((r) => r.tags?.includes("user-guided"))
+        .map((r) => r.original),
+    ).toEqual([original]);
+  });
 
   test("a value stated in the brief keeps the grant and the verbatim quote", async () => {
     const repo = join(fixture.root, "repo-value");

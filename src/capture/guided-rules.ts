@@ -19,6 +19,7 @@
 //   fallback row.
 // - All functions are TOTAL like the rest of capture: junk input yields
 //   []/passthrough, never a throw.
+import { guidedValues } from "./attest.ts";
 import type { CaptureCandidate } from "./prompt.ts";
 
 /** Same normalisation the runtime quote check uses. */
@@ -142,6 +143,9 @@ export function mergeGuidedCandidates(
     // user's sentence now yields an extra fallback row instead of a merge. The
     // fact survives either way; a merge that quotes the wrong fact does not.
     const match = out.find((c) => {
+      // An unsupported rewrite would lose its grant at attestation.
+      // Leave the quote available for the verbatim fallback instead.
+      if (guidedValues(c, quote) === "unsupported") return false;
       if (c.original !== undefined) return normWs(c.original) === quote;
       if (normWs(c.content) === quote) return true;
       return (

@@ -72,32 +72,54 @@ export function statesValue(text: string): boolean {
   return /\d/.test(text);
 }
 
-// Compare numeric literals, including signs and percent markers. Only an explicit
-// percentage can cross spellings (e.g. 2.5 percent and 0.025).
-function values(text: string): Set<string> {
-  const result = new Set<string>();
-  for (const [raw] of text.matchAll(
-    /(?<![\w.])[+-]?\$?(?:(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?|\.\d+)(?:e[+-]?\d+)?(?:\s*%|\s+percent\b)?/gi,
-  )) {
-    result.add(raw.replace(/\s*(?:%|percent)$/i, "%"));
-  }
-  return result;
+// Keep version strings, numeric suffixes and unfamiliar forms such as
+// 0x83 intact. A shared prefix is not evidence for a different number.
+function values(text: string): string[] {
+  const literals = text.match(
+    /(?<![\w.])[+−-]?[$€£]?v?(?:\d{1,3}(?:,\d{3})+|\d+|\.\d+)(?:\.\d+)*(?:e[+-]?\d+)?\w*(?:[ \t]*%|[ \t]+percent\b)?/gi,
+  );
+  return (literals ?? []).map((s) =>
+    s.replaceAll(",", "").replace(/[ \t]*(?:%|percent)$/i, "%"),
+  );
 }
 
-function includesValues(source: Set<string>, proposed: Set<string>): boolean {
-  for (const value of proposed) {
-    if (source.has(value)) continue;
-    const key = claimKey(value, false);
-    if (
-      ![...source].some(
-        (v) =>
-          (v.endsWith("%") || value.endsWith("%")) &&
-          claimKey(v, false) === key,
-      )
-    )
-      return false;
+// Accept equivalent decimal and percentage spellings only when one
+// explicitly says percent. Keep currencies and version numbers literal.
+function includesValues(text: string, proposed: string[]): boolean {
+  const source = new Set(values(text));
+  const missing = proposed.filter((v) => !source.has(v));
+  if (!missing.length) return true;
+  const decimals = new Set<string>();
+  const percentages = new Set<string>();
+  for (const v of source) {
+    if (v.includes("$")) continue;
+    (v.endsWith("%") ? percentages : decimals).add(claimKey(v, false));
   }
-  return true;
+  return missing.every((v) => {
+    if (v.includes("$")) return false;
+    const key = claimKey(v, false);
+    return percentages.has(key) || (v.endsWith("%") && decimals.has(key));
+  });
+}
+
+// Check the fields independently so prose starting with "percent" cannot
+// change the meaning of a preceding claim. Classified rows have their own
+// authority rules. A keyword match cannot supply a missing user value.
+export function guidedValues(
+  candidate: CaptureCandidate,
+  userText: string,
+  quote?: string,
+): "unsupported" | "supported" | "none" {
+  if (candidate.klass) return "none";
+  const proposed = [
+    ...values(candidate.claim ?? ""),
+    ...values(candidate.content),
+  ];
+  if (!proposed.length) return "none";
+  return (!quote || includesValues(quote, proposed)) &&
+    includesValues(userText, proposed)
+    ? "supported"
+    : "unsupported";
 }
 
 // Word-boundary test on a haystack with no `\b`: `_` is a word character here
@@ -150,24 +172,15 @@ export function guidedAttestation(
   userText = "",
 ): AttestVerdict {
   if (candidate.guided !== true) return { attested: true, via: "undecidable" };
-  const proposed = `${candidate.claim ?? ""} ${candidate.content}`;
-  if (!candidate.klass && statesValue(proposed)) {
-    const numbers = values(proposed);
-    if (numbers.size) {
-      // A tool hit cannot supply a missing user value. Check the whole
-      // turn too, since a substring quote can cut a larger number short.
-      if (
-        !includesValues(values(userText), numbers) ||
-        (candidate.original &&
-          !includesValues(values(candidate.original), numbers))
-      )
-        return { attested: false };
-      return { attested: true, via: "value" };
-    }
-  }
+  // Check the user turns too, since a substring quote can cut a larger
+  // number short.
+  const evidence = guidedValues(candidate, userText, candidate.original);
+  if (evidence === "unsupported") return { attested: false };
   if (
+    evidence === "supported" ||
     statesValue(candidate.original ?? "") ||
-    (candidate.klass && statesValue(proposed))
+    (candidate.klass &&
+      statesValue(`${candidate.claim ?? ""} ${candidate.content}`))
   )
     return { attested: true, via: "value" };
   if (!candidate.kw || !candidate.kw.length)

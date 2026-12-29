@@ -59,9 +59,11 @@ For example, a quote saying `83` cannot support a proposed `47`. An explicit
 percentage can match its decimal equivalent. A missing value removes the
 priority, quote and comparison fields. Ordinary capture checks still apply.
 
-This is a check for numeric evidence only. A matching number could refer
-to another setting. It supplies no conflict verdict and cannot establish
-a specification. Existing rows and classified claims are unchanged.
+This checks numeric evidence only. A matching number could refer to
+another setting or use different units. Extra numbers such as line
+references can cost a row its priority. Matching a number supplies no
+conflict verdict and cannot establish a specification. Existing rows
+and classified claims are unchanged.
 
 ## What the check will read
 

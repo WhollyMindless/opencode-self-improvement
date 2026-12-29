@@ -84,6 +84,17 @@ describe("ledger attestation", () => {
   });
   test.each([
     ["47", "147", false],
+    ["47", "47_000", false],
+    ["47", "−47", false],
+    ["0x47", "0x83", false],
+    ["1.4.4", "1.4.3", false],
+    ["1.4.4", "1.4.4", true],
+    ["127.0.0.2", "127.0.0.1", false],
+    ["v47", "v83", false],
+    ["v83", "v83", true],
+    ["5000", "5,000", true],
+    ["5,000", "5000", true],
+    ["$47", "4700%", false],
     ["47", "-47", false],
     ["47", "47.5", false],
     ["47", "47%", false],
@@ -120,6 +131,17 @@ describe("ledger attestation", () => {
       claim: "47",
     };
     expect(guidedAttestation(row, "", "Use 147.").attested).toBe(false);
+    expect(
+      guidedAttestation(
+        {
+          ...row,
+          original: "Use 47%.",
+          content: "Percent for LABEL must be 47%.",
+        },
+        "",
+        "Use 47%.",
+      ).attested,
+    ).toBe(false);
     expect(
       guidedAttestation(
         { ...row, original: "Use 83." },
