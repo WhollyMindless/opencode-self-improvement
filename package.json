@@ -1,6 +1,6 @@
 {
   "name": "opencode-self-improvement",
-  "version": "0.56.26",
+  "version": "0.58.29",
   "description": "Durable memory for opencode: remember facts, decisions, and commands across sessions, plus a one-command per-repo setup (/repo-init).",
   "main": "index.ts",
   "exports": {
@@ -66,6 +66,7 @@
   "scripts": {
     "test:adapter-package": "bun scripts/test-adapter-package.ts",
     "test": "bun test ./test/ --parallel=4 --timeout=20000",
+    "test:performance": "bun bench/performance/run.ts",
     "test:simulator": "bun test ./test/simulator/ ./test/runtime/ --timeout=20000",
     "test:e2e": "bun test ./e2e/ --parallel=4 --timeout 240000",
     "gate": "bun scripts/merge-gate.ts",

@@ -49,6 +49,12 @@ const FILES_WIRE = {
     "File paths this memory is about (repo-relative when possible). Indexed for file-keyed surfacing: a future session that touches these files surfaces the row even when the wording differs. Indexed for matching only — never shown in an injected block.",
 };
 
+const USER_QUOTE_WIRE = {
+  type: "string",
+  description:
+    'Only when the user asked for this: their own words, copied from one message they typed in this session ("remember this" is enough). A match marks the memory user-stated: it needs no code evidence and memory_forget leaves it alone. Omit it for anything you inferred.',
+};
+
 const EXPECTED_WIRE = {
   memory_remember: {
     type: "object",
@@ -93,6 +99,7 @@ const EXPECTED_WIRE = {
         description:
           "true = a statement true for the CURRENT SESSION only: no durable memory row is created — it is injected into this session's context until compaction or a server restart, and the repository evidence log retains its text. Incompatible with global. Omitted = durable, as always.",
       },
+      userQuote: USER_QUOTE_WIRE,
     },
     required: ["type", "scope", "content"],
     additionalProperties: false,
@@ -157,6 +164,7 @@ const EXPECTED_WIRE = {
         description:
           "Settled or open; omitted keeps the target row's standing (an open frontier row stays open)",
       },
+      userQuote: USER_QUOTE_WIRE,
     },
     required: ["scope", "type", "content"],
     additionalProperties: false,

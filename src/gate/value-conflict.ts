@@ -37,7 +37,7 @@
 //      a difference in the fact. Retirement requires the correction to be
 //      the only thing that changed; anything coexisting is the pre-correction//      state — both rows inject, retrieval prefers the newer — never a
 //      hidden fact.
-import { USER_GUIDED_TAG } from "../core/tags.ts";
+import { USER_GUIDED_TAG, USER_STATED_TAG } from "../core/tags.ts";
 import { STOPWORDS, tokens } from "../core/tokenize.ts";
 import type { Memory } from "../store/model/memory.ts";
 import { valuesAgree } from "../recall/conflicts.ts";
@@ -248,20 +248,29 @@ export function symbolValues(content: string): Map<string, string> {
  *
  * Guided rows are protected from inferred writes: a captured inference must
  * not bury what the user stated — the user is the stronger claim. A guided
- * candidate may retire anything, including a stale guided row.
+ * candidate may retire anything, including a stale guided row. User-stated
+ * provenance extends the same guard: a row the user stated is retired
+ * only by another user-stated (or guided) candidate, never by an ordinary or
+ * inferred write.
  */
 export function valueConflicts(
   candidate: { type: string; content: string; tags?: string[] },
   live: readonly Memory[],
 ): ValueConflict[] {
   const guided = candidate.tags?.includes(USER_GUIDED_TAG) === true;
+  const stated = candidate.tags?.includes(USER_STATED_TAG) === true;
   const mine = symbolValues(candidate.content);
   if (mine.size === 0) return [];
   const out: ValueConflict[] = [];
   for (const m of live) {
     if (m.superseded_by) continue;
     if (m.type !== candidate.type) continue;
-    if (!guided && m.tags?.includes(USER_GUIDED_TAG)) continue;
+    if (
+      !guided &&
+      !stated &&
+      (m.tags?.includes(USER_GUIDED_TAG) || m.tags?.includes(USER_STATED_TAG))
+    )
+      continue;
     const theirs = symbolValues(m.content);
     if (theirs.size === 0) continue;
     let hit: { symbol: string; from: string } | undefined;

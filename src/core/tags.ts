@@ -30,5 +30,16 @@ export const CODE_CHECKED_TAG = "code-checked";
 // prompt.
 export const INIT_STAMP_TAG = "init-stamp";
 
+/**
+ * The user asked for this memory, shown by a quote found in a message they
+ * typed (`tools/user-quote.ts`). Distinct from the capture-only `user-guided`
+ * tag, which also grants injection priority. It exempts the row from the
+ * ambiguity rule. An ordinary write never retires it as a side effect and
+ * `memory_forget` keeps it, but `memory_update` and `memory_merge_review` can
+ * name it and retire it: a fact the user stated can still change. It is never
+ * rendered into the injected line, so it costs no prompt space.
+ */
+export const USER_STATED_TAG = "user-stated";
+
 // The public write boundaries reserve this same tag.
 export { USER_GUIDED_TAG } from "./guidance.ts";

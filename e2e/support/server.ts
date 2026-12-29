@@ -84,3 +84,27 @@ export async function startServer(guest: Guest) {
     clearTimeout(timer);
   }
 }
+
+/** Join a service-mode guest before removing its store. */
+export async function stopService(child: Bun.Subprocess, root: string) {
+  child.kill(9);
+  let guard: ReturnType<typeof setTimeout> | undefined;
+  try {
+    await Promise.race([
+      child.exited,
+      new Promise<never>((_, reject) => {
+        guard = setTimeout(
+          () =>
+            reject(
+              new Error(
+                `opencode serve PID ${child.pid} did not exit after kill; keeping ${root}`,
+              ),
+            ),
+          10_000,
+        );
+      }),
+    ]);
+  } finally {
+    clearTimeout(guard);
+  }
+}

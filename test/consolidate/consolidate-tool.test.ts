@@ -258,6 +258,33 @@ describe("memory_consolidate tool", () => {
     },
   );
 
+  test("the proposed commands apply when every row is user-stated", async () => {
+    const plugin = await loadPlugin(root);
+    const ctx = { sessionID: "ses_consolidate_stated" };
+    try {
+      for (const content of [A, B])
+        await appendMemory({
+          type: "learning",
+          scope: "build",
+          status: "settled",
+          content,
+          tags: ["user-stated"],
+        });
+      await recordHits("recall", ctx.sessionID, await loadAll(), [
+        "arm64",
+        "flimflam",
+      ]);
+      const report = await plugin.tools.memory_consolidate!.execute({}, ctx);
+      const commands = resolveCommands(report.content);
+      expect(commands).toHaveLength(1);
+      for (const command of commands)
+        await plugin.tools.memory_merge_review!.execute(command, ctx);
+      expect((await loadAll()).filter((m) => !m.superseded_by)).toHaveLength(1);
+    } finally {
+      await plugin.cleanup();
+    }
+  });
+
   test("it proposes the near-duplicates and leaves the store byte-identical", async () => {
     const p = await loadPlugin(process.cwd());
     for (const content of [A, B, C]) {

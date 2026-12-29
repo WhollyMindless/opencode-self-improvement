@@ -92,8 +92,10 @@ export interface LifecycleRegistration {
   /**
    * Stops admission synchronously and releases all available hooks once.
    * Already-started handlers finish against their captured delivery surfaces.
+   * Running captures can still send requests until `capturesDone` settles.
+   * Keep anything that shapes those requests in place until then.
    */
-  dispose(): Promise<void>;
+  dispose(capturesDone?: Promise<unknown>): Promise<void>;
 }
 
 /** Optional adapter diagnostics, separate from session events and stream failures. */

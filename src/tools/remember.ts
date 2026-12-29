@@ -6,7 +6,9 @@ import { auditCaveat, runWriteGate } from "../gate/gate.ts";
 import type { WriteCandidate } from "../gate/gate.ts";
 import { RememberArgs, validated } from "./schema.ts";
 import { nonCaptureTags } from "../core/guidance.ts";
+import { USER_STATED_TAG } from "../core/tags.ts";
 import { refuseCredentialOnly } from "./credential-only.ts";
+import { UNVERIFIED_QUOTE, userSaid } from "./user-quote.ts";
 
 export const register: ToolRegister = (editor, deps) => {
   const {
@@ -24,12 +26,17 @@ export const register: ToolRegister = (editor, deps) => {
         "Store a memory after the 4-gate write pipeline validates it (canonical graph, stale refs, dupes). An explicit save carries what must outlive the session: decisions made, working commands, user preferences, blockers hit, durable context, conventions. Skip anything derivable from the code or git history, small talk, and details that only mattered inside this conversation; a fact true only for the current session belongs in `session: true`, which stores no durable row. Blocked writes record evidence instead of persisting. Add `kw` — 3-5 aliases, synonyms, verb forms or the literal command a FUTURE session would search with — to make a row findable when the wording differs; keywords are indexed, never injected. If the row is about specific code files, add `files` — the file paths it is about; a FUTURE session touching those files surfaces the row even when the wording differs (file-keyed surfacing); file refs are indexed, never injected.",
       async execute(args, context): Promise<{ content: string }> {
         const { sid } = toolIds(context);
+        // Marked AFTER the reserved-tag strip, so the tag comes only from words
+        // the user typed and never from a forged `tags` entry.
+        const stated = await userSaid(deps, sid, args.userQuote);
+        const quoteNote = args.userQuote && !stated ? UNVERIFIED_QUOTE : "";
+        const tags = nonCaptureTags(args.tags);
         const candidate: WriteCandidate = {
           type: args.type,
           scope: args.scope,
           content: args.content,
           issue: args.issue,
-          tags: nonCaptureTags(args.tags),
+          tags: stated ? [...(tags ?? []), USER_STATED_TAG] : tags,
           kw: args.kw,
           files: args.files,
           status: args.status,
@@ -71,10 +78,12 @@ export const register: ToolRegister = (editor, deps) => {
         // missing, and the row itself stands.
         if (outcome.action === "promoted")
           return {
-            content: `Remembered: ${args.type} in ${args.scope}${auditCaveat(outcome)}`,
+            content: `Remembered: ${args.type} in ${args.scope}${auditCaveat(outcome)}${quoteNote}`,
           };
         if (outcome.action === "collapsed")
-          return { content: `Duplicate ignored: ${args.type}/${args.scope}` };
+          return {
+            content: `Duplicate ignored: ${args.type}/${args.scope}${quoteNote}`,
+          };
         return {
           content: `Write blocked at GATE (${outcome.reason}). ${
             // F1: the catch-all must name the filter a reader needs.
@@ -84,7 +93,7 @@ export const register: ToolRegister = (editor, deps) => {
             // literal in any future hint change.
             outcome.hint ??
             "Evidence recorded; inspect with memory_evidence ev=write_blocked."
-          }`,
+          }${quoteNote}`,
         };
       },
     }),

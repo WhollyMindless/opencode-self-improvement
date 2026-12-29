@@ -1,4 +1,4 @@
-import { RESTATABLE_TAG } from "./tags.ts";
+import { RESTATABLE_TAG, USER_STATED_TAG } from "./tags.ts";
 
 /** Capture-only provenance: grants always-ride priority in the hint channel. */
 export const USER_GUIDED_TAG = "user-guided";
@@ -24,6 +24,10 @@ export const USER_GUIDED_TAG = "user-guided";
  * A row that is genuinely restatable gets the tag again from the next capture
  * pass, so dropping it costs a demotion and never a fact.
  *
+ * `user-stated` is dropped here too: `memory_remember` and `memory_update` add
+ * it AFTER this strip, once `userQuote` matches a message the user typed. A raw
+ * tag or an imported file never grants it.
+ *
  * The viewer's edit path deliberately does NOT go through here: keeps tag
  * provenance across a typo fix, where the verdict still describes the prose, and
  * a human can clear the tag by hand.
@@ -31,5 +35,10 @@ export const USER_GUIDED_TAG = "user-guided";
 export function nonCaptureTags(tags?: string[]): string[] | undefined {
   return tags
     ?.flatMap((tag) => tag.split(","))
-    .filter((tag) => tag !== USER_GUIDED_TAG && tag !== RESTATABLE_TAG);
+    .filter(
+      (tag) =>
+        tag !== USER_GUIDED_TAG &&
+        tag !== RESTATABLE_TAG &&
+        tag !== USER_STATED_TAG,
+    );
 }

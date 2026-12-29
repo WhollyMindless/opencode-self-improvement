@@ -381,6 +381,37 @@ test("the http.request rewrite hook registers only with the knob, and disposes w
   expect(on.disposed).toContain("http.request");
 });
 
+test.each(["finish", "fail"])(
+  "shutdown removes the sampling rewrite only after running captures %s",
+  async (outcome) => {
+    const f = fixture(LOCK);
+    const registration = await createOpenCodeLifecycle(f.ctx).register(
+      handlers(),
+    );
+    const send = async () => {
+      const event = {
+        kind: "generate",
+        request: new Request(URL, { method: "POST", body: "{}" }),
+      };
+      await f.hooks.get("http.request")!(event);
+      return event.request.json();
+    };
+    const captures = Promise.withResolvers<void>();
+    const closing = registration.dispose(captures.promise);
+    expect([...f.disposed].sort()).toEqual(
+      [...f.hooks.keys()].filter((name) => name !== "http.request").sort(),
+    );
+    expect(await send()).toMatchObject({ temperature: 0 });
+
+    if (outcome === "finish") captures.resolve();
+    else captures.reject(new Error("capture cleanup failed"));
+    await closing;
+    expect(f.disposed.at(-1)).toBe("http.request");
+    // A host may still call a hook it was asked to remove.
+    expect(await send()).toEqual({});
+  },
+);
+
 test("per-model fields use the host ref, preserve siblings and yield to the global lock", async () => {
   const f = fixture({
     ...LOCK,

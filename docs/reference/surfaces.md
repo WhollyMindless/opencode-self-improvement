@@ -34,6 +34,10 @@ harnesses, ask the agent to call `memory_status`.
 
 ## Combined and per-harness activity
 
+In **AUTO-CAPTURE**, the last outcome describes one pass. The row and
+refusal totals cover the last 30 days across sessions for the named harness.
+A pass can complete with zero new rows even when the report shows earlier saves.
+
 `memory_status` and OpenCode's `/memory-report` include **HARNESS ACTIVITY**:
 
 - Combined totals and separate rows for `opencode`, `oh-my-pi`, and any other

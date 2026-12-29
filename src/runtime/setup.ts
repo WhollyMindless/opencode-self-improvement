@@ -229,6 +229,7 @@ async function setupAttributedMemory(
       ownerlessWriter,
       refuseOwnerlessWrite,
       gateContext,
+      userMessages: host.tools.userMessages,
       sessions,
       noteHits,
       contradictionSurface: options.contradictionSurface !== false,
@@ -300,8 +301,8 @@ async function setupAttributedMemory(
       disposing = true;
       // Start both synchronously, even if one disposer throws. Wait for both
       // before reporting failure so callers can safely release the store.
-      const hooksDone = (async () => lifecycle.dispose())();
       const captureDone = (async () => capture?.cleanup?.())();
+      const hooksDone = (async () => lifecycle.dispose(captureDone))();
       cleanup = Promise.allSettled([hooksDone, captureDone]).then((results) => {
         const errors = results.flatMap((result) =>
           result.status === "rejected" ? [result.reason] : [],

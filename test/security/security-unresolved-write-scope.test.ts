@@ -220,6 +220,41 @@ test("memory_import refuses an unresolved named session before writing anything"
   expect(seen.content).not.toContain("UNRESOLVED_IMPORT_ROW_ONE");
 });
 
+// The delete-side twin: memory_forget deletes instead of writing, and this
+// caller's reader is global-only — so the rows it CAN see are exactly the
+// ones an ownerless session must not be able to wipe in one call. Same
+// authority as remember/update: refuse before the prune, record it, delete
+// nothing.
+test("memory_forget refuses an unresolved named session and deletes nothing", async () => {
+  const pa = await load(null);
+  await appendMemory({
+    type: "context",
+    scope: "planning",
+    content: "GLOBAL_ROW_BEFORE_UNRESOLVED_FORGET",
+    status: "open",
+    repo: "global",
+  });
+  const res = await pa.tools.memory_forget.execute(
+    { scope: "planning", type: "context", reason: "unresolved cleanup" },
+    ctx("ses-unresolved-a"),
+  );
+  expect(res.content.toLowerCase()).toContain("refus");
+  expect(res.content).not.toContain("Deleted");
+  expect(
+    (await loadAll()).some(
+      (m) => m.content === "GLOBAL_ROW_BEFORE_UNRESOLVED_FORGET",
+    ),
+  ).toBe(true);
+  expect(
+    (await evidenceAsync()).some(
+      (l) =>
+        l.ev === "write_refused" &&
+        l.sid === "ses-unresolved-a" &&
+        l.op === "forget",
+    ),
+  ).toBe(true);
+});
+
 // Auto-capture mines a whole transcript and writes through the same gate. With
 // no resolvable owner it must not publish any of it — and it must say so in
 // evidence rather than die inside the guarded hook.

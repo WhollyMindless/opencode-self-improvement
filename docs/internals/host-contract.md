@@ -77,6 +77,9 @@ directories are covered automatically.
 - **Shutdown:** stop admission synchronously, release registrations and join the
   cleanup promise when the host permits it. Disposal awaits every admitted pass
   and its terminal evidence; no teardown duration decides whether a row survives.
+  An admitted pass can still send its request during shutdown. The runtime passes
+  `lifecycle.dispose` a promise that settles when all passes have ended. Keep any
+  hook that changes capture requests in place until then.
   The request owns `captureRequestTimeoutMs` (default 60,000 ms, a positive integer),
   covering host lookup/transcript reads and isolated generation. Its signal reaches
   the provider API. A legacy SDK that drops the signal may continue remote work,
@@ -193,8 +196,8 @@ No shared tool handler imports a vendor SDK. These obligations remain shared:
 
 | Tool | Required context or behavior |
 | --- | --- |
-| `memory_remember` | Writer ownership and normalized engagement evidence. |
-| `memory_update` | Stable reader/writer identity throughout replacement and gates. |
+| `memory_remember` | Writer ownership, normalized engagement evidence and optional `userMessages`. |
+| `memory_update` | Stable reader/writer identity throughout replacement and gates, and optional `userMessages`. |
 | `memory_forget` | Selector, reason and project/global authorization. |
 | `memory_recall` | Reader identity and call ID for visibility and use accounting. |
 | `memory_list` | Shared inventory/filter semantics; listing is not injection. |
@@ -207,6 +210,12 @@ No shared tool handler imports a vendor SDK. These obligations remain shared:
 | `memory_consolidate` | Shared store analysis, without a host model call. |
 | `memory_init` | Actual local project tree for script discovery and git stamps. |
 | `memory_status` | All hosts use the shared tool description and normalize usage and context evidence. Aggregate counts span repositories in the same store. |
+
+`tools.userMessages` returns what the user typed in a session, one entry per
+message. It is the only evidence that tags a memory `user-stated`, so an adapter
+must leave out attached files, injected context and prompts an agent wrote.
+Return undefined when the host cannot tell. Without this method every memory
+faces the ordinary gates, including one the user asked for.
 
 Remaining inherited assumptions include engagement tools named
 `read/grep/glob/edit/write/bash/shell`, their command/path/query arguments and exit
