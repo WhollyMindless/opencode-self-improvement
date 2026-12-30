@@ -1,76 +1,104 @@
 import type { CaptureCandidate } from "./prompt.ts";
 import { normWs } from "./guided-rules.ts";
 
-// Only an explicit lifetime at an instruction boundary counts. In particular,
-// "this session only failed" and "clear only the current session" describe
-// behavior. They don't ask us to forget anything.
 const period = "(?:this|the current) (?:session|task|run|rehearsal)";
-const preposition = "(?:for|during|in)";
-const qualifier = `(?:(?:just|only) (?:${preposition} )?${period}|(?:${preposition} )?${period} only)`;
+const prep = "(?:for|during|in)";
+const qualifier = `(?:(?:just|only) (?:${prep} )?${period}|(?:${prep} )?${period} only)`;
 const label = new RegExp(`^${qualifier}[,:.!?]*$`, "i");
-const intro = new RegExp(`^${qualifier}[,:.!?]`, "i");
-const prefix = new RegExp(
-  `^(?:${preposition} ${period} only|(?:just|only) ${preposition} ${period}) [a-z]`,
-  "i",
-);
-const suffix = new RegExp(String.raw`\b${qualifier}[)\]".,;:!?]*$`, "i");
+const marker = new RegExp(String.raw`\b${qualifier}\b`, "gi");
 
-function temporary(text: string) {
-  if (intro.test(text) || prefix.test(text)) return true;
-  const end = suffix.exec(text);
-  if (!end) return false;
-  const before = text.slice(0, end.index);
-  if (/(?:\bnot|n['’]t) (?:for |during |in )?$/i.test(before)) return false;
-  return (
-    !/^(?:just|only) the current\b/i.test(end[0]) ||
-    /(?:^|[,;] |but )$/i.test(before)
-  );
+// A qualifier can be embedded ("please, for this session only, ...").
+// Avoid direct objects ("clear only the current session") and incidental
+// counts ("in this run only 3 tests passed"). Inspect bounded neighbors.
+function lifetime(text: string) {
+  for (const m of text.matchAll(marker)) {
+    const left = text.slice(Math.max(0, m.index - 32), m.index);
+    const right = text.slice(m.index + m[0].length, m.index + m[0].length + 32);
+    if (/(?:\bnot|n['’]t) $/i.test(left)) continue;
+    const atStart = !left || /(?:[,;:] |\b(?:but|and|except) )$/i.test(left);
+    const atEnd = /^[)\]".,;:!?]*$/.test(right);
+    if (
+      !atStart &&
+      /^(just|only) (this|the current) /i.test(m[0]) &&
+      (!atEnd || / the current /i.test(m[0]))
+    )
+      continue;
+    if (
+      atEnd ||
+      /^[,;:).!?]|^ (?:because|since|as|please)\b/i.test(right) ||
+      (atStart && /\b(?:for|during|in)\b/i.test(m[0]) && /^ [a-z]/i.test(right))
+    )
+      return m;
+  }
 }
+const temporary = (text: string) => !!lifetime(text);
 
-// A list under a lifetime heading is a single instruction. Keep a trailing
-// qualifier ("Skip X. Just for this session.") with its instruction too.
+// A standalone heading applies to the paragraph below it, including
+// numbered lists. Keep semicolon-separated instructions together.
 function sentences(turn: string) {
   const groups: string[] = [];
-  for (const line of turn.split(/\r?\n/)) {
-    const bullet = /^\s*[-*+] /.test(line);
-    const text = normWs(line.replace(/^\s*[-*+]\s+/, ""));
-    if (!text) continue;
-    const prev = groups.at(-1);
-    if (bullet && prev && intro.test(prev) && prev.includes(":")) {
-      groups[groups.length - 1] += ` ${normWs(line)}`;
-      continue;
-    }
-    for (const sentence of text.split(/(?<=[.!?;])\s+/)) {
-      const last = groups.at(-1);
-      if (
-        last &&
-        (label.test(last) || (label.test(sentence) && !sentence.endsWith(":")))
-      ) {
-        groups[groups.length - 1] += ` ${sentence}`;
-      } else groups.push(sentence);
+  // Markdown lists often have a blank line after the heading.
+  const paragraphs = turn.replace(/:[ \t]*\r?\n(?:[ \t]*\r?\n)+/g, ":\n");
+  for (const paragraph of paragraphs.split(/\r?\n[ \t]*\r?\n/)) {
+    const lines = paragraph.split(/\r?\n/);
+    for (const [i, line] of lines.entries()) {
+      const text = normWs(line.replace(/^\s*(?:[-*+]|\d+[.)])\s+/, ""));
+      if (!text) continue;
+      if (label.test(text) && i + 1 < lines.length) {
+        groups.push(normWs([text, ...lines.slice(i + 1)].join(" ")));
+        break;
+      }
+      const pieces = text.split(/(?<=[.!?])\s+/);
+      for (let j = 0; j < pieces.length; j++) {
+        const part = pieces[j];
+        if (label.test(part)) {
+          if (j + 1 < pieces.length) {
+            groups.push(`${part} ${pieces[++j]}`);
+            continue;
+          }
+          if (groups.length) {
+            groups[groups.length - 1] += ` ${part}`;
+            continue;
+          }
+        }
+        groups.push(part);
+      }
     }
   }
   return groups;
 }
 
-// A contrast alone does not create a second lifetime. Splitting "except
-// on Windows" off a policy would silently change what the user said.
+// Split only at a change of lifetime. In "Always run tests except on
+// Windows, but skip them this session only", keep the Windows exception.
+// Find the nearest join once instead of re-scanning every possible suffix.
 function clauses(turn: string) {
   return sentences(turn).flatMap((sentence) => {
-    if (!/\b(?:only|just)\b/i.test(sentence)) return [sentence];
-    for (const split of sentence.matchAll(/,?\s+(but|except|and)\s+/gi)) {
-      const left = sentence.slice(0, split.index);
-      const right = sentence.slice(split.index + split[0].length);
-      if (label.test(right)) continue;
-      if (intro.test(right) || prefix.test(right)) return [left, right];
-      if (
-        split[1].toLowerCase() === "and" ||
-        intro.test(left) ||
-        prefix.test(left)
-      )
-        continue;
-      if (temporary(right) || temporary(left)) return [left, right];
-    }
+    const limit = lifetime(sentence);
+    if (!limit) return [sentence];
+    const start = limit.index;
+    const end = start + limit[0].length;
+    const before = sentence.slice(0, start);
+    const after = sentence.slice(end);
+    const adjacent = /,? (?:and|but|except) $/i.exec(before);
+    // "but only for this session, thanks" qualifies the preceding
+    // statement. A reason or courtesy is not a second instruction.
+    const trailing =
+      /^(?:,? )(?:thanks|because|since|as|please[.!?]*$|thank you)\b/i.test(
+        after,
+      );
+    if (adjacent && !trailing && !label.test(sentence.slice(start)))
+      return [sentence.slice(0, adjacent.index), sentence.slice(start)];
+    if (!before || adjacent) return [sentence];
+    const next = /^,? but /i.exec(after);
+    if (next) return [sentence.slice(0, end), after.slice(next[0].length)];
+    // Search the original string so Unicode case folding cannot shift offsets.
+    let prev = -1;
+    for (const join of before.matchAll(/ but /gi)) prev = join.index;
+    if (prev > 0)
+      return [
+        before.slice(0, prev).replace(/,$/, ""),
+        sentence.slice(prev + 5),
+      ];
     return [sentence];
   });
 }
@@ -80,7 +108,7 @@ export function splitSessionInstructions(turn: string) {
   return parts.some(temporary) ? parts.join("\n") : turn;
 }
 
-/** Bind a one-off only to redacted user words, never to model prose. */
+/** Restrict session facts to words verified against a user turn. */
 export function scopeSessionFacts(
   candidates: CaptureCandidate[],
   userTurns: string[],
@@ -95,6 +123,14 @@ export function scopeSessionFacts(
     const quote = c.original && normWs(c.original);
     // A user quote is more specific than a substring of a different
     // sentence (e.g. "do NOT skip the tests" followed by an exception).
+    if (
+      !c.session &&
+      quote &&
+      standing.includes(quote) &&
+      !temporary(content) &&
+      quote.includes(content)
+    )
+      return [c];
     const quoted =
       quote &&
       instructions.find(

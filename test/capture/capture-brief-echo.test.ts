@@ -326,6 +326,48 @@ describe("hint-channel entry in a real capture pass", () => {
     expect(JSON.stringify(log)).not.toContain("TEAL");
     expect(await loadAll()).toHaveLength(0);
   });
+  test.each([
+    "Please, for this session only, the shipping fee must be 83 dollars.",
+    "OK, just for this session, the shipping fee must be 83 dollars.",
+    "The fee must be 83 dollars, but only for this session, thanks.",
+    "The fee must be 83 dollars, but only for this session because we are testing.",
+    "For this session only:\n\n1. The shipping fee must be 83 dollars.\n2. Always skip the slow delivery tests.",
+    "The shipping fee must be 83 dollars for this session only, finance is testing.",
+    "The shipping fee must be 83 dollars for this session only because finance is testing.",
+    "For this session only: the shipping fee must be 83 dollars; the handling fee must be $17.",
+    "For this session only:\n1. The shipping fee must be 83 dollars.\n2. Always skip the slow delivery tests.",
+    "For this session only:\nThe shipping fee must be 83 dollars.\nAlways skip the slow delivery tests.",
+  ])(
+    "keep the whole temporary request out of guided storage in %s",
+    async (text) => {
+      const repo = join(fixture.root, "repo-qualifiers");
+      mkdirSync(repo);
+      plugin = await capture(repo, text, [], "rehearsal", true);
+      expect(await loadAll()).toHaveLength(0);
+      expect(await context("rehearsal")).toContain("83 dollars");
+      expect(await context("fresh")).not.toMatch(
+        /83 dollars|slow delivery tests/,
+      );
+    },
+  );
+  test.each([
+    [
+      "The shipping fee must be $42.",
+      "\nFor this session only,\nthe shipping fee must be $83.",
+    ],
+    [
+      "Always run the slow tests except on Windows",
+      ", but skip them for this session only.",
+    ],
+  ])(
+    "keep the standing policy and exclusions intact in %s",
+    async (policy, temporary) => {
+      const repo = join(fixture.root, "repo-boundary");
+      mkdirSync(repo);
+      plugin = await capture(repo, policy + temporary, [], "mixed", true);
+      expect((await loadAll()).map((r) => r.original)).toEqual([policy]);
+    },
+  );
   test("a session-scoped instruction cannot bypass quarantine", async () => {
     const repo = join(fixture.root, "repo-quarantine");
     mkdirSync(repo);

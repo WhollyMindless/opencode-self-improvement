@@ -165,3 +165,46 @@ test("a paraphrase with its lifetime intact cannot become durable", () => {
     ),
   ).toEqual([]);
 });
+test.each([
+  "Please, for this session only, skip the slow delivery tests.",
+  "OK, just for this session, skip the slow delivery tests.",
+  "Skip the slow delivery tests for this session only, thanks.",
+  "Skip the slow delivery tests for this session only because they take 20 minutes.",
+])("recognize a lifetime inside a request in %s", (text) => {
+  for (const session of [false, true]) {
+    const [fact] = scopeSessionFacts([{ ...row(text), session }], [text]);
+    expect(fact?.session).toBe(true);
+    expect(fact?.content).toBe(text);
+  }
+});
+test("an exact standing quote wins over a temporary substring", () => {
+  const original = "Always run the slow delivery tests.";
+  const policy = { ...row("run the slow delivery tests"), original };
+  expect(
+    scopeSessionFacts(
+      [policy],
+      [
+        original +
+          " For this session only, run the slow delivery tests on Linux.",
+      ],
+    ),
+  ).toEqual([policy]);
+});
+test("trailing punctuation cannot decide the lifetime of mixed content", () => {
+  const text =
+    "The normal policy is to run all delivery tests, but for this session only, skip the slow delivery tests.";
+  for (const content of [text, text.slice(0, -1)]) {
+    const rows = scopeSessionFacts(
+      [{ type: "context", scope: "test", content }],
+      [text],
+    );
+    expect(rows.filter((r) => !r.session)).toHaveLength(0);
+  }
+});
+test("a long line of conjunctions leaves unrelated findings alone", () => {
+  const text =
+    "The job retries but ".repeat(6000) +
+    "the service only restarts on demand.";
+  const result = row("the service only restarts on demand.");
+  expect(scopeSessionFacts([result], [text])).toEqual([result]);
+});
