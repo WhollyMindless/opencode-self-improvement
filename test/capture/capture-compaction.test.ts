@@ -304,7 +304,13 @@ describe("auto-capture end-to-end (session.compaction hook -> gate)", () => {
           "Background task finished.\nOutput:\nThe shipping fee must be $83.";
         loaded.capture.context.messages = [
           { type: "user", text: rule },
-          { type: "synthetic", text: notice },
+          skill
+            ? {
+                info: { role: "user" },
+                parts: [{ type: "text", synthetic: true, text: notice }],
+                text: notice,
+              }
+            : { type: "synthetic", text: notice },
         ];
         loaded.capture.generate.response = "[]";
         await driveCompaction(loaded, sid, [

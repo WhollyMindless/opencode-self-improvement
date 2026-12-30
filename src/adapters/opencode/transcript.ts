@@ -71,13 +71,14 @@ export function decodeTranscript(raw: unknown): CaptureTranscript | undefined {
     }
     // Session generation can replay delayed shell output as user text
     // even after compaction removed the request that started the job.
-    if (m.type === "synthetic")
+    if (m.type === "synthetic" || m.synthetic === true)
       return seenCheckpoint || renderedCheckpoint
         ? { text: "", hiddenHistory: true }
         : { text: "" };
     const role = roleOf(m, info);
     let text = "";
     let hadPrivatePart = false;
+    let hadSyntheticPart = false;
     // V1 carried parts under `parts`; 2.2.5 carries them under `content`.
     const partList = Array.isArray(m.parts)
       ? m.parts
@@ -91,6 +92,12 @@ export function decodeTranscript(raw: unknown): CaptureTranscript | undefined {
           const part = p as Record<string, unknown>;
           const partType =
             typeof part.type === "string" ? part.type.toLowerCase() : "";
+          // Legacy OpenCode messages mix generated context and typed
+          // text in a single user row. Never restore the combined fallback.
+          if (part.synthetic === true || partType === "synthetic") {
+            hadSyntheticPart = true;
+            return undefined;
+          }
           if (partType === "reasoning" || partType === "thinking") {
             hadPrivatePart = true;
             return undefined;
@@ -107,7 +114,7 @@ export function decodeTranscript(raw: unknown): CaptureTranscript | undefined {
           : undefined;
       text = marked ?? parts.join(" ");
     }
-    if (!text && !hadPrivatePart) {
+    if (!text && !hadPrivatePart && !hadSyntheticPart) {
       for (const k of ["text", "content"]) {
         if (typeof m[k] === "string") {
           text = m[k] as string;
@@ -132,6 +139,9 @@ export function decodeTranscript(raw: unknown): CaptureTranscript | undefined {
     if (role === "user" && text.trim()) afterCheckpoint = false;
     const timestamp = timestampOf(m);
     return {
+      ...(hadSyntheticPart && (seenCheckpoint || renderedCheckpoint)
+        ? { hiddenHistory: true }
+        : {}),
       ...(role ? { role } : {}),
       text: role ? text.trim() : "",
       ...(timestamp !== undefined ? { timestamp } : {}),

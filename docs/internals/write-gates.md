@@ -28,10 +28,10 @@ the session's in-memory history is retained. This includes unrelated
 replies. Bounded extraction can resume on unmarked user text once the
 marker leaves the last 40 user messages or an independent batch starts
 with `captureDelta`. Short unmarked messages accumulate until the rendered
-batch reaches the usual 200 characters. OpenCode's sampling lock and matching capture profiles
-can send the whole conversation. Those routes stay off for the rest of
-that in-memory history, even if the marker disappears. A fresh session
-starts independently.
+batch reaches the usual 200 characters. OpenCode's sampling lock and
+matching capture profiles can send the whole conversation. Those routes stay
+off for the rest of that in-memory history, even if the marker disappears.
+A fresh session starts independently.
 
 For these full-history calls, capture checks the user messages again
 immediately before dispatch and before accepting the result. Changed or
@@ -57,7 +57,8 @@ rendered batch. A structured transcript can resume at the next user turn.
 When a marker has been observed or the batch contains hidden history,
 capture checks unmarked requests against the live user messages before
 using them. This prevents a background command's output from becoming
-a user rule. A changed or missing message can also be lost. A background
+a user rule. Capture ignores generated parts marked as synthetic, even in
+older user messages. A changed or missing message can also be lost. A background
 notice after a checkpoint blocks full-history extraction while the notice
 is present. Bounded extraction can still use the confirmed user messages.
 
