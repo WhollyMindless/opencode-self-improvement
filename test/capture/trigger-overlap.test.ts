@@ -226,6 +226,7 @@ function fixture(
     overlap,
     tick,
     idle,
+    idleDone,
     both,
     cancellation,
     compact: a.onCompactCapture,
@@ -257,6 +258,66 @@ for (const first of ["idle", "turn"] as const) {
     }
   });
 }
+
+for (const phase of ["while waiting", "before idle"] as const) {
+  test(`a prompt arriving ${phase} is distinguished from the idle trigger's turn`, async () => {
+    const f = fixture({ captureEveryNTurns: 1 });
+    try {
+      markTurn("writer");
+      const scheduled = f.tick();
+      await f.started.promise;
+      // The host supplies a separate snapshot with the same conversation.
+      f.setMessages(structuredClone(original));
+      if (phase === "before idle") markTurn("writer");
+      f.idle.resolve();
+      await f.both.promise;
+      if (phase === "while waiting") markTurn("writer");
+      f.release.resolve();
+      await Promise.all([scheduled, f.idleDone.promise]);
+
+      const sameTurn = phase === "while waiting";
+      expect(f.prompts).toHaveLength(sameTurn ? 1 : 2);
+      expect(
+        ev(readEvidenceLog(), "auto_capture_skipped").map((row) => row.reason),
+      ).toEqual(sameTurn ? ["overlapping_capture"] : []);
+      f.setMessages([...original, extra]);
+      await f.tick();
+      expect(f.prompts.at(-1)).toContain("Another requirement");
+    } finally {
+      await f.cleanup();
+    }
+  });
+}
+
+test("a new timestamp distinguishes repeated text while idle waits", async () => {
+  const f = fixture();
+  try {
+    markTurn("writer");
+    const repeated = original.map((m) => ({ ...m, timestamp: 42 }));
+    await f.overlap("turn", repeated, false, () => {
+      markTurn("writer");
+    });
+    expect(f.prompts).toHaveLength(2);
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test("session-backed generation can see a turn beyond the supplied snapshot", async () => {
+  const f = fixture(
+    { generateOverrides: { options: { temperature: 0 } } },
+    { openCode: true, pauseAt: "generation" },
+  );
+  try {
+    markTurn("writer");
+    await f.overlap("turn", original, false, () => {
+      markTurn("writer");
+    });
+    expect(f.prompts).toEqual(["session.generate", "session.generate"]);
+  } finally {
+    await f.cleanup();
+  }
+});
 
 test("two seats still consume a growing window in order", async () => {
   const f = fixture({ captureDelta: true, captureSeatLimit: 2 });
