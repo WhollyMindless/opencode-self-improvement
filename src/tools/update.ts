@@ -241,11 +241,7 @@ export const register: ToolRegister = (editor, deps) => {
               const keepsStated =
                 target.tags?.includes(USER_STATED_TAG) === true &&
                 redactSecrets(args.content).trim() === target.content.trim();
-              // The replacement drops the certificate. Its verdict belongs
-              // to the original row, even if a later edit restores the text.
-              const tags = nonCaptureTags(target.tags)?.filter(
-                (tag) => tag !== CODE_CHECKED_TAG,
-              );
+              const tags = nonCaptureTags(target.tags);
               const requested = {
                 kw: args.kw ?? target.kw,
                 files: target.files,
@@ -258,6 +254,18 @@ export const register: ToolRegister = (editor, deps) => {
                 repo: target.repo ?? "global",
                 repoPath: target.repoPath,
               };
+              // An exact restatement needs the original tags to collapse.
+              // Any actual replacement, even a keyword-only edit, drops
+              // the certificate and must also drop its verdict.
+              if (
+                requested.tags?.includes(CODE_CHECKED_TAG) &&
+                (redactSecrets(args.content) !== target.content ||
+                  survivorDifferences(requested, target).length > 0)
+              ) {
+                requested.tags = requested.tags.filter(
+                  (tag) => tag !== CODE_CHECKED_TAG,
+                );
+              }
               const outcome = await runWriteGate(
                 {
                   type: args.type,

@@ -161,7 +161,7 @@ describe("active-ID correction and reversal", () => {
     for (const line of recalled) expect(line).toContain("[unverified]");
   });
 
-  test("a capture's code check cannot vouch for edited text or its later reversal", async () => {
+  async function captureChecked() {
     await plugin["tool.execute.after"](
       {
         tool: "read",
@@ -206,6 +206,31 @@ describe("active-ID correction and reversal", () => {
     expect(original.tags).toContain("code-checked");
     expect(original.files).toEqual([source]);
     expect(original.kw).toEqual(["outbound"]);
+    return original;
+  }
+
+  test("an exact restatement keeps the certificate but a keyword edit replaces the row", async () => {
+    const original = await captureChecked();
+    const args = { type, scope, query: original.ts, content: original.content };
+    const unchanged = await plugin.tools.memory_update.execute(args, ctx(sid));
+    expect(unchanged.content).toContain("Duplicate ignored");
+    expect(await rows()).toEqual([original]);
+    const changed = await plugin.tools.memory_update.execute(
+      { ...args, kw: ["dispatch"] },
+      ctx(sid),
+    );
+    expect(changed.content).toContain("Updated");
+    const all = await rows();
+    expect(all).toHaveLength(2);
+    const active = all.filter(isActive);
+    expect(active).toHaveLength(1);
+    expect(active[0].kw).toEqual(["dispatch"]);
+    expect(active[0].verify).toBeUndefined();
+    expect(active[0].tags).not.toContain("code-checked");
+  });
+
+  test("a capture's code check cannot vouch for edited text or its later reversal", async () => {
+    const original = await captureChecked();
     const { recalled, replacements } = await reverse(original);
     expect(recalled.filter((line) => line.includes("[code-checked]"))).toEqual(
       [],
