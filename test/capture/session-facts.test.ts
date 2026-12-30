@@ -456,3 +456,80 @@ test("an independent standing run takes precedence over partial overlap", () => 
     ),
   ).toEqual([rule]);
 });
+
+test.each([
+  "But only for this session.",
+  "**Just for this session.**",
+  "(Only for this session)",
+])(
+  "trailing qualifier does not transfer to a standing policy in %s",
+  (tail) => {
+    const plan = sessionInstructions([
+      fee + " " + tail + " Always use bun for scripts.",
+    ]);
+    const result = plan.scope(
+      mergeGuidedCandidates(findGuidedQuotes(plan.guidedText), []),
+    );
+    expect(result.filter((r) => !r.session).map((r) => r.original)).toEqual([
+      "Always use bun for scripts.",
+    ]);
+  },
+);
+test("case folding does not veto a separate standing rule", () => {
+  const fact = {
+    type: "context",
+    scope: "shipping",
+    content: "The shipping fee must be $42.",
+  };
+  expect(
+    scopeSessionFacts(
+      [fact],
+      ["Note that the shipping fee must be $42.", once],
+    ),
+  ).toEqual([fact]);
+});
+test("a reason inside an instruction does not scope the next paragraph", () => {
+  const fact = row("The shipping fee must be $42.");
+  expect(
+    scopeSessionFacts(
+      [fact],
+      [
+        "Just for this session because CI is down, skip the slow tests.\n\n" +
+          fact.content,
+      ],
+    ),
+  ).toEqual([fact]);
+});
+test("a standing quote can cover part of a run and share text with an exception", () => {
+  const original = "Always run the slow delivery tests. Never use npm.";
+  const rule = { ...row("Run the slow delivery tests."), original };
+  expect(
+    scopeSessionFacts(
+      [rule],
+      [
+        "Use bash for builds. " +
+          original +
+          " Do not run the slow delivery tests for this session only.",
+      ],
+    ),
+  ).toEqual([rule]);
+});
+test("a multiline session heading still vetoes a discarded quote", () => {
+  const rows = parseCandidates(
+    JSON.stringify([{ ...row(fee), original: "Only this session\n- " + fee }]),
+    2,
+  );
+  expect(scopeSessionFacts(rows, ["Check the shipping scenario"])).toEqual([]);
+});
+
+test("a soft-wrapped limit cannot jump to a new standing bullet", () => {
+  const plan = sessionInstructions([
+    fee + "\nJust for this session\n- Always use bun for scripts.",
+  ]);
+  const result = plan.scope(
+    mergeGuidedCandidates(findGuidedQuotes(plan.guidedText), []),
+  );
+  expect(result.filter((r) => !r.session).map((r) => r.original)).toEqual([
+    "- Always use bun for scripts.",
+  ]);
+});

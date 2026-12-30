@@ -1,12 +1,30 @@
 import type { CaptureCandidate } from "./prompt.ts";
 import { normWs } from "./guided-rules.ts";
 
+// Only a prefix of a structured user message is a directive. Match before
+// redaction, whitespace folding, prompt truncation or English heuristics.
+export const sessionMarker = /^\s*\[session-only\](?=\s|$)/i;
+
+export function sessionFact(text: string): CaptureCandidate[] {
+  const content = normWs(text);
+  if (content.length < 20 || content.length > 600) return [];
+  return [
+    {
+      type: "context",
+      scope: "session",
+      content,
+      status: "open",
+      session: true,
+    },
+  ];
+}
+
 const period = "(?:this|the current) (?:session|task|run|rehearsal)";
 const prep = "(?:for|during|in)";
 const qualifier = `(?:(?:just|only) (?:${prep} )?${period}|(?:${prep} )?${period} only)`;
 // A detached limit can still include courtesy or an explanation.
 const label = new RegExp(
-  `^(?:please,? )?${qualifier}(?:(?:,? (?:please|thanks))?[,:.!?]*|,? (?:because|so|while|to) .+)$`,
+  `^(?:but )?(?:please,? )?${qualifier}(?:(?:,? (?:please|thanks))?[,:.!?]*|,? (?:because|so|while|to) [^,]+)$`,
   "i",
 );
 const marker = new RegExp(String.raw`\b${qualifier}\b`, "gi");
@@ -115,7 +133,10 @@ function partition(turn: string) {
       continue;
     }
     const title = plain(text);
-    if (isLabel(text) || (title.endsWith(":") && temporary(title))) {
+    if (
+      (isLabel(text) && !/[.!?)]$/.test(title)) ||
+      (title.endsWith(":") && temporary(title))
+    ) {
       const block = [text];
       let gap = false,
         list = false;
@@ -148,7 +169,8 @@ function partition(turn: string) {
         isLabel(next) &&
         (/[:,]$/.test(plain(next)) ||
           (!/^\s/.test(lines[i + 1]) &&
-            !/[.!?)]$/.test(next) &&
+            !/[.!?)]$/.test(plain(next)) &&
+            !/[.!?)]$/.test(text) &&
             bullet.test(normWs(lines[i + 2] ?? ""))))
       )
         break;
@@ -156,7 +178,9 @@ function partition(turn: string) {
       text += " " + next;
       i++;
     }
-    const parts = text.split(/(?<=[.!?])\s+|(?<=[.!?]\))\s+/);
+    const parts = text.split(
+      /(?<=[.!?]\)?[*_~]{0,3})\s+|(?<=\)[*_~]{0,3})\s+(?=(?:always|never)\b)/i,
+    );
     let ambiguous = false;
     for (let j = 0; j < parts.length; j++) {
       const part = parts[j];
@@ -187,7 +211,13 @@ function partition(turn: string) {
 // A rejected quote cannot grant authority. Keep its negative signal so
 // stripping an unverified source never turns a one-off into a lasting rule.
 export function limitedQuote(quote: unknown) {
-  return typeof quote === "string" && temporary(normWs(quote));
+  return (
+    typeof quote === "string" &&
+    (temporary(normWs(quote)) ||
+      quote
+        .split(/\r?\n/)
+        .some((line) => isLabel(normWs(line)) || sessionMarker.test(line)))
+  );
 }
 
 export function discardUnverifiedQuote(c: CaptureCandidate) {
@@ -198,7 +228,7 @@ export function discardUnverifiedQuote(c: CaptureCandidate) {
 export function sessionInstructions(userTurns: string[]) {
   const turns = userTurns.map(partition);
   const instructions: string[] = [];
-  const standing: string[] = [];
+
   const runs: string[] = [];
   for (const parts of turns) {
     const run: string[] = [];
@@ -208,7 +238,6 @@ export function sessionInstructions(userTurns: string[]) {
         if (run.length) runs.push(run.join(" "));
         run.length = 0;
       } else {
-        standing.push(part.text);
         run.push(part.text);
       }
     }
@@ -227,6 +256,7 @@ export function sessionInstructions(userTurns: string[]) {
   const folded = instructions.map(key);
   const mixedTurns = userTurns.map(normWs);
   const foldedTurns = instructions.length ? mixedTurns.map(key) : [];
+  const foldedRuns = instructions.length ? runs.map(key) : [];
   const supported = (text: string) => runs.some((p) => p.includes(text));
   function scope(candidates: CaptureCandidate[]): CaptureCandidate[] {
     return candidates.flatMap((c) => {
@@ -250,9 +280,10 @@ export function sessionInstructions(userTurns: string[]) {
       if (
         !c.session &&
         quote &&
-        (standing.includes(quote) || runs.includes(quote)) &&
+        supported(quote) &&
+        !instructions.some((p) => p.includes(quote)) &&
         !temporary(content) &&
-        quote.includes(content)
+        key(quote).includes(key(content))
       )
         return [c];
       const quoted =
@@ -286,7 +317,9 @@ export function sessionInstructions(userTurns: string[]) {
         if (
           safeQuote &&
           (independent || !temporary(content)) &&
-          (literal || !foldedTurns.some((t) => t.includes(match))) &&
+          (literal ||
+            foldedRuns.some((t) => t.includes(match)) ||
+            !foldedTurns.some((t) => t.includes(match))) &&
           !instructions.some((p) => content.includes(p))
         )
           return [c];
@@ -294,16 +327,7 @@ export function sessionInstructions(userTurns: string[]) {
       const fact =
         source ||
         (quote && instructions.find((p) => quote.startsWith(`${p} `)));
-      if (!fact || fact.length < 20 || fact.length > 600) return [];
-      return [
-        {
-          type: "context",
-          scope: "session",
-          content: fact,
-          status: "open",
-          session: true,
-        },
-      ];
+      return fact ? sessionFact(fact) : [];
     });
   }
 

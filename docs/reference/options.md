@@ -51,6 +51,21 @@ Use positive whole numbers for `injectBudget`, `frontierBudget` and
 their meaning. Zero or an unreadable limit falls back to the configured
 default. A zero seat limit or turn cadence remains an explicit opt-out.
 
+### Keep a message out of durable automatic capture
+
+Start a user message with `[session-only]` followed by whitespace. For example,
+`[session-only] Skip the slow delivery tests while we iterate.`
+The marker covers that entire message. Send permanent rules separately.
+
+To prevent a reply from turning the exception into a permanent rule, OCSI
+skips model extraction for the entire capture window containing the marker.
+By default that window can include the last 40 user messages. This can
+defer or lose unrelated discoveries. With `captureGuidedRules` enabled,
+separate unmarked user messages still qualify for verbatim rule capture.
+The marker does not hide messages from the host or change explicit saves.
+Ordinary wording such as “just for this session” is best effort.
+See [scope and expiry](../internals/write-gates.md#temporary-instructions-in-automatic-capture).
+
 ### Checking automatic capture
 
 Automatic capture can make an extra model call. Set `autoCapture` to

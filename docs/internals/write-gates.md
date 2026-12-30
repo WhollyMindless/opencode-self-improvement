@@ -8,6 +8,32 @@ what an update carries with it.
 
 ## Temporary instructions in automatic capture
 
+Use `[session-only] Skip the slow delivery tests.` for an explicit
+[session](../STYLE.md#session) limit. Only the first token in a user message
+counts. Matching ignores case and surrounding whitespace. The whole
+message stays out of durable automatic capture regardless of length,
+line breaks, subsequent headings or model behavior.
+
+The decision uses structured roles before prompt cropping. A window
+containing the marker skips inference, including at compaction. This
+also protects an assistant reply that arrives in a later delta. Look for
+`auto_capture_skipped` with `reason=session_only`. At default settings
+this can suppress inference until the marker leaves the 40-user-message
+window. A later independent delta resumes normally. Only separate,
+unmarked user messages can supply deterministic guided rules when that
+option is enabled. Put lasting rules in a separate message and save them
+explicitly if they must persist.
+
+The guarantee is exclusion from automatic storage. Volatile recall
+depends on capture running and the usual checks. Capture keeps at most
+`captureMax` recent marked messages and accepts redacted, flattened
+bodies of 20–600 characters. A refusal never falls back to durable storage.
+The host still sees the conversation. Explicit saves, later unmarked
+restatements and host summaries that omit the marker are outside this
+boundary.
+
+### Best-effort English detection
+
 “For this [session](../STYLE.md#session) only, skip the slow test” should leave the standing test
 policy intact. Capture asks for a separate row marked `session: true`. A
 recognized temporary instruction can also be identified from the user's

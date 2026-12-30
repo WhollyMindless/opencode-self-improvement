@@ -183,6 +183,38 @@ describe("auto-capture end-to-end (session.compaction hook -> gate)", () => {
     },
   );
 
+  test("a marked pre-compaction request never reaches the model or a new epoch", async () => {
+    const loaded = await loadPlugin(liveRoot, {
+      autoCapture: true,
+      captureOnCompact: true,
+      captureGuidedRules: true,
+      captureModel: "fake/model",
+    });
+    const sid = "marked-compact";
+    try {
+      await ground(loaded, sid);
+      await driveCompaction(loaded, sid, [
+        { role: "user", content: "[session-only] The fee must be $83." },
+        {
+          role: "assistant",
+          content: "I will charge eighty-three dollars. ".repeat(10),
+        },
+      ]);
+      await waitFor(
+        () =>
+          evidence().some(
+            (e) =>
+              e.ev === "auto_capture_skipped" && e.reason === "session_only",
+          ),
+        { message: "marked compaction completed" },
+      );
+      expect(loaded.capture.generate.calls).toHaveLength(0);
+      expect(evidence().some((e) => e.ev === "session_scoped")).toBe(false);
+      expect(await loadAll()).toHaveLength(0);
+    } finally {
+      await loaded.cleanup();
+    }
+  });
   test("compaction mines the hook transcript through the gate; rows land tagged per trigger", async () => {
     seed("pattern", "build", DUP_CONTENT); // the dupe target, already in the store
     const loaded = await loadPlugin(liveRoot, {

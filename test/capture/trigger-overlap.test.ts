@@ -731,3 +731,35 @@ test.each(["", "Nothing worth saving.", "[]"])(
     }
   },
 );
+
+test("a marked delta protects a late reply and resumes on an independent request", async () => {
+  const f = fixture({ captureDelta: true, captureEveryNTurns: 1 });
+  try {
+    f.release.resolve();
+    const short = {
+      role: "user",
+      text: "[session-only] Skip the slow test suite.",
+    } as const;
+    f.setMessages([short]);
+    await f.tick();
+    const reply = {
+      role: "assistant",
+      text: "I will skip those tests. ".repeat(14),
+    } as const;
+    f.setMessages([short, reply]);
+    await f.tick();
+    expect(f.prompts).toEqual([]);
+    expect(ev(readEvidenceLog(), "capture_cost")).toHaveLength(0);
+    expect(ev(readEvidenceLog(), "auto_capture_start")).toHaveLength(0);
+    expect(
+      ev(readEvidenceLog(), "auto_capture_skipped").map((e) => e.reason),
+    ).toEqual(["session_only", "session_only"]);
+    f.setMessages([short, reply, extra]);
+    await f.tick();
+    expect(f.prompts).toHaveLength(1);
+    expect(f.prompts[0]).toContain("Another requirement");
+    expect(f.prompts[0]).not.toMatch(/skip those tests|slow test suite/);
+  } finally {
+    await f.cleanup();
+  }
+});
