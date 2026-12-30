@@ -17,6 +17,7 @@ import { dateStr } from "../../src/core/time.ts";
 import { setRepoScope } from "../../src/identity/repokey.ts";
 import { resetCaptureCooldowns, resetSessionModels } from "../../src/index.ts";
 import * as epochs from "../../src/inject/epochs.ts";
+import { readStatus } from "../../src/status/write.ts";
 import { loadAll } from "../../src/store/files/load.ts";
 import { isActive } from "../../src/store/model/predicates.ts";
 import { loadPlugin } from "../harness.ts";
@@ -1124,88 +1125,135 @@ describe("auto-capture end-to-end (turn end -> gate)", () => {
     await loaded.cleanup();
   });
 
-  test("a guided promotion does not move a frozen epoch of another session", async () => {
-    // Observe the real refresh. A scan alone could arrive too early if a
-    // future refactor stops awaiting the refresh.
-    const create = epochs.createInjectionEpochs;
-    let refreshed = false;
-    const factory = spyOn(
-      epochs,
-      "createInjectionEpochs",
-    ).mockImplementationOnce((options) => {
-      const sessions = create(options);
-      const refresh = sessions.refreshAll;
-      sessions.refreshAll = async () => {
-        const result = await refresh();
-        refreshed = result.length > 0;
-        return result;
-      };
-      return sessions;
-    });
-    const loaded = await loadCapturePlugin({
-      autoCapture: true,
-      captureModel: "fake/model",
-      captureGuidedRules: true,
-    }).finally(() => factory.mockRestore());
-    // Observer session: prompts against the empty store, freezing an epoch.
-    await loaded.sessionHooks!.prompt!({
-      sessionID: "ses-obs",
-      prompt: { text: "unrelated topic" },
-    });
-    // Ground + run the capture for a DIFFERENT session; the tax hint is
-    // promoted guided after the observer's epoch exists.
-    await loaded["tool.execute.after"](
-      {
-        tool: "read",
-        sessionID: "ses-late",
-        callID: "C1",
-        args: { filePath: "x.ts" },
-      },
-      { title: "read", output: "content", metadata: {} },
-    );
-    loaded.capture.context.messages = [
-      {
-        role: "user",
-        content:
-          "The correct sales tax rate is 8.25% (0.0825), applied after discounts. " +
-          "padding for the thin floor. ".repeat(10),
-      },
-    ];
-    loaded.capture.generate.response = "[]";
-    loaded.capture.events.push({
-      type: "session.execution.succeeded",
-      data: { sessionID: "ses-late" },
-    });
-    await waitFor(
-      () =>
-        refreshed &&
-        evidence().some(
-          (l) => l.ev === "auto_capture_scan" && l.session === "ses-late",
-        ),
-      { message: "ses-late did not complete guided refresh and scan" },
-    );
-    const lines = evidence();
-    const promotion = lines.findIndex(
-      (l) =>
-        l.ev === "auto_capture_promoted" &&
-        l.session === "ses-late" &&
-        String(l.guided) === "true",
-    );
-    expect(promotion).toBeGreaterThanOrEqual(0);
-    expect(
-      lines.findIndex(
-        (l) => l.ev === "auto_capture_scan" && l.session === "ses-late",
-      ),
-    ).toBeGreaterThan(promotion);
-    const moved = lines.find(
-      (l) =>
-        l.ev === "epoch_recompute" &&
-        l.session === "ses-obs" &&
-        String(l.guidedSeen) === "1",
-    );
-    expect(moved).toBeUndefined();
-    await loaded.cleanup();
-  });
+  test.each(["empty", "seeded"])(
+    "guided promotion preserves frozen blocks and reaches a new session (%s store)",
+    async (store) => {
+      // Observe the real refresh. A scan alone could arrive too early if a
+      // future refactor stops awaiting the refresh.
+      const create = epochs.createInjectionEpochs;
+      let sessions!: ReturnType<typeof create>;
+      let refreshed: number | undefined;
+      const factory = spyOn(
+        epochs,
+        "createInjectionEpochs",
+      ).mockImplementationOnce((options) => {
+        sessions = create(options);
+        const refresh = sessions.refreshAll;
+        sessions.refreshAll = async () => {
+          const result = await refresh();
+          refreshed = result.length;
+          return result;
+        };
+        return sessions;
+      });
+      if (store === "seeded")
+        seed(
+          "pattern",
+          "billing",
+          "Billing invoices use the monthly settlement ledger.",
+        );
+      const loaded = await loadCapturePlugin({
+        autoCapture: true,
+        captureModel: "fake/model",
+        captureGuidedRules: true,
+      }).finally(() => factory.mockRestore());
+      try {
+        const onPrompt = loaded.sessionHooks?.prompt;
+        if (!onPrompt) throw new Error("Missing prompt hook");
+        const prompt = (sessionID: string) =>
+          onPrompt({
+            sessionID,
+            prompt: {
+              text: "billing invoices monthly settlement ledger sales tax",
+            },
+          });
+        const frozen = new Map<string, string>();
+        // Keep the empty-store case with just an observer. With existing
+        // memories, freeze the author against the same prompt as well.
+        const readers =
+          store === "empty" ? ["ses-obs"] : ["ses-obs", "ses-late"];
+        for (const sid of readers) {
+          await prompt(sid);
+          const block = sessions.relevance(sid);
+          if (store === "seeded")
+            expect(block).toContain("monthly settlement ledger");
+          else expect(block).toBe("");
+          frozen.set(sid, block);
+        }
+        await loaded["tool.execute.after"](
+          {
+            tool: "read",
+            sessionID: "ses-late",
+            callID: "C1",
+            args: { filePath: "x.ts" },
+          },
+          { title: "read", output: "content", metadata: {} },
+        );
+        loaded.capture.context.messages = [
+          {
+            role: "user",
+            content:
+              "The correct sales tax rate is 8.25% (0.0825), applied after discounts. " +
+              "padding for the thin floor. ".repeat(10),
+          },
+        ];
+        loaded.capture.generate.response = "[]";
+        loaded.capture.events.push({
+          type: "session.execution.succeeded",
+          data: { sessionID: "ses-late" },
+        });
+        await waitFor(() => refreshed !== undefined, {
+          message: "ses-late queued turn end but guided refresh did not finish",
+        });
+        expect(refreshed).toBe(frozen.size);
+        await waitFor(
+          () =>
+            evidence().some(
+              (l) => l.ev === "auto_capture_scan" && l.session === "ses-late",
+            ),
+          {
+            message:
+              "ses-late completed guided refresh but scan evidence is missing",
+          },
+        );
+        const lines = evidence();
+        const promotion = lines.findIndex(
+          (l) =>
+            l.ev === "auto_capture_promoted" &&
+            l.session === "ses-late" &&
+            String(l.guided) === "true",
+        );
+        expect(promotion).toBeGreaterThanOrEqual(0);
+        expect(
+          lines.findIndex(
+            (l) => l.ev === "auto_capture_scan" && l.session === "ses-late",
+          ),
+        ).toBeGreaterThan(promotion);
+        const moved = lines.find(
+          (l) =>
+            l.ev === "epoch_recompute" &&
+            l.session === "ses-obs" &&
+            String(l.guidedSeen) === "1",
+        );
+        expect(moved).toBeUndefined();
+        // Delivery can itself refresh the epoch. Inspect both snapshots first.
+        for (const [sid, block] of frozen) {
+          expect(sessions.relevance(sid)).toBe(block);
+          expect((await readStatus(sid))?.block).toBe(block);
+          const wire: string[] = [];
+          await sessions.deliver(sid, (text) => wire.push(text));
+          if (block) expect(wire).toContain(block);
+          expect(wire.join("\n")).not.toContain("8.25%");
+        }
+        await prompt("ses-new");
+        const fresh: string[] = [];
+        await sessions.deliver("ses-new", (text) => fresh.push(text));
+        expect(fresh.join("\n")).toContain("8.25%");
+      } finally {
+        await loaded.cleanup();
+      }
+    },
+  );
 
   test("dupe collapses via the gate, fresh candidate lands tagged, cooldown holds", async () => {
     seed("pattern", "build", DUP_CONTENT); // the dupe target, already in the store

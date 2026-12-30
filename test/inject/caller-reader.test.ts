@@ -19,6 +19,7 @@ import {
 } from "../../src/identity/repokey.ts";
 import { createInjectionEpochs } from "../../src/inject/epochs.ts";
 import type { Measured } from "../../src/status/payload.ts";
+import { readStatus } from "../../src/status/write.ts";
 import { appendMemory } from "../../src/store/files/append.ts";
 import { removeStore } from "../helpers/remove-store.ts";
 
@@ -50,6 +51,50 @@ afterEach(() => {
 });
 
 describe("the injection builder selects through the caller's reader", () => {
+  test("refreshAll follows a moved reader without changing the other session", async () => {
+    const sessions = createInjectionEpochs({
+      budget: 1200,
+      frontierBudget: 3600,
+      measuredTurns: new Map(),
+      noteHits: async () => {},
+    });
+    for (const [sessionID, rate] of [
+      [SID_A, "500"],
+      [SID_B, "700"],
+    ]) {
+      await appendMemory({
+        sessionID,
+        type: "decision",
+        scope: "pricing",
+        tags: ["user-guided"],
+        content: `The fallback VAT rate for invoices is ${rate} bps.`,
+      });
+    }
+    // Both readers start in A. Only one moves before the refresh.
+    rememberSessionDir(SID_B, repoA);
+    for (const sid of [SID_A, SID_B]) {
+      await sessions.prompt(sid, "fallback VAT rate for invoices");
+      expect(sessions.relevance(sid)).toContain("500 bps");
+    }
+    const original = sessions.relevance(SID_A);
+    rememberSessionDir(SID_B, repoB);
+    await sessions.refreshAll();
+    expect(sessions.relevance(SID_A)).toBe(original);
+    for (const [sid, own, foreign] of [
+      [SID_A, "500", "700"],
+      [SID_B, "700", "500"],
+    ]) {
+      const block = sessions.relevance(sid);
+      expect(block).toContain(`${own} bps`);
+      expect(block).not.toContain(`${foreign} bps`);
+      expect((await readStatus(sid))?.block).toBe(block);
+      const wire: string[] = [];
+      await sessions.deliver(sid, (text) => wire.push(text));
+      expect(wire.join("\n")).toContain(`${own} bps`);
+      expect(wire.join("\n")).not.toContain(`${foreign} bps`);
+    }
+  });
+
   test("a caller's memories ride when a different session is ambient", async () => {
     // A decision stored in session A's repo (stamped repoA by the writer).
     await appendMemory({
