@@ -30,182 +30,268 @@ function lifetime(text: string) {
     // A bare "only this session" needs a boundary to distinguish an
     // instruction from a direct object or a description of session state.
     if (!left || /(?:[,;:] |\bbut )$/i.test(left)) {
-      if (!right || /^[,:.!?]/.test(right)) return m;
+      if (!right || /^[,:.!?]/.test(right) || /\bbut $/i.test(left)) return m;
     } else if (!/the current/i.test(m[0]) && /^[)\]".,;:!?]*$/.test(right))
       return m;
   }
 }
 const temporary = (text: string) => !!lifetime(text);
 
-// Blank lines between Markdown list items do not end a heading's scope.
-// A new paragraph of ordinary prose does.
 const bullet = /^(?:[-*+]|\d+[.)])\s+/;
-function sentences(turn: string) {
-  const groups: string[] = [];
-  const lines = turn.split(/\r?\n/).map(normWs);
-  for (let i = 0; i < lines.length; i++) {
-    const text = lines[i].replace(bullet, "");
-    if (!text) continue;
+const policy =
+  /\b(?:always|never|normal|normally|default|standing|usually|permanent)\b/i;
+const heading = /^(#{1,6})\s+/;
+const plain = (s: string) =>
+  s.replace(heading, "").replace(bullet, "").replace(/[*_~]/g, "").trim();
+const isLabel = (s: string) =>
+  label.test(plain(s).replace(/^\((.+)\)[.!?]*$/, "$1"));
+type Span = { text: string; limited: boolean };
+
+// Separate an explicit change of policy, never a courtesy or reason
+// attached to a trailing limit. Keep ambiguous mixed sentences together.
+function clauses(sentence: string): Span[] {
+  const limit = lifetime(sentence);
+  const lasting = (text: string) => ({ text, limited: false });
+  const local = (text: string) => ({ text, limited: true });
+  if (!limit) return [lasting(sentence)];
+  const start = limit.index;
+  const end = start + limit[0].length;
+  const before = sentence.slice(0, start);
+  const after = sentence.slice(end);
+  const adjacent = /(?:,? (?:and|but|except)|;) $/i.exec(before);
+  if (adjacent) {
+    const left = sentence.slice(0, adjacent.index);
     if (
-      (label.test(text) || (text.endsWith(":") && temporary(text))) &&
-      i + 1 < lines.length
-    ) {
+      !/^(?:just|only) /i.test(limit[0]) &&
+      !isLabel(sentence.slice(start)) &&
+      policy.test(left)
+    )
+      return [lasting(left), local(sentence.slice(start))];
+    return [local(sentence)];
+  }
+  if (!before || after.startsWith(":")) return [local(sentence)];
+  const next = /^,? but /i.exec(after);
+  if (next && policy.test(after) && !temporary(after))
+    return [
+      local(sentence.slice(0, end)),
+      lasting(after.slice(next[0].length)),
+    ];
+  let prev = -1;
+  for (const join of before.matchAll(/ but /gi)) prev = join.index;
+  if (
+    prev > 0 &&
+    policy.test(before.slice(0, prev)) &&
+    !/^(?:(?:please|that|it|this)(?: is|[’\x27]s)? )?$/i.test(
+      before.slice(prev + 5),
+    )
+  )
+    return [
+      lasting(before.slice(0, prev).replace(/,$/, "")),
+      local(sentence.slice(prev + 5)),
+    ];
+  return [local(sentence)];
+}
+
+// Resolve scope while indentation, paragraph breaks and heading levels
+// still exist. A limit must survive even if a later quote omits the label.
+function partition(turn: string) {
+  const lines = turn.split(/\r?\n/);
+  const spans: Span[] = [];
+  let section = 0;
+  for (let i = 0; i < lines.length; i++) {
+    let text = normWs(lines[i]);
+    if (!text) continue;
+    const depth = heading.exec(text)?.[1].length;
+    if (depth) {
+      if (section && depth <= section) section = 0;
+      if (!section && temporary(plain(text))) section = depth;
+    }
+    if (section || depth) {
+      spans.push({ text, limited: !!section });
+      continue;
+    }
+    const title = plain(text);
+    if (isLabel(text) || (title.endsWith(":") && temporary(title))) {
       const block = [text];
-      let gap = false;
+      let gap = false,
+        list = false;
       while (i + 1 < lines.length) {
-        const next = lines[i + 1];
+        const raw = lines[i + 1];
+        const next = normWs(raw);
         if (!next) {
           gap = true;
           i++;
           continue;
         }
-        if (gap && block.length > 1 && !bullet.test(next)) break;
+        if (heading.test(next)) break;
+        const item = bullet.test(next);
+        if (
+          block.length > 1 &&
+          !item &&
+          !(list && /^\s/.test(raw)) &&
+          (gap || list)
+        )
+          break;
+        list ||= item;
         block.push(next);
-        i++;
         gap = false;
+        i++;
       }
-      if (block.length > 1) {
-        groups.push(block.join(" "));
-        continue;
-      }
+      spans.push({ text: block.join(" "), limited: true });
+      continue;
     }
-    const pieces = text.split(/(?<=[.!?])\s+/);
-    for (let j = 0; j < pieces.length; j++) {
-      const part = pieces[j];
-      if (label.test(part)) {
-        if (j > 0 || (groups.length && j + 1 === pieces.length)) {
-          groups[groups.length - 1] += ` ${part}`;
-          continue;
-        }
-        if (j + 1 < pieces.length) {
-          groups.push(`${part} ${pieces[++j]}`);
-          continue;
-        }
+    // Preserve soft wraps, including a standalone trailing qualifier.
+    while (i + 1 < lines.length) {
+      const next = normWs(lines[i + 1]);
+      if (!next || bullet.test(next) || heading.test(next)) break;
+      if (isLabel(next)) {
+        let k = i + 2;
+        while (k < lines.length && !lines[k].trim()) k++;
+        if (/[:,]$/.test(plain(next)) || bullet.test(normWs(lines[k] ?? "")))
+          break;
       }
-      groups.push(part);
+      if (plain(next).endsWith(":") && temporary(plain(next))) break;
+      text += " " + next;
+      i++;
+    }
+    const parts = text.split(/(?<=[.!?])\s+/);
+    let ambiguous = false;
+    for (let j = 0; j < parts.length; j++) {
+      const part = parts[j];
+      if (isLabel(part)) {
+        if (j > 0) {
+          const previous = spans[spans.length - 1];
+          previous.text += " " + part;
+          previous.limited = true;
+          ambiguous = true;
+        } else {
+          spans.push({
+            text: parts[1] ? part + " " + parts[++j] : part,
+            limited: true,
+          });
+        }
+      } else if (ambiguous && !policy.test(part.split(" ", 1)[0])) {
+        spans.push({ text: part, limited: true });
+        ambiguous = false;
+      } else {
+        spans.push(...clauses(part));
+        ambiguous = false;
+      }
     }
   }
-  return groups;
+  return spans;
 }
 
-// Split only at a change of lifetime. In "Always run tests except on
-// Windows, but skip them this session only", keep the Windows exception.
-// Find the nearest join once instead of re-scanning every possible suffix.
-function clauses(turn: string) {
-  return sentences(turn).flatMap((sentence) => {
-    const limit = lifetime(sentence);
-    if (!limit) return [sentence];
-    const start = limit.index;
-    const end = start + limit[0].length;
-    const before = sentence.slice(0, start);
-    const after = sentence.slice(end);
-    const adjacent = /(?:,? (?:and|but|except)|;) $/i.exec(before);
-    // A trailing "but only for this session" qualifies what came before,
-    // irrespective of a reason or courtesy that follows. Separate only
-    // when an independent lasting policy precedes a new instruction.
-    if (adjacent) {
-      if (/^(?:just|only) /i.test(limit[0])) return [sentence];
-      const left = sentence.slice(0, adjacent.index);
-      if (
-        !label.test(sentence.slice(start)) &&
-        /\b(?:always|never|normal|normally|default|standing|usually|permanent)\b/i.test(
-          left,
-        )
-      )
-        return [left, sentence.slice(start)];
-      return [sentence];
-    }
-    if (!before || after.startsWith(":")) return [sentence];
-    const next = /^,? but /i.exec(after);
-    if (next) return [sentence.slice(0, end), after.slice(next[0].length)];
-    // Search the original string so Unicode case folding cannot shift offsets.
-    let prev = -1;
-    for (const join of before.matchAll(/ but /gi)) prev = join.index;
-    if (
-      prev > 0 &&
-      !/^(?:that|it|this)(?: is|[’\x27]s)? $/i.test(before.slice(prev + 5))
-    )
-      return [
-        before.slice(0, prev).replace(/,$/, ""),
-        sentence.slice(prev + 5),
-      ];
-    return [sentence];
-  });
+// A rejected quote cannot grant authority. Keep its negative signal so
+// stripping an unverified source never turns a one-off into a lasting rule.
+export function discardUnverifiedQuote(c: CaptureCandidate) {
+  if (c.original && temporary(normWs(c.original))) c.session = true;
+  c.original = undefined;
 }
 
-export function splitSessionInstructions(turn: string) {
-  const parts = clauses(turn);
-  return parts.some(temporary) ? parts.join("\n") : turn;
-}
-
-/** Restrict session facts to words verified against a user turn. */
-export function scopeSessionFacts(
-  candidates: CaptureCandidate[],
-  userTurns: string[],
-): CaptureCandidate[] {
-  if (!candidates.length) return candidates;
-  const turns = userTurns.map(clauses);
-  const parts = turns.flat();
-  const instructions = parts.filter(temporary);
-  if (!instructions.length) return candidates.filter((c) => !c.session);
-  const standing = parts.filter((p) => !temporary(p));
-  const uninterrupted = turns
-    .filter((turn) => !turn.some(temporary))
-    .map((turn) => turn.join(" "));
-  const mixedTurns = userTurns.map(normWs);
-  const lasting = [...standing, ...uninterrupted];
-  const supported = (text: string) => lasting.some((p) => p.includes(text));
-  return candidates.flatMap((c) => {
-    const content = normWs(c.content);
-    const quote = c.original && normWs(c.original);
-    // A user quote is more specific than a substring of a different
-    // sentence (e.g. "do NOT skip the tests" followed by an exception).
-    if (
-      !c.session &&
-      quote &&
-      standing.includes(quote) &&
-      !temporary(content) &&
-      quote.includes(content)
-    )
-      return [c];
-    const quoted =
-      quote &&
-      instructions.find(
-        (p) => p === quote || (quote.length >= 20 && p.includes(quote)),
-      );
-    const source = quoted || instructions.find((p) => p.includes(content));
-
-    if (!source && !c.session) {
-      const literal = supported(content);
-      const safeQuote = !quote || supported(quote);
-      // Narrow even a clipped mixed quote. It may end just before the
-      // lifetime qualifier and still expose the exception at injection.
-      if (quote && !safeQuote && literal) {
-        return [
-          { ...c, original: quote.includes(content) ? content : undefined },
-        ];
+export function sessionInstructions(userTurns: string[]) {
+  const turns = userTurns.map(partition);
+  const instructions: string[] = [];
+  const standing: string[] = [];
+  const runs: string[] = [];
+  for (const parts of turns) {
+    const run: string[] = [];
+    for (const part of parts) {
+      if (part.limited) {
+        instructions.push(part.text);
+        if (run.length) runs.push(run.join(" "));
+        run.length = 0;
+      } else {
+        standing.push(part.text);
+        run.push(part.text);
       }
-      // In a window with an explicit limit, withhold a paraphrase that
-      // still names its lifetime but cannot be tied to the exact words.
+    }
+    if (run.length) runs.push(run.join(" "));
+  }
+  const guidedText = turns
+    .map((parts, i) =>
+      parts.some((p) => p.limited)
+        ? parts.map((p) => p.text).join("\n")
+        : userTurns[i],
+    )
+    .join("\n");
+  const mixedTurns = userTurns.map(normWs);
+  const supported = (text: string) => runs.some((p) => p.includes(text));
+  function scope(candidates: CaptureCandidate[]): CaptureCandidate[] {
+    return candidates.flatMap((c) => {
+      const content = normWs(c.content);
+      const quote = c.original && normWs(c.original);
+      // Independent observations can describe product behavior limited to
+      // a session. They still undergo the usual evidence and write checks.
+      const independent =
+        !c.session &&
+        !c.guided &&
+        !quote &&
+        (c.type === "learning" || c.type === "blocker");
+      if (!instructions.length) {
+        if (independent) return [c];
+        return c.session || temporary(content) || (quote && temporary(quote))
+          ? []
+          : [c];
+      }
+      // A user quote is more specific than a substring of a different
+      // sentence (e.g. "do NOT skip the tests" followed by an exception).
       if (
-        safeQuote &&
+        !c.session &&
+        quote &&
+        standing.includes(quote) &&
         !temporary(content) &&
-        (literal || !mixedTurns.some((t) => t.includes(content))) &&
-        !instructions.some((p) => content.includes(p))
+        quote.includes(content)
       )
         return [c];
-    }
-    const fact =
-      source || (quote && instructions.find((p) => quote.startsWith(`${p} `)));
-    if (!fact || fact.length < 20 || fact.length > 600) return [];
-    return [
-      {
-        type: "context",
-        scope: "session",
-        content: fact,
-        status: "open",
-        session: true,
-      },
-    ];
-  });
+      const quoted =
+        quote &&
+        instructions.find(
+          (p) => p === quote || (quote.length >= 12 && p.includes(quote)),
+        );
+      const source = quoted || instructions.find((p) => p.includes(content));
+
+      if (!source && !c.session) {
+        const literal = supported(content);
+        const safeQuote = !quote || supported(quote);
+        // Narrow even a clipped mixed quote. It may end just before the
+        // lifetime qualifier and still expose the exception at injection.
+        if (
+          quote &&
+          !safeQuote &&
+          literal &&
+          !temporary(content) &&
+          mixedTurns.some((t) => t.includes(quote))
+        ) {
+          return [
+            { ...c, original: quote.includes(content) ? content : undefined },
+          ];
+        }
+        // In a window with an explicit limit, withhold a paraphrase that
+        // still names its lifetime but cannot be tied to the exact words.
+        if (
+          safeQuote &&
+          (independent || !temporary(content)) &&
+          (literal || !mixedTurns.some((t) => t.includes(content))) &&
+          !instructions.some((p) => content.includes(p))
+        )
+          return [c];
+      }
+      const fact =
+        source ||
+        (quote && instructions.find((p) => quote.startsWith(`${p} `)));
+      if (!fact || fact.length < 20 || fact.length > 600) return [];
+      return [
+        {
+          type: "context",
+          scope: "session",
+          content: fact,
+          status: "open",
+          session: true,
+        },
+      ];
+    });
+  }
+
+  return { guidedText, scope };
 }

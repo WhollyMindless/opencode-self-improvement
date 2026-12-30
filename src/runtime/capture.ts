@@ -59,8 +59,8 @@ import {
   parseModelRef,
 } from "../capture/candidates.ts";
 import {
-  scopeSessionFacts,
-  splitSessionInstructions,
+  discardUnverifiedQuote,
+  sessionInstructions,
 } from "../capture/session-facts.ts";
 import { touchedFiles } from "../capture/triggers.ts";
 import { materializePremiseCertificate } from "../capture/checked.ts";
@@ -1205,6 +1205,7 @@ export function configureAutoCapture(
         const requests = turnsInWindow
           .filter((t) => t.role === "user")
           .map((t) => redactSecrets(t.text));
+        const instructions = sessionInstructions(requests);
         if (guidedRules) {
           if (!ruleUserText.trim()) {
             // No user turn in what was mined (a seeded transcript with no message
@@ -1223,7 +1224,7 @@ export function configureAutoCapture(
             for (const c of candidates) {
               if (c.guided !== true) continue;
               c.guided = false;
-              c.original = undefined;
+              discardUnverifiedQuote(c);
               withheld++;
             }
             await recordBestEffort(
@@ -1242,9 +1243,7 @@ export function configureAutoCapture(
               captureGate.evidenceContext,
             );
           } else {
-            const quotes = findGuidedQuotes(
-              requests.map(splitSessionInstructions).join("\n"),
-            );
+            const quotes = findGuidedQuotes(instructions.guidedText);
             const checked = validateGuidedQuotes(candidates, ruleUserText);
             candidates = mergeGuidedCandidates(quotes, checked.kept);
             await recordBestEffort(
@@ -1268,7 +1267,7 @@ export function configureAutoCapture(
           // (review: the mined WORK text used to be in here too, which
           // vouched for a quote lifted out of assistant output). Whitespace is
           // normalised — the model may collapse runs of spaces. A failed check
-          // drops the field, never the row: the distilled prose still
+          // drops the field. An explicit limit still applies. Other prose
           // deserved storage, it just cannot be vouched for as the user's
           // own words.
           const quoteHay = ruleUserText.replace(/\s+/g, " ");
@@ -1277,11 +1276,11 @@ export function configureAutoCapture(
               c.original !== undefined &&
               !quoteHay.includes(normWs(c.original))
             )
-              c.original = undefined;
+              discardUnverifiedQuote(c);
           }
         }
         const proposed = candidates.length;
-        candidates = scopeSessionFacts(candidates, requests);
+        candidates = instructions.scope(candidates);
         // A compaction pass mines the old transcript, even when the host
         // already discarded that epoch. Never reseed its temporary facts.
         if (trigger === "compaction")

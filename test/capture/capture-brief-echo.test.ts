@@ -394,6 +394,51 @@ describe("hint-channel entry in a real capture pass", () => {
       );
     },
   );
+  test.each([
+    "The fee must be $83. (Only for this session.)",
+    "The fee must be $83,\nbut only this session so we can iterate faster.",
+    "# For this session only\n## Tests\n- The fee must be $83.\n\nThe fee must be $17.\n# Standing\nThe base price must be $42.",
+    "Only this session\n- The fee must be $83.\n\n  Extra detail.\n\n- The fee must be $17.",
+  ])(
+    "fallback preserves the scope of matched user text in %s",
+    async (text) => {
+      const repo = join(fixture.root, "repo-fallback");
+      mkdirSync(repo);
+      const content = "The fee must be $83";
+      plugin = await capture(
+        repo,
+        text,
+        [{ ...exception, content, original: content, session: true }],
+        "trial",
+        true,
+      );
+      expect((await loadAll()).map((r) => r.original)).toEqual(
+        text.includes("$42") ? ["The base price must be $42."] : [],
+      );
+      expect(await context("trial")).toContain("$83");
+      const fresh = await context("another");
+      expect(fresh).not.toMatch(/\$83|\$17/);
+      if (text.includes("$42")) expect(fresh).toContain("$42");
+    },
+  );
+  test("discarding an unsupported quote cannot discard its limit", async () => {
+    const repo = join(fixture.root, "repo-discard");
+    mkdirSync(repo);
+    plugin = await capture(
+      repo,
+      "Check the shipping scenario.",
+      [
+        {
+          ...exception,
+          content: "Use TEAL for all outbound shipments.",
+          original: "Use TEAL for this session only.",
+        },
+      ],
+      "trial",
+    );
+    expect(await loadAll()).toHaveLength(0);
+    expect(await context("trial")).not.toContain("TEAL");
+  });
   test("a session-scoped instruction cannot bypass quarantine", async () => {
     const repo = join(fixture.root, "repo-quarantine");
     mkdirSync(repo);

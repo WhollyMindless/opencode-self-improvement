@@ -20,9 +20,23 @@ eviction or restart. The automatic `session_scoped` receipt omits the text.
 Explicit `memory_remember` session saves still record their text in evidence.
 
 Use a separate sentence for a standing rule and a separate heading for
-a temporary list. A heading covers the following paragraph or list,
-including blank lines between bullets. When the scope of a mixed
-instruction is ambiguous, capture may withhold a lasting rule too.
+a temporary list. A Markdown heading such as `## For this session only`
+covers its section, including subheadings, until a heading of the same
+or higher level. A plain or emphasized label at the start of a block
+covers the next paragraph or list, including indented continuations and
+blank lines between bullets.
+
+A trailing “Just for this session.” in a paragraph applies to the
+preceding instruction. Capture also withholds the next sentence in that
+paragraph from durable storage unless it opens with a standing policy
+marker such as “Always” or “Never”. If a sentence mixes lifetimes, as in
+“Always run unit tests, but just for this session, skip the slow ones,”
+the standing rule may be withheld too.
+
+A limit in an extraction alone cannot create a session fact. Independent
+agent findings and failure lessons can still describe session behavior
+when they have no user quote, guidance flag or session flag and do not
+match a temporary instruction. Their usual evidence checks still apply.
 
 This safeguard recognizes explicit English limits. It can miss paraphrases
 that lose both the flag and the qualifier, and it can mistake a description

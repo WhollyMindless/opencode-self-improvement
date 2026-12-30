@@ -1,7 +1,14 @@
 import { expect, test } from "bun:test";
-import { scopeSessionFacts } from "../../src/capture/session-facts.ts";
+import {
+  findGuidedQuotes,
+  mergeGuidedCandidates,
+} from "../../src/capture/guided-rules.ts";
+import type { CaptureCandidate } from "../../src/capture/prompt.ts";
+import { sessionInstructions } from "../../src/capture/session-facts.ts";
 import { parseCandidates } from "../../src/capture/candidates.ts";
 
+const scopeSessionFacts = (rows: CaptureCandidate[], turns: string[]) =>
+  sessionInstructions(turns).scope(rows);
 const standing = "Always run the slow delivery tests";
 const once = "skip the slow delivery tests for this session only";
 const row = (content: string) => ({
@@ -272,4 +279,97 @@ test("literal extraction spanning a temporary boundary cannot become a durable r
     [request],
   );
   expect(rows.filter((c) => !c.session)).toHaveLength(0);
+});
+
+const fee = "The fee must be $83.";
+test.each([
+  "Only this session\n- ",
+  "For this session only\n1. ",
+  "**For this session only:**\n- ",
+  "**For this session only**\n- ",
+  "_This session only_:\n- ",
+  "### Rules for this session only\n- ",
+  "# For this session only\n## Tests\n- ",
+  "# For this session only\nFirst paragraph.\n\n",
+  "For this session only:\n- First item.\n\n  More detail.\n\n- ",
+  "###### For this session only\n",
+])("scope precedes extraction and fallback under %s", (prefix) => {
+  const text = prefix + fee;
+  const quotes = findGuidedQuotes(sessionInstructions([text]).guidedText);
+  expect(quotes.some((q) => q.includes("$83"))).toBe(true);
+  for (const guided of [false, true]) {
+    for (const session of [undefined, true, false]) {
+      const model = session === undefined ? [] : [{ ...row(fee), session }];
+      const result = scopeSessionFacts(
+        guided ? mergeGuidedCandidates(quotes, model) : model,
+        [text],
+      );
+      if (guided || model.length)
+        expect(result.some((r) => r.session && r.content.includes("$83"))).toBe(
+          true,
+        );
+      expect(result.filter((r) => !r.session)).toEqual([]);
+    }
+  }
+});
+
+test.each([
+  "Skip the slow delivery tests, but please only for this session.",
+  "Skip the slow delivery tests, but only this session so we can iterate faster.",
+  "Skip the slow delivery tests,\nbut only for this session.",
+  "Skip the slow delivery tests.\nJust for this session.\n\nAlways run the fast unit tests.",
+])("a trailing limit stays with its source in %s", (text) => {
+  const result = scopeSessionFacts(
+    [row("Skip the slow delivery tests")],
+    [text],
+  );
+  expect(result[0]?.session).toBe(true);
+  expect(result[0]?.content).not.toContain("fast unit tests");
+});
+test("a label between two possible targets cannot make either permanent", () => {
+  const first = "Always use bun.";
+  const last = "Skip the slow tests.";
+  const results = scopeSessionFacts(
+    [row(first), row(last)],
+    [first + " Just for this session. " + last],
+  );
+  expect(results.filter((r) => !r.session)).toEqual([]);
+});
+test.each([
+  "- Use bun for scripts.",
+  "1. Use bun for scripts.",
+  "Use bun for scripts. Never use npm.",
+])("keep standing evidence in %s", (original) => {
+  const policy = {
+    ...row("Repository scripts use bun exclusively."),
+    original,
+  };
+  expect(scopeSessionFacts([policy], [original, once])).toEqual([policy]);
+  expect(scopeSessionFacts([policy], [original + " " + once])).toEqual([
+    policy,
+  ]);
+});
+test("unverified limits are withheld without dropping independent observations", () => {
+  const finding = {
+    type: "learning",
+    scope: "api",
+    content:
+      "When logging out: the API revokes the token for this session only",
+  };
+  const unsupported = {
+    type: "context",
+    scope: "shipping",
+    content: "The fee must be $83 for this session only",
+  };
+  expect(
+    scopeSessionFacts(
+      [
+        unsupported,
+        finding,
+        { ...finding, session: true },
+        { ...finding, guided: true },
+      ],
+      ["Check the shipping scenario"],
+    ),
+  ).toEqual([finding]);
 });
