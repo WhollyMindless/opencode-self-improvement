@@ -210,25 +210,45 @@ describe("active-ID correction and reversal", () => {
     return original;
   }
 
-  test("a drift-retired twin cannot hide an exact restatement of its active successor", async () => {
-    const original = await captureChecked();
-    const live = await appendMemory({ ...original, sessionID: sid });
-    expect(
-      await markSuperseded(original.ts, {
-        superseded_by: live,
-        reason: "drift",
-      }),
-    ).toBe(true);
-    const before = await rows();
-    expect(before.map((row) => row.ts)).toEqual([original.ts, live]);
-    expect(before[1].verify).toBe(original.verify);
-    const result = await plugin.tools.memory_update.execute(
-      { type, scope, query: live, content: original.content },
-      ctx(sid),
-    );
-    expect(result.content).toContain("Duplicate ignored");
-    expect(await rows()).toEqual(before);
-  });
+  for (const twin of ["drift", "drift with user-stated", "active unverified"]) {
+    test(`an older ${twin} twin cannot hide an exact restatement of the verified target`, async () => {
+      const original = await captureChecked();
+      if (twin === "active unverified") {
+        await appendMemory({
+          ...original,
+          tags: ["auto-capture"],
+          verify: undefined,
+          sessionID: sid,
+        });
+      }
+      const live = await appendMemory({
+        ...original,
+        tags:
+          twin === "drift with user-stated"
+            ? [...(original.tags ?? []), "user-stated"]
+            : original.tags,
+        sessionID: sid,
+      });
+      expect(
+        await markSuperseded(original.ts, {
+          superseded_by: live,
+          reason: twin === "active unverified" ? "update" : "drift",
+        }),
+      ).toBe(true);
+      const before = await rows();
+      expect(before.at(-1)?.ts).toBe(live);
+      expect(before.at(-1)?.verify).toBe(original.verify);
+      expect(before.filter(isActive)).toHaveLength(
+        twin === "active unverified" ? 2 : 1,
+      );
+      const result = await plugin.tools.memory_update.execute(
+        { type, scope, query: live, content: original.content },
+        ctx(sid),
+      );
+      expect(result.content).toContain("Duplicate ignored");
+      expect(await rows()).toEqual(before);
+    });
+  }
 
   test("an existing verified survivor keeps its own verdict when duplicates fold", async () => {
     const original = await captureChecked();

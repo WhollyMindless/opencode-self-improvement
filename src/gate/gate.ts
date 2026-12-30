@@ -839,8 +839,8 @@ export async function runWriteGate(
   const conflictProne =
     candidate.type === "decision" || candidate.type === "preference";
   const active = scopeMems.filter((m) => !m.superseded_by);
-  // Exact duplicates are detected against the full scope (a drift-superseded
-  // twin still collapses), but overlap/merge only considers live entries.
+  // Exact matching also sees drift-retired rows, but only a live match
+  // can absorb a duplicate. Overlap/merge only considers live entries.
   // A partial copy with identical prose is neither a completed repair nor
   // a competing rewording. Keep it visible to all other gate checks.
   const comparable = (m: Memory) =>
@@ -874,12 +874,6 @@ export async function runWriteGate(
   // session-scoped one stores no row and never protects anything.
   const statedDurable = statedCandidate && candidate.session !== true;
   let exact = exactPoll.find(exactPred);
-  // A retired drift match cannot collapse. Do not let it hide an exact
-  // restatement of the active row the caller named.
-  if (exact?.superseded_by && ctx.supersedesTs) {
-    exact =
-      exactPoll.find((m) => m.ts === ctx.supersedesTs && exactPred(m)) ?? exact;
-  }
   if (statedDurable && destination !== undefined && exact) {
     // Match duplicates in the write's own destination first: a twin in
     // another destination (a global row for a repo-local write, a repo row
@@ -888,6 +882,19 @@ export async function runWriteGate(
       (m) => (m.repo ?? "global") === destination && exactPred(m),
     );
     if (own) exact = own;
+  }
+  // An exact restatement of a checked row must keep its own certificate.
+  // An earlier twin in the same destination may be retired or unchecked.
+  if (ctx.supersedesTs && exact && exact.ts !== ctx.supersedesTs) {
+    const named = exactPoll.find(
+      (m) =>
+        m.ts === ctx.supersedesTs &&
+        !m.superseded_by &&
+        m.tags?.includes(CODE_CHECKED_TAG) &&
+        (m.repo ?? "global") === destination &&
+        exactPred(m),
+    );
+    if (named) exact = named;
   }
   // Same-type live rows that could compete with the incoming statement; the
   // row an update replaces is never a contender.
