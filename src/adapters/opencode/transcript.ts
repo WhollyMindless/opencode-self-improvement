@@ -58,6 +58,8 @@ export function decodeTranscript(raw: unknown): CaptureTranscript | undefined {
         | undefined;
       return meta?.keepID ||
         meta?.recent ||
+        (typeof m.summary === "string" &&
+          /\[session-only\]/i.test(m.summary)) ||
         m.recent ||
         m.providerContext != null ||
         m.native != null
@@ -98,6 +100,13 @@ export function decodeTranscript(raw: unknown): CaptureTranscript | undefined {
       }
     }
 
+    // In a later compaction hook the host projects its checkpoint as
+    // a user message. Neither the summary nor the kept turns are a new
+    // request, even if they contain verbatim user instructions.
+    if (role === "user" && /^\s*<conversation-checkpoint>/.test(text)) {
+      afterCheckpoint = true;
+      return { text: "", hiddenHistory: true };
+    }
     // A reply spanning compaction may belong to a marked request that
     // is now absent. Keep its cursor slot but never mine its text.
     if (afterCheckpoint && role === "assistant")

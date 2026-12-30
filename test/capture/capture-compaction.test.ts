@@ -183,6 +183,102 @@ describe("auto-capture end-to-end (session.compaction hook -> gate)", () => {
     },
   );
 
+  test.each([false, true])(
+    "a rendered checkpoint is never user guidance on the next compaction (lock %s)",
+    async (lock) => {
+      const sid = "second-compaction";
+      const loaded = await loadPlugin(liveRoot, {
+        autoCapture: true,
+        captureGuidedRules: true,
+        ...(lock
+          ? { generateOverrides: { options: { temperature: 0 } } }
+          : { captureModel: "fake/model" }),
+      });
+      try {
+        await ground(loaded, sid);
+        loaded.capture.modelDefault = { providerID: "fake", modelID: "model" };
+        const rule = "[session-only] The shipping fee must be $83.";
+        await driveCompaction(loaded, sid, [{ role: "user", content: rule }]);
+        await waitFor(
+          () => evidence().some((e) => e.reason === "session_only"),
+          { message: "first compaction excluded the marker" },
+        );
+        resetCaptureCooldowns(); // A second eligible compaction without waiting for the cooldown.
+        const checkpoint = `<conversation-checkpoint>\n<summary>Earlier work</summary>\n<recent-context>\n[User]: ${rule}\n</recent-context>\n</conversation-checkpoint>`;
+        const later = {
+          role: "user",
+          content: "Continue working on the importer. ".repeat(10),
+        };
+        loaded.capture.context.messages = [
+          { type: "compaction", metadata: { keepID: "msg_kept" } },
+          later,
+        ];
+        loaded.capture.generate.response = "[]";
+        await driveCompaction(loaded, sid, [
+          { role: "user", content: [{ type: "text", text: checkpoint }] },
+          later,
+        ]);
+        await waitFor(
+          () =>
+            evidence().some(
+              (e) =>
+                e.reason === "hidden_history" ||
+                e.ev === "capture_lag" ||
+                e.ev === "auto_capture_finish",
+            ),
+          { message: "second compaction handled" },
+        );
+        expect(loaded.capture.generate.calls).toHaveLength(lock ? 0 : 1);
+        if (lock)
+          expect(evidence().some((e) => e.reason === "hidden_history")).toBe(
+            true,
+          );
+        if (!lock) {
+          const prompt = loaded.capture.generate.calls[0].prompt;
+          expect(prompt).toContain("Continue working");
+          expect(prompt).not.toMatch(
+            /session-only|shipping fee|conversation-checkpoint/,
+          );
+        }
+        expect(await loadAll()).toHaveLength(0);
+      } finally {
+        await loaded.cleanup();
+      }
+    },
+  );
+
+  test("a rendered shell entry is not a change to live users during locked compaction", async () => {
+    const loaded = await loadPlugin(liveRoot, {
+      autoCapture: true,
+      generateOverrides: { options: { temperature: 0 } },
+    });
+    try {
+      loaded.capture.modelDefault = { providerID: "fake", modelID: "model" };
+      loaded.capture.context.messages = [
+        { type: "user", text: THICK_TEXT },
+        { type: "shell", command: "ls" },
+      ];
+      loaded.capture.generate.response = "[]";
+      await driveCompaction(loaded, "shell-compact", [
+        { role: "user", content: THICK_TEXT },
+        {
+          role: "user",
+          content: "The following shell command was executed by the user: ls",
+        },
+      ]);
+      await waitFor(
+        () => evidence().some((e) => e.ev === "auto_capture_finish"),
+        { message: "locked compaction finished" },
+      );
+      expect(loaded.capture.generate.calls).toHaveLength(1);
+      expect(evidence().some((e) => e.reason === "history_changed")).toBe(
+        false,
+      );
+    } finally {
+      await loaded.cleanup();
+    }
+  });
+
   test("a marked pre-compaction request never reaches the model or a new epoch", async () => {
     const loaded = await loadPlugin(liveRoot, {
       autoCapture: true,

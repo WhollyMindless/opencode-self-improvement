@@ -64,7 +64,7 @@ import {
   sessionFact,
   sessionInstructions,
 } from "../capture/session-facts.ts";
-import { touchedFiles } from "../capture/triggers.ts";
+import { captureCalls, touchedFiles } from "../capture/triggers.ts";
 import { materializePremiseCertificate } from "../capture/checked.ts";
 import {
   findGuidedQuotes,
@@ -825,6 +825,10 @@ export function configureAutoCapture(
         // Only the same ledger can reuse a lifetime count. Without turn
         // tracking ordinary passes still need unlisted entries beyond the cap.
         const currentLedger = session(sid);
+        // A seat wait, transcript read or known-row lookup can span a new
+        // turn. Its later tool receipts belong to a later capture pass.
+        const { callsTotal, turns } = currentLedger;
+        const snapshot = currentLedger.calls.slice();
         const sinceCalls = overlap
           ? Math.max(overlap.calls, newerSeed?.calls ?? 0)
           : currentLedger.turns === 0
@@ -856,9 +860,27 @@ export function configureAutoCapture(
             if (msgs !== before) transcript = flattenTranscript(msgs);
           }
         }
+        // Compaction hook messages include rendered shell and synthetic
+        // rows. Compare session.context with itself across generation.
+        const sessionBacked = host.mayUseSessionHistory?.(model);
+        const history =
+          sessionBacked && seedOrder !== undefined
+            ? await pass.request.run(() => readTranscript(sid))
+            : readMsgs;
+        if (bindingChanged()) return;
+        const hasMarker = (ms: CaptureTranscript | undefined) =>
+          !!ms?.some((t) => t.role === "user" && sessionMarker.test(t.text));
+        const historyMarked = hasMarker(history);
+        const calls = captureCalls(
+          currentLedger,
+          callsTotal,
+          snapshot,
+          historyMarked || (history !== readMsgs && hasMarker(readMsgs)),
+        );
+        const ledger = { ...currentLedger, calls, callsTotal, turns };
         if (captureOnSignal) {
           let verdict = captureSignalSince(
-            session(sid),
+            ledger,
             cursor.turn,
             sinceCalls,
             reopen,
@@ -890,7 +912,7 @@ export function configureAutoCapture(
         }
         const freshEvidence =
           sinceCalls !== undefined &&
-          hasLateCaptureEvidence(session(sid), sinceCalls);
+          hasLateCaptureEvidence(ledger, sinceCalls);
         // Late tool evidence may have no new text. Reuse context only
         // after the signal check so old guidance cannot trigger a pass.
         if (
@@ -925,19 +947,16 @@ export function configureAutoCapture(
         // A session-backed request can see more than the delta or the
         // recent-turn cap. Inspect the original transcript for that route
         // without replaying old marked messages into volatile context.
-        const sessionBacked = host.mayUseSessionHistory?.(model);
         const users = (ms: CaptureTranscript | undefined) =>
           ms?.filter((t) => t.role === "user").map((t) => t.text.trim());
-        const expected = sessionBacked ? users(readMsgs) : undefined;
-        const hidden = sessionBacked && readMsgs?.some((t) => t.hiddenHistory);
+        const expected = sessionBacked ? users(history) : undefined;
+        const hidden =
+          sessionBacked && (!history || history.some((t) => t.hiddenHistory));
         const localOnly =
           marked.length > 0 ||
           !!continuation ||
           hidden ||
-          (sessionBacked &&
-            readMsgs?.some(
-              (t) => t.role === "user" && sessionMarker.test(t.text),
-            ));
+          (sessionBacked && historyMarked);
         if (!localOnly && transcript.length < 200) {
           // This return used to be silent, and that silence is why a dead
           // auto-capture looked like a working one: "the transcript was too
@@ -1134,14 +1153,7 @@ export function configureAutoCapture(
         // not `[]`, means "this caller does not know about lessons" and leaves
         // the prompt byte-identical to before; an empty array is a statement
         // that nothing failed, and the prompt says so.
-        const promptLedger = session(sid);
-        const { callsTotal, turns } = promptLedger;
-        const evidence = offerEvidence(
-          promptLedger,
-          cursor.turn,
-          sinceCalls,
-          reopen,
-        );
+        const evidence = offerEvidence(ledger, cursor.turn, sinceCalls, reopen);
         const citable = citableEvidence(evidence);
         // Fix-claim verification: whole-field membership keys of every
         // PASS run's recorded arg in this session's ledger. Built once per pass
@@ -1149,7 +1161,7 @@ export function configureAutoCapture(
         // the model's retelling. Gated on the escape hatch so a disabled rule
         // pays nothing.
         const fixAttested = fixClaimEnabled()
-          ? buildAttestedCommands(session(sid).calls)
+          ? buildAttestedCommands(calls)
           : undefined;
         let text = "";
         let submittedFiles: string[] = [];
@@ -1198,7 +1210,7 @@ export function configureAutoCapture(
           );
           // File keys snapshot at submission: edits landing DURING generation
           // must not replace the paths the captured row files.
-          submittedFiles = touchedFiles(sid);
+          submittedFiles = touchedFiles(sid, calls);
           // A session request reads live history, even after a seat wait
           // or a model lookup. Require the same visible user messages just
           // before dispatch and again before accepting the answer.
@@ -1397,7 +1409,7 @@ export function configureAutoCapture(
         // same way it decides what a failure lesson may be about.
         const echoes = withholdUngroundedGuidance(
           candidates,
-          ledgerText(session(sid).calls),
+          ledgerText(calls),
           ruleUserText,
           numericText,
         );
@@ -1678,7 +1690,7 @@ export function configureAutoCapture(
             preserve ? preserve.fp : prefixFingerprint(readMsgs, total),
             order,
             handled ? callsTotal : undefined,
-            promptLedger,
+            currentLedger,
           );
         }
         if (handled && pass.live && readMsgs && modelTag) {

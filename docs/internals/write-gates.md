@@ -37,6 +37,19 @@ the next user message disables full-history extraction while it remains
 visible (`hidden_history`), even if no marker is visible. Bounded extraction
 omits that reply and can still process subsequent user turns.
 
+A checkpoint rendered as a user message at the next compaction is still
+history. Neither its summary nor retained messages supply guidance.
+Full-history checks compare live user messages with a live snapshot,
+since rendered tool results can also look like user messages. A compaction
+that replaces the live history mid-call can discard a paid result.
+
+Capture snapshots tool evidence before reading the conversation. Calls
+through the last marked tool result stay out of subsequent extraction,
+including file attribution. When the host never delivered a marked [prompt](../STYLE.md#prompt),
+capture cannot place those calls on individual turns. It withholds the
+available tool history while the marker is visible. The tool log itself
+is unchanged.
+
 Only separate unmarked user messages can supply deterministic guided
 rules when that option is enabled. Put lasting rules in a separate
 message and save them explicitly if they must persist.

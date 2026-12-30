@@ -66,7 +66,9 @@ history, so extraction stays off while the marker remains anywhere in
 the host transcript. It also stays off if OpenCode retains recent history
 that capture cannot inspect after shortening a conversation. Changes to
 user messages during a full-history call discard the result. Unrelated
-discoveries can be delayed or lost.
+discoveries can be delayed or lost. Bounded capture also omits replies
+between a checkpoint and the next user message. Tool evidence through
+a marked turn can be withheld, even after its message leaves the window.
 With `captureGuidedRules` enabled, separate unmarked user messages still
 qualify for verbatim rule capture.
 The marker does not hide messages from the host or change explicit saves.

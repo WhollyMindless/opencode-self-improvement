@@ -54,6 +54,7 @@ function fixture(
   options: Record<string, unknown> = {},
   {
     openCode = false,
+    beforeReadReturns,
     pauseAt,
     firstAnswer = "[]",
     failWrite = false,
@@ -62,6 +63,7 @@ function fixture(
     lookup,
   }: {
     openCode?: boolean;
+    beforeReadReturns?: () => Promise<void>;
     pauseAt?: "lookup" | "generation";
     firstAnswer?: string;
     failWrite?: boolean;
@@ -93,7 +95,9 @@ function fixture(
       idleDone.resolve();
     },
     async readTranscript() {
-      return messages;
+      const snapshot = messages;
+      await beforeReadReturns?.();
+      return snapshot;
     },
     async generateText({ prompt }) {
       prompts.push(prompt);
@@ -905,6 +909,7 @@ for (const [route, options, fullHistory] of [
       for (const retained of [
         { metadata: checkpoint.metadata },
         { metadata: { recent } },
+        { summary: "The user said " + recent },
         { recent },
         { providerContext: { version: 1, messages } },
         { native: { messages } },
@@ -961,3 +966,80 @@ for (const [route, options, fullHistory] of [
     }
   });
 }
+
+test("an older bounded pass cannot mine a marked turn that arrived after its transcript snapshot", async () => {
+  const f = fixture(
+    { captureEveryNTurns: 1 },
+    {
+      beforeReadReturns: async () => {
+        markTurn("writer", "[session-only] Try the overlap probe here.");
+        await failedCheck();
+      },
+    },
+  );
+  try {
+    f.release.resolve();
+    await f.tick();
+    expect(session("writer").callsTotal).toBe(1);
+    expect(f.prompts).toHaveLength(1);
+    expect(f.prompts[0]).not.toContain("overlap-probe");
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test("marked tool evidence cannot reappear beyond the recent window", async () => {
+  const f = fixture({ captureEveryNTurns: 1 });
+  try {
+    f.release.resolve();
+    await failedCheck();
+    const marked = {
+      role: "user",
+      text: "[session-only] Try the overlap probe here.",
+    } as const;
+    f.setMessages([marked]);
+    await f.tick();
+    f.setMessages([marked, ...Array.from({ length: 40 }, () => extra)]);
+    await f.tick();
+    expect(f.prompts).toHaveLength(1);
+    expect(f.prompts[0]).not.toContain("overlap-probe");
+    f.setMessages(original);
+    await f.tick();
+    expect(f.prompts[1]).not.toContain("overlap-probe");
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test("an independent tool failure after a marked prompt is still offered", async () => {
+  const f = fixture({ captureEveryNTurns: 1 });
+  try {
+    f.release.resolve();
+    const marked = {
+      role: "user",
+      text: "[session-only] Try the overlap probe here.",
+    } as const;
+    markTurn("writer", marked.text);
+    await failedCheck();
+    markTurn("writer", extra.text);
+    await afterTool(
+      {
+        tool: "bash",
+        sessionID: "writer",
+        callID: "ci-next",
+        args: { command: "bun test ./src/independent.test.ts" },
+      },
+      {
+        output: "(fail) independent test\n1 fail\n0 pass",
+        metadata: { exit: 1 },
+      },
+    );
+    f.setMessages([marked, ...Array.from({ length: 40 }, () => extra)]);
+    await f.tick();
+    expect(f.prompts).toHaveLength(1);
+    expect(f.prompts[0]).toContain("independent.test.ts");
+    expect(f.prompts[0]).not.toContain("overlap-probe");
+  } finally {
+    await f.cleanup();
+  }
+});
