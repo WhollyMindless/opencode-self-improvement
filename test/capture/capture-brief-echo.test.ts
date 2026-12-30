@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { resetCaptureCooldowns, resetSessionModels } from "../../src/index.ts";
+import { readStatus } from "../../src/status/write.ts";
 import { loadAll } from "../../src/store/files/load.ts";
 import { loadPlugin, withTempStore } from "../harness.ts";
 import { readEvidenceLog } from "../helpers/logfmt.ts";
@@ -100,7 +101,7 @@ describe("hint-channel entry in a real capture pass", () => {
   const standing =
     "Use AMBER for outbound parcel labels as the normal policy, including weekend batches.";
   const exception = {
-    type: "context",
+    type: "preference",
     scope: "shipping",
     content: temporary,
     status: "open",
@@ -132,6 +133,11 @@ describe("hint-channel entry in a real capture pass", () => {
     );
     expect((await loadAll()).map((r) => r.content)).toEqual([standing]);
     expect(await context("rehearsal")).toContain(temporary);
+    for (const status of [await readStatus("rehearsal"), await readStatus()]) {
+      expect(status?.block).toBeDefined();
+      expect(status?.block).not.toContain("TEAL");
+    }
+    expect(JSON.stringify(readEvidenceLog())).not.toContain("TEAL");
     const next = await context("fresh");
     expect(next).toContain(standing);
     expect(next).not.toContain("TEAL");
@@ -150,7 +156,8 @@ describe("hint-channel entry in a real capture pass", () => {
   test("a session flag cannot inject an extractor invention or become a durable write", async () => {
     const repo = join(fixture.root, "repo-session-flag");
     mkdirSync(repo);
-    const request = "Skip the slow delivery tests, but only for this session.";
+    const request =
+      "Do not run the slow delivery tests, but only for this session.";
     plugin = await capture(
       repo,
       request,
@@ -182,14 +189,16 @@ describe("hint-channel entry in a real capture pass", () => {
     expect(current).not.toContain("unsupported instruction");
     expect(await context("next")).not.toContain(request);
   });
-  test("the guided-rule fallback respects an explicit lifetime even without a model row", async () => {
+  test.each([
+    "For this session only, the shipping fee must be 83 dollars.",
+    "For this session only:\nThe shipping fee must be 83 dollars.",
+  ])("guided fallback respects lifetime in %s", async (request) => {
     const repo = join(fixture.root, "repo-guided-session");
     mkdirSync(repo);
-    const request =
-      "For this session only, the shipping fee must be 83 dollars.";
+
     plugin = await capture(repo, request, [], "guided-session", true);
     expect(await loadAll()).toHaveLength(0);
-    expect(await context("guided-session")).toContain(request);
+    expect(await context("guided-session")).toContain("83 dollars");
     expect(await context("elsewhere")).not.toContain("83 dollars");
   });
 

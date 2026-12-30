@@ -133,6 +133,56 @@ const THICK_TEXT =
   "per key as of October 2026, which matters for the batch importer tooling we ship next week.";
 
 describe("auto-capture end-to-end (session.compaction hook -> gate)", () => {
+  test.each([false, true])(
+    "compaction cannot restore an old exception (pending idle capture: %s)",
+    async (idle) => {
+      const sid = "temporary";
+      const loaded = await loadPlugin(liveRoot, {
+        autoCapture: true,
+        captureModel: "fake/model",
+        captureOnCompact: !idle,
+      });
+      const request =
+        "For this session only, skip the long shipping test suite.";
+      const messages = [...thickMessages(), { role: "user", content: request }];
+      const park = Promise.withResolvers<void>();
+      try {
+        await ground(loaded, sid);
+        loaded.capture.generate.response = JSON.stringify([
+          {
+            type: "context",
+            scope: "shipping",
+            content: request,
+            session: true,
+          },
+        ]);
+        if (idle) {
+          loaded.capture.generate.park = park.promise;
+          loaded.capture.context.messages = messages;
+          loaded.capture.events.push({
+            type: "session.execution.succeeded",
+            data: { sessionID: sid },
+          });
+          await waitFor(() => loaded.capture.generate.calls.length === 1, {
+            message: "idle extractor started",
+          });
+        }
+        await driveCompaction(loaded, sid, messages);
+        park.resolve();
+        await waitFor(
+          () =>
+            evidence().some((e) => e.ev === "capture_lag" && e.session === sid),
+          { message: "temporary capture completed" },
+        );
+        expect(evidence().some((e) => e.ev === "session_scoped")).toBe(false);
+        expect(await loadAll()).toHaveLength(0);
+      } finally {
+        park.resolve();
+        await loaded.cleanup();
+      }
+    },
+  );
+
   test("compaction mines the hook transcript through the gate; rows land tagged per trigger", async () => {
     seed("pattern", "build", DUP_CONTENT); // the dupe target, already in the store
     const loaded = await loadPlugin(liveRoot, {

@@ -117,7 +117,7 @@ interface CaptureDependencies {
   instanceDir: string | undefined;
   gateContext: (sid?: string) => GateContext;
   guarded: typeof Guarded;
-  sessionFacts?: GateContext["sessionFacts"];
+  bindSessionFacts?: (sid: string) => GateContext["sessionFacts"];
   /**
    * Called after a guided promotion so each tracked session can include
    * the row on its next request. If the callback is missing or fails,
@@ -347,7 +347,7 @@ export function configureAutoCapture(
     instanceDir,
     gateContext,
     guarded,
-    sessionFacts,
+    bindSessionFacts,
     onGuidedPromoted,
     subscriptionFailed,
   }: CaptureDependencies,
@@ -625,6 +625,7 @@ export function configureAutoCapture(
         // zero-token promise of the capture tests.
         bindSessionProvisional(sid, instanceDir);
         const gate = gateContext(sid);
+        gate.sessionFacts = bindSessionFacts?.(sid);
         // Every line this pass writes names it, the write gate's included.
         gate.evidenceContext = Object.freeze({
           ...(gate.evidenceContext ?? captureEvidenceContext(sid)),
@@ -1047,9 +1048,8 @@ export function configureAutoCapture(
         // Attribution alone cannot authorize retirement. Require an explicit
         // change announcement and a standalone closing assertion in the same
         // user turn. Other wording keeps the usual overlap review.
-        const lastUser = conversationTurns(msgs).findLast(
-          (t) => t.role === "user",
-        );
+        const turnsInWindow = conversationTurns(msgs);
+        const lastUser = turnsInWindow.findLast((t) => t.role === "user");
         const latestRequest = lastUser && normWs(lastUser.text);
         const correction =
           latestRequest &&
@@ -1273,7 +1273,16 @@ export function configureAutoCapture(
           }
         }
         const proposed = candidates.length;
-        candidates = scopeSessionFacts(candidates, ruleUserText);
+        candidates = scopeSessionFacts(
+          candidates,
+          turnsInWindow
+            .filter((t) => t.role === "user")
+            .map((t) => redactSecrets(t.text)),
+        );
+        // A compaction pass mines the old transcript, even when the host
+        // already discarded that epoch. Never reseed its temporary facts.
+        if (trigger === "compaction")
+          candidates = candidates.filter((c) => !c.session);
         if (proposed > candidates.length)
           await recordBestEffort(
             "auto_capture_session_withheld",
@@ -1400,7 +1409,6 @@ export function configureAutoCapture(
               }),
               {
                 ...captureGate,
-                sessionFacts,
                 automaticSessionFact: c.session,
                 durable,
                 explicitCorrection:

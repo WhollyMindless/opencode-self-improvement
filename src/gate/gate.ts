@@ -82,8 +82,7 @@ export interface WriteCandidate {
   repo?: string;
   repoPath?: string;
   // True when the writer declared the statement true for THIS session only.
-  // Only memory_remember sets it, and only through the session lane: nothing
-  // on this path is persisted, so no other field's durable meaning attaches.
+  // Explicit saves and verified one-offs from capture share the volatile lane.
   session?: boolean;
 }
 
@@ -131,7 +130,10 @@ export interface GateContext {
   // point that reaches the injection controller. A session-flagged write
   // without it FAILS CLOSED: the author asked for nothing durable, so
   // silently promoting would be the opposite of the request.
-  sessionFacts?: { addSessionFact(sid: string, content: string): void };
+  sessionFacts?: {
+    addSessionFact(sid: string, content: string): void;
+    current?: () => boolean;
+  };
   // Set by capture, independent of tags supplied to explicit saves.
   automaticSessionFact?: boolean;
   // True when the session exercised the code (read/grep/edit/bash results
@@ -583,6 +585,7 @@ export async function runWriteGate(
   // hatch, global like every flag here.
   if (
     orderRuleEnabled() &&
+    !(candidate.session && ctx.automaticSessionFact) &&
     candidate.tags?.includes(AUTO_CAPTURE_TAG) === true &&
     candidate.tags?.includes(USER_GUIDED_TAG) !== true
   ) {
@@ -1251,7 +1254,11 @@ export async function runWriteGate(
       typeof ctx.sessionID === "string" && ctx.sessionID !== "?"
         ? ctx.sessionID
         : undefined;
-    if (!laneSid || !ctx.sessionFacts) {
+    if (
+      !laneSid ||
+      !ctx.sessionFacts ||
+      ctx.sessionFacts.current?.() === false
+    ) {
       return refuse(
         "session_lane_unavailable",
         [],

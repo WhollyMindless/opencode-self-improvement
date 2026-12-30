@@ -6,16 +6,16 @@ duplicate, and does it land or come back with a reason. The four gates and the
 undo contract stay in the README. This file is what the audit trail keeps, and
 what an update carries with it.
 
-## Session-only instructions in automatic capture
+## Temporary instructions in automatic capture
 
-“For this session only, skip the slow test” should leave the standing test
+“For this [session](../STYLE.md#session) only, skip the slow test” should leave the standing test
 policy intact. Capture asks for a separate row marked `session: true`. A
 recognized temporary instruction can also be identified from the user's
 words when the extractor copies the qualifier but omits the flag.
 
 Only the matching user sentence can enter the current session's volatile
 context. A flagged candidate without a matching sentence is withheld.
-Neither path creates a durable row. The session fact expires at compaction,
+Neither path creates a durable row. The session fact expires at [compaction](../STYLE.md#compaction),
 eviction or restart. The automatic `session_scoped` receipt omits the text.
 Explicit `memory_remember` session saves still record their text in evidence.
 
