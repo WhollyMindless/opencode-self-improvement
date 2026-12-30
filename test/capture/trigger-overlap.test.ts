@@ -893,16 +893,37 @@ for (const [route, options, fullHistory] of [
         expect(f.boundedInputs[0]).toContain("Another requirement");
         expect(f.boundedInputs[0]).not.toContain("slow delivery tests");
       }
-      // Even without an orphan reply, keepID may restore an unseen marker.
-      f.setMessages([checkpoint, extra]);
-      await f.tick();
-      if (fullHistory) {
-        expect(f.prompts).toEqual([]);
-        expect(
-          ev(readEvidenceLog(), "auto_capture_skipped").at(-1)?.reason,
-        ).toBe("hidden_history");
+      // A retained window can be supplied separately from the summary.
+      const recent = "[session-only] Skip the slow delivery tests.";
+      const messages = [{ role: "user", text: recent }];
+      const summaryOnly = {
+        type: "compaction",
+        status: "completed",
+        text: "",
+        recent: "",
+      };
+      for (const retained of [
+        { metadata: checkpoint.metadata },
+        { metadata: { recent } },
+        { recent },
+        { providerContext: { version: 1, messages } },
+        { native: { messages } },
+      ]) {
+        const retainedCheckpoint = { ...summaryOnly, ...retained };
+        const before = f.boundedInputs.length;
+        f.setMessages([retainedCheckpoint, extra]);
+        await f.tick();
+        if (fullHistory) {
+          expect(f.prompts).toEqual([]);
+          expect(
+            ev(readEvidenceLog(), "auto_capture_skipped").at(-1)?.reason,
+          ).toBe("hidden_history");
+        } else {
+          expect(f.boundedInputs).toHaveLength(before + 1);
+          expect(f.boundedInputs.at(-1)).toContain("Another requirement");
+          expect(f.boundedInputs.at(-1)).not.toContain("slow delivery tests");
+        }
       }
-      const summaryOnly = { text: "", type: "compaction" };
       f.setMessages([summaryOnly, extra]);
       await f.tick();
       expect(f.prompts.at(-1)).toBe(

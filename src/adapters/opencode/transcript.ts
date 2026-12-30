@@ -51,12 +51,16 @@ export function decodeTranscript(raw: unknown): CaptureTranscript | undefined {
         : undefined;
     if (m.type === "compaction") {
       afterCheckpoint = true;
-      // The host may expand keepID into verbatim recent context during
-      // generation without exposing those messages to session.context.
+      // OpenCode can restore verbatim text or replay a provider window
+      // outside the public transcript. Treat both SDK layouts as opaque.
       const meta = m.metadata as
         | { keepID?: unknown; recent?: unknown }
         | undefined;
-      return meta?.keepID || meta?.recent
+      return meta?.keepID ||
+        meta?.recent ||
+        m.recent ||
+        m.providerContext != null ||
+        m.native != null
         ? { text: "", hiddenHistory: true }
         : { text: "" };
     }
