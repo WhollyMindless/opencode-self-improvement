@@ -3,7 +3,7 @@
 import { join } from "node:path";
 import { memoryRoot } from "../core/config/paths.ts";
 import { nonCaptureTags } from "../core/guidance.ts";
-import { USER_STATED_TAG } from "../core/tags.ts";
+import { CODE_CHECKED_TAG, USER_STATED_TAG } from "../core/tags.ts";
 import { parseLine } from "../core/logfmt/format.ts";
 import { record } from "../telemetry/record.ts";
 import { auditCaveat, runWriteGate, sameStrList } from "../gate/gate.ts";
@@ -241,7 +241,11 @@ export const register: ToolRegister = (editor, deps) => {
               const keepsStated =
                 target.tags?.includes(USER_STATED_TAG) === true &&
                 redactSecrets(args.content).trim() === target.content.trim();
-              const tags = nonCaptureTags(target.tags);
+              // The replacement drops the certificate. Its verdict belongs
+              // to the original row, even if a later edit restores the text.
+              const tags = nonCaptureTags(target.tags)?.filter(
+                (tag) => tag !== CODE_CHECKED_TAG,
+              );
               const requested = {
                 kw: args.kw ?? target.kw,
                 files: target.files,

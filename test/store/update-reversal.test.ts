@@ -1,0 +1,220 @@
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import {
+  resetSessionScopes,
+  resolveRepo,
+  setRepoScope,
+} from "../../src/identity/repokey.ts";
+import { resetCaptureCooldowns, resetSessionModels } from "../../src/index.ts";
+import { appendMemory } from "../../src/store/files/append.ts";
+import { loadAll } from "../../src/store/files/load.ts";
+import type { Memory } from "../../src/store/model/memory.ts";
+import { isActive } from "../../src/store/model/predicates.ts";
+import { type LoadedPlugin, loadPlugin, withTempStore } from "../harness.ts";
+import { readEvidenceLog } from "../helpers/logfmt.ts";
+import { waitFor } from "../helpers/wait-for.ts";
+
+const store = withTempStore({ prefix: "osi-update-reversal-" });
+const scope = "dispatch";
+const type = "context";
+const source = "src/config.ts";
+const declaration = "export const HOLD_MINUTES = 37;";
+const wording = (value: number) =>
+  `The HOLD_MINUTES constant for dispatch is ${value} minutes.`;
+const ctx = (sessionID: string) => ({ sessionID, id: "round-trip" });
+
+describe("active-ID correction and reversal", () => {
+  let repo: string;
+  let plugin: LoadedPlugin;
+  const sid = "ses-dispatch";
+  beforeEach(async () => {
+    resetCaptureCooldowns();
+    resetSessionModels();
+    resetSessionScopes();
+    setRepoScope(null);
+    repo = join(store.root, "repo");
+    mkdirSync(join(repo, "src"), { recursive: true });
+    writeFileSync(join(repo, source), declaration);
+    plugin = await loadPlugin(repo, {
+      autoCapture: true,
+      captureModel: "fake/model",
+    });
+  });
+  afterEach(async () => {
+    await plugin.cleanup();
+    resetSessionScopes();
+    setRepoScope(null);
+  });
+
+  const rows = async () =>
+    (await loadAll()).filter((row) => row.scope === scope);
+  async function reverse(original: Memory) {
+    const identity = resolveRepo(repo);
+    const unrelated = await appendMemory({
+      repo: identity.key,
+      repoPath: identity.path,
+      type,
+      scope,
+      content: "All winter coats need two labels before inspection.",
+      status: "open",
+    });
+    const neighbor = (await rows()).find((row) => row.ts === unrelated);
+    if (!neighbor) throw new Error("Missing unrelated row");
+    let current = original;
+
+    const replacements = [];
+    const recalled: string[] = [];
+    for (const value of [52, 37]) {
+      const result = await plugin.tools.memory_update.execute(
+        { type, scope, query: current.ts, content: wording(value) },
+        ctx(sid),
+      );
+      expect(result.content).toContain("Updated");
+      const all = await rows();
+      expect(all.find((row) => row.ts === neighbor.ts)).toEqual(neighbor);
+      const active = all.filter(
+        (row) => isActive(row) && row.ts !== neighbor.ts,
+      );
+      expect(active).toHaveLength(1);
+      const [next] = active;
+      expect(next.content).toBe(wording(value));
+      expect(next.files).toEqual(original.files);
+      expect(next.kw).toEqual(original.kw);
+      expect(next.repo).toEqual(original.repo);
+      expect(next.repoPath).toEqual(original.repoPath);
+      expect(next.status).toBe(original.status);
+      expect(next.tags).toContain("auto-capture");
+      expect(next.verify).toBeUndefined();
+      expect(all.find((row) => row.ts === current.ts)?.superseded_by).toBe(
+        next.ts,
+      );
+      expect(all.find((row) => row.ts === original.ts)?.verify).toBe(
+        original.verify,
+      );
+      const recall = await plugin.tools.memory_recall.execute(
+        { query: source },
+        ctx(`fresh-${value}`),
+      );
+      expect(recall.content).toContain(next.content);
+      expect(recall.content).not.toContain(current.content);
+      expect(recall.content).not.toContain(neighbor.content);
+      recalled.push(recall.content);
+
+      replacements.push(next);
+      current = next;
+    }
+    const promoted = readEvidenceLog().filter(
+      (line) => line.ev === "write_promoted",
+    );
+    expect(promoted.map((line) => line.mem).slice(-2)).toEqual(
+      replacements.map((row) => row.ts),
+    );
+    const evidence = await plugin.tools.memory_evidence.execute(
+      { ev: "write_promoted" },
+      ctx("audit"),
+    );
+    for (const row of replacements) expect(evidence.content).toContain(row.ts);
+
+    expect(
+      (await rows())
+        .filter((row) => row.ts !== neighbor.ts)
+        .map((row) => row.content),
+    ).toEqual([wording(37), wording(52), wording(37)]);
+    return { recalled, replacements };
+  }
+
+  test("changing the wording back does not reinstate a guided claim or the earlier quote", async () => {
+    const identity = resolveRepo(repo);
+    const claim = {
+      ref: "HOLD_MINUTES",
+      claim: "37",
+      klass: "spec" as const,
+      original: "Retain the dispatch hold for 37 minutes.",
+    };
+    const rowId = await appendMemory({
+      repo: identity.key,
+      repoPath: identity.path,
+      type,
+      scope,
+      content: wording(37),
+      issue: "DISPATCH-314",
+      files: [source],
+      kw: ["outbound"],
+      status: "open",
+      tags: ["auto-capture", "user-guided", "shipping"],
+      ...claim,
+    });
+    const original = (await rows()).find((row) => row.ts === rowId);
+    if (!original) throw new Error("Missing guided row");
+    expect(original).toMatchObject(claim);
+    const { replacements, recalled } = await reverse(original);
+    expect((await rows()).find((row) => row.ts === rowId)).toMatchObject(claim);
+    for (const row of replacements) {
+      expect(row.issue).toBe("DISPATCH-314");
+      expect(row.tags).toEqual(["auto-capture", "shipping"]);
+      expect(row.original).toBeUndefined();
+      expect(row.ref).toBeUndefined();
+      expect(row.claim).toBeUndefined();
+      expect(row.klass).toBeUndefined();
+    }
+    for (const line of recalled) expect(line).toContain("[unverified]");
+  });
+
+  test("a capture's code check cannot vouch for edited text or its later reversal", async () => {
+    await plugin["tool.execute.after"](
+      {
+        tool: "read",
+        sessionID: sid,
+        callID: "read",
+        args: { filePath: source },
+      },
+      { output: declaration, metadata: {} },
+    );
+    plugin.capture.context.messages = [
+      {
+        role: "user",
+        content:
+          "Check the dispatch hold policy. Look at the HOLD_MINUTES configuration in src/config.ts and confirm the actual declaration used by the warehouse. Compare it to the time the staging service waits before sending a shipment. Report exactly which file supplies the setting.",
+      },
+    ];
+    plugin.capture.generate.response = JSON.stringify([
+      { type, scope, content: wording(37), kw: ["outbound"], status: "open" },
+    ]);
+    plugin.capture.events.push({
+      type: "session.execution.succeeded",
+      data: { sessionID: sid },
+    });
+    let last = "none";
+    await waitFor(
+      () => {
+        const events = readEvidenceLog().filter((line) => line.session === sid);
+        last = String(events.at(-1)?.ev ?? "none");
+        return events.some((line) => line.ev === "capture_lag");
+      },
+      {
+        get message() {
+          return `capture_lag for ${sid}, last event ${last}`;
+        },
+      },
+    );
+
+    const [original] = await rows();
+    expect(original).toBeDefined();
+    expect(original.content).toBe(wording(37));
+    expect(original.verify).toMatch(/^certs\/numeric-/);
+    expect(original.tags).toContain("code-checked");
+    expect(original.files).toEqual([source]);
+    expect(original.kw).toEqual(["outbound"]);
+    const { recalled, replacements } = await reverse(original);
+    expect(recalled.filter((line) => line.includes("[code-checked]"))).toEqual(
+      [],
+    );
+    for (const line of recalled) expect(line).toContain("[unverified]");
+    for (const replacement of replacements)
+      expect(replacement.tags).not.toContain("code-checked");
+    expect(
+      (await rows()).find((row) => row.ts === original.ts)?.tags,
+    ).toContain("code-checked");
+  });
+});
