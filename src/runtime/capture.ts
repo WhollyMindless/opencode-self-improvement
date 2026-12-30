@@ -959,14 +959,15 @@ export function configureAutoCapture(
           (t) => t.role === "user" && sessionMarker.test(t.text),
         );
         // Full-history generation cannot enforce this user-only window.
-        // A thin filtered window can still supply deterministic guidance.
+        // Consume a filtered reply, but leave short independent user text
+        // for the normal thin-window check so later deltas can add to it.
         const expected = sessionBacked ? users(history) : undefined;
         const hidden =
           sessionBacked && (!history || history.some((t) => t.hiddenHistory));
         const localOnly =
           marked.length > 0 ||
           hidden ||
-          (markedSession && (sessionBacked || transcript.length < 200));
+          (markedSession && (sessionBacked || transcript.length === 0));
         if (!localOnly && transcript.length < 200) {
           // This return used to be silent, and that silence is why a dead
           // auto-capture looked like a working one: "the transcript was too

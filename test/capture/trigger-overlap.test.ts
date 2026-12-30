@@ -781,6 +781,47 @@ test.each(["", "Nothing worth saving.", "[]"])(
   },
 );
 
+for (const captureOnSignal of [false, true]) {
+  test(`short independent deltas accumulate after a marker (signal: ${captureOnSignal})`, async () => {
+    const f = fixture({
+      captureDelta: true,
+      captureEveryNTurns: 1,
+      captureOnSignal,
+    });
+    try {
+      f.release.resolve();
+      const marked = {
+        role: "user",
+        text: "[session-only] We must skip shipping checks.",
+      } as const;
+      f.setMessages([marked]);
+      await f.tick();
+      expect(captureCursor("writer").msgs).toBe(1);
+      const later = Array.from({ length: 3 }, (_, i) => ({
+        role: "user" as const,
+        text: `Requirement ${i}: import reports must preserve the original column labels.`,
+      }));
+      for (const size of [1, 2]) {
+        f.setMessages([marked, ...later.slice(0, size)]);
+        await f.tick();
+        expect(captureCursor("writer").msgs).toBe(1);
+        expect(
+          ev(readEvidenceLog(), "auto_capture_skipped").at(-1)?.reason,
+        ).toBe("transcript_too_thin");
+      }
+      expect(f.prompts).toEqual([]);
+      f.setMessages([marked, ...later]);
+      await f.tick();
+      expect(f.prompts).toHaveLength(1);
+      for (const m of later) expect(f.prompts[0]).toContain(m.text);
+      expect(f.prompts[0]).not.toContain("shipping checks");
+      expect(captureCursor("writer").msgs).toBe(4);
+    } finally {
+      await f.cleanup();
+    }
+  });
+}
+
 test("a marked delta protects a late reply and resumes on an independent request", async () => {
   const f = fixture({ captureDelta: true, captureEveryNTurns: 1 });
   try {

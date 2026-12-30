@@ -27,7 +27,8 @@ each part. After a marker, capture therefore omits assistant text while
 the session's in-memory history is retained. This includes unrelated
 replies. Bounded extraction can resume on unmarked user text once the
 marker leaves the last 40 user messages or an independent batch starts
-with `captureDelta`. OpenCode's sampling lock and matching capture profiles
+with `captureDelta`. Short unmarked messages accumulate until the rendered
+batch reaches the usual 200 characters. OpenCode's sampling lock and matching capture profiles
 can send the whole conversation. Those routes stay off for the rest of
 that in-memory history, even if the marker disappears. A fresh session
 starts independently.
@@ -67,7 +68,9 @@ tool history, including later results and file attribution, for as long
 as that history is retained. This can also withhold unrelated failures.
 With `captureOnSignal` enabled, tool calls can no longer trigger capture
 in that history. A guided user statement can still trigger it. Tool logs
-and explicit writes are unchanged.
+and explicit writes are unchanged. A tool call can still count as
+engagement and its ID can appear in the audit references for an
+independent rule. These checks do not copy the tool's output into it.
 
 Only separate unmarked user messages can supply deterministic guided
 rules when that option is enabled. Put lasting rules in a separate
