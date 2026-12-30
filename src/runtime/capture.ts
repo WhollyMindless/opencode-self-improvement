@@ -701,6 +701,9 @@ export function configureAutoCapture(
           requestTimeoutMs * SEAT_ADMISSION_WAIT_FRACTION,
         );
         let prior: LiveWindow | undefined;
+        // A host may bind the completed turn's transcript to its idle event.
+        // A new prompt can advance the live counter while that event waits.
+        const idleTurn = trigger === "idle" ? session(sid).turns : undefined;
         if (trigger !== "compaction") {
           const key = binding ?? sid;
           for (;;) {
@@ -1003,7 +1006,12 @@ export function configureAutoCapture(
           overlap &&
           sameRead &&
           !freshEvidence &&
-          overlap.turn === session(sid).turns
+          (overlap.turn === session(sid).turns ||
+            // Only reuse an identical, bounded snapshot. A session-backed
+            // model can see the new turn even when the supplied text is old.
+            (overlap.turn === idleTurn &&
+              !sessionBacked &&
+              isDeepStrictEqual(overlap.messages, readMsgs)))
         ) {
           pass.consumed = overlap;
           await recordBestEffort(
