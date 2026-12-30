@@ -34,6 +34,8 @@ import { removeStore } from "../helpers/remove-store.ts";
 //   * `files` added to memory_remember (POC: file-keyed surfacing — file refs
 //     indexed like kw, never rendered; capture auto-populates them from the
 //     session's own tool history, so the wire only carries the author's path).
+//   * memory_update describes how to split type/scope and quote a requested
+//     memory update. Input types and required fields are unchanged.
 const KW_WIRE = {
   type: "array",
   items: { type: "string" },
@@ -139,7 +141,11 @@ const EXPECTED_WIRE = {
   memory_update: {
     type: "object",
     properties: {
-      scope: { type: "string" },
+      scope: {
+        type: "string",
+        description:
+          'Only the part after the first slash in the displayed label. For context/api/retries pass "api/retries", not "context/api/retries".',
+      },
       type: {
         type: "string",
         enum: [
@@ -164,7 +170,11 @@ const EXPECTED_WIRE = {
         description:
           "Settled or open; omitted keeps the target row's standing (an open frontier row stays open)",
       },
-      userQuote: USER_QUOTE_WIRE,
+      userQuote: {
+        type: "string",
+        description:
+          "Only when the user asked for or approved this memory update, copy their exact words from one message they typed in this session. Prefer the sentence stating the new fact. A quote under 8 characters must be the whole message. Omit for proposals, hypotheticals and inferences. A match marks the memory user-stated: it needs no code evidence and memory_forget leaves it alone.",
+      },
     },
     required: ["scope", "type", "content"],
     additionalProperties: false,

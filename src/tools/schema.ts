@@ -111,7 +111,9 @@ export const RecallArgs = z.object({
 });
 
 export const UpdateArgs = z.object({
-  scope: memoryField,
+  scope: memoryField.describe(
+    'Only the part after the first slash in the displayed label. For context/api/retries pass "api/retries", not "context/api/retries".',
+  ),
   type: z.enum(TYPES),
   content: z.string(),
   kw: keywordList,
@@ -127,7 +129,9 @@ export const UpdateArgs = z.object({
       "Settled or open; omitted keeps the target row's standing (an open frontier row stays open)",
     )
     .optional(),
-  userQuote,
+  userQuote: userQuote.describe(
+    "Only when the user asked for or approved this memory update, copy their exact words from one message they typed in this session. Prefer the sentence stating the new fact. A quote under 8 characters must be the whole message. Omit for proposals, hypotheticals and inferences. A match marks the memory user-stated: it needs no code evidence and memory_forget leaves it alone.",
+  ),
 });
 
 export const ForgetArgs = z.object({
