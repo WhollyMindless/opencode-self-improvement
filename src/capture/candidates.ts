@@ -2,6 +2,7 @@
 // candidates through runWriteGate to enforce the usual write rules.
 // All parsing functions are TOTAL: any malformed input yields [] / "" /
 // null / a false decode verdict, never a throw.
+import { limitedQuote } from "./session-facts.ts";
 import { TYPES } from "../core/types.ts";
 import { flattenMemoryText } from "../store/sanitize.ts";
 import {
@@ -171,7 +172,7 @@ export function parseCandidatesDecoded(
           : {};
       // Verbatim user utterance: shape-checked here, substring-verified by the
       // runtime against the transcript the model saw. A failed verification
-      // drops the field, never the row.
+      // drops the field, retaining any explicit limit as a write veto.
       const original =
         guided && typeof o.original === "string"
           ? (() => {
@@ -208,7 +209,9 @@ export function parseCandidatesDecoded(
         ...(status
           ? { type, scope, content, status }
           : { type, scope, content }),
-        ...(o.session === true ? { session: true } : {}),
+        ...(o.session === true || (!original && limitedQuote(o.original))
+          ? { session: true }
+          : {}),
         ...(kw ? { kw } : {}),
         ...(guided ? { guided: true, ...conflict } : {}),
         ...(original ? { original } : {}),

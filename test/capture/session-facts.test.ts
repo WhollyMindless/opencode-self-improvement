@@ -373,3 +373,86 @@ test("unverified limits are withheld without dropping independent observations",
     ),
   ).toEqual([finding]);
 });
+
+test.each([
+  "The fee must be $83. (Only for this session.) Always use bun for scripts.",
+  "The fee must be $83.\nJust for this session.\n\n- Always use bun for scripts.",
+  "- The fee must be $83.\n  Just for this session.\n- Always use bun for scripts.",
+  "For this session only:\nThe fee must be $83.\n\n- Always use bun for scripts.",
+  ...[
+    "Only for this session, please.",
+    "Just for this session, thanks.",
+    "Please only for this session.",
+    "Only for this session because CI is down.",
+  ].map((s) => fee + " " + s + " Always use bun for scripts."),
+])(
+  "a paragraph or list boundary keeps the next rule independent in %s",
+  (text) => {
+    const plan = sessionInstructions([text]);
+    for (const candidates of [
+      [row(fee), row("Always use bun for scripts.")],
+      mergeGuidedCandidates(findGuidedQuotes(plan.guidedText), []),
+    ]) {
+      const result = plan.scope(candidates);
+      expect(
+        result
+          .filter((r) => !r.session)
+          .map((r) => r.original?.replace(/^- /, "")),
+      ).toEqual(["Always use bun for scripts."]);
+      expect(result.some((r) => r.session && r.content.includes("$83"))).toBe(
+        true,
+      );
+    }
+  },
+);
+test.each([
+  [
+    "The shipping fee must be $42, but the shipping fee must be $83 for this session only.",
+    "The shipping fee must be $83",
+  ],
+  ["Set the fee to $83 for this session only", "Set the fee to $83."],
+])("formatting alone cannot detach %s", (text, content) => {
+  const plan = sessionInstructions([text]);
+  for (const quotes of [[], findGuidedQuotes(plan.guidedText)]) {
+    const result = plan.scope(
+      mergeGuidedCandidates(quotes, [
+        { type: "context", scope: "shipping", content },
+      ]),
+    );
+    expect(result.some((r) => !r.session && r.content.includes("$83"))).toBe(
+      false,
+    );
+  }
+});
+
+test("a trailing reason cannot imply a second instruction", () => {
+  const content = "Always use bun for repository scripts";
+  const plan = sessionInstructions([
+    content + ", but for this session only so we can iterate faster",
+  ]);
+  for (const items of [
+    [row(content)],
+    mergeGuidedCandidates(findGuidedQuotes(plan.guidedText), []),
+  ]) {
+    expect(plan.scope(items).filter((r) => !r.session)).toEqual([]);
+  }
+});
+test("a rejected multiline quote cannot lose its limit during parsing", () => {
+  const candidates = parseCandidates(
+    JSON.stringify([
+      { ...row(fee), original: fee + "\nJust for this session." },
+    ]),
+    2,
+  );
+  expect(scopeSessionFacts(candidates, ["Check shipping."])).toEqual([]);
+});
+test("an independent standing run takes precedence over partial overlap", () => {
+  const original = "Always run the slow delivery tests. Never use npm.";
+  const rule = { ...row("run the slow delivery tests"), original };
+  expect(
+    scopeSessionFacts(
+      [rule],
+      [original + " Do not run the slow delivery tests for this session only."],
+    ),
+  ).toEqual([rule]);
+});

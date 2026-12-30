@@ -4,7 +4,11 @@ import { normWs } from "./guided-rules.ts";
 const period = "(?:this|the current) (?:session|task|run|rehearsal)";
 const prep = "(?:for|during|in)";
 const qualifier = `(?:(?:just|only) (?:${prep} )?${period}|(?:${prep} )?${period} only)`;
-const label = new RegExp(`^${qualifier}[,:.!?]*$`, "i");
+// A detached limit can still include courtesy or an explanation.
+const label = new RegExp(
+  `^(?:please,? )?${qualifier}(?:(?:,? (?:please|thanks))?[,:.!?]*|,? (?:because|so|while|to) .+)$`,
+  "i",
+);
 const marker = new RegExp(String.raw`\b${qualifier}\b`, "gi");
 
 // A qualifier can be embedded ("please, for this session only, ...").
@@ -125,13 +129,7 @@ function partition(turn: string) {
         }
         if (heading.test(next)) break;
         const item = bullet.test(next);
-        if (
-          block.length > 1 &&
-          !item &&
-          !(list && /^\s/.test(raw)) &&
-          (gap || list)
-        )
-          break;
+        if (block.length > 1 && (list ? !item && !/^\s/.test(raw) : gap)) break;
         list ||= item;
         block.push(next);
         gap = false;
@@ -144,17 +142,21 @@ function partition(turn: string) {
     while (i + 1 < lines.length) {
       const next = normWs(lines[i + 1]);
       if (!next || bullet.test(next) || heading.test(next)) break;
-      if (isLabel(next)) {
-        let k = i + 2;
-        while (k < lines.length && !lines[k].trim()) k++;
-        if (/[:,]$/.test(plain(next)) || bullet.test(normWs(lines[k] ?? "")))
-          break;
-      }
+      // A punctuated or indented limit ends this instruction. Never
+      // look across a paragraph break for a list it might introduce.
+      if (
+        isLabel(next) &&
+        (/[:,]$/.test(plain(next)) ||
+          (!/^\s/.test(lines[i + 1]) &&
+            !/[.!?)]$/.test(next) &&
+            bullet.test(normWs(lines[i + 2] ?? ""))))
+      )
+        break;
       if (plain(next).endsWith(":") && temporary(plain(next))) break;
       text += " " + next;
       i++;
     }
-    const parts = text.split(/(?<=[.!?])\s+/);
+    const parts = text.split(/(?<=[.!?])\s+|(?<=[.!?]\))\s+/);
     let ambiguous = false;
     for (let j = 0; j < parts.length; j++) {
       const part = parts[j];
@@ -184,8 +186,12 @@ function partition(turn: string) {
 
 // A rejected quote cannot grant authority. Keep its negative signal so
 // stripping an unverified source never turns a one-off into a lasting rule.
+export function limitedQuote(quote: unknown) {
+  return typeof quote === "string" && temporary(normWs(quote));
+}
+
 export function discardUnverifiedQuote(c: CaptureCandidate) {
-  if (c.original && temporary(normWs(c.original))) c.session = true;
+  if (limitedQuote(c.original)) c.session = true;
   c.original = undefined;
 }
 
@@ -215,7 +221,12 @@ export function sessionInstructions(userTurns: string[]) {
         : userTurns[i],
     )
     .join("\n");
+  // Formatting differences can veto a durable write but never attest
+  // a quote. Return the original redacted source, not a folded string.
+  const key = (s: string) => s.toLowerCase().replace(/[.!?]$/, "");
+  const folded = instructions.map(key);
   const mixedTurns = userTurns.map(normWs);
+  const foldedTurns = instructions.length ? mixedTurns.map(key) : [];
   const supported = (text: string) => runs.some((p) => p.includes(text));
   function scope(candidates: CaptureCandidate[]): CaptureCandidate[] {
     return candidates.flatMap((c) => {
@@ -239,7 +250,7 @@ export function sessionInstructions(userTurns: string[]) {
       if (
         !c.session &&
         quote &&
-        standing.includes(quote) &&
+        (standing.includes(quote) || runs.includes(quote)) &&
         !temporary(content) &&
         quote.includes(content)
       )
@@ -249,7 +260,10 @@ export function sessionInstructions(userTurns: string[]) {
         instructions.find(
           (p) => p === quote || (quote.length >= 12 && p.includes(quote)),
         );
-      const source = quoted || instructions.find((p) => p.includes(content));
+      const match = key(content);
+      const source =
+        quoted ||
+        (match && instructions[folded.findIndex((p) => p.includes(match))]);
 
       if (!source && !c.session) {
         const literal = supported(content);
@@ -272,7 +286,7 @@ export function sessionInstructions(userTurns: string[]) {
         if (
           safeQuote &&
           (independent || !temporary(content)) &&
-          (literal || !mixedTurns.some((t) => t.includes(content))) &&
+          (literal || !foldedTurns.some((t) => t.includes(match))) &&
           !instructions.some((p) => content.includes(p))
         )
           return [c];

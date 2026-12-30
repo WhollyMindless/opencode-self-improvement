@@ -439,6 +439,32 @@ describe("hint-channel entry in a real capture pass", () => {
     expect(await loadAll()).toHaveLength(0);
     expect(await context("trial")).not.toContain("TEAL");
   });
+  test.each([
+    "The fee must be $83. (Only for this session.) Always use bun for scripts.",
+    "- The fee must be $83.\n  Just for this session.\n- Always use bun for scripts.",
+  ])("only the independent rule survives in %s", async (text) => {
+    const repo = join(fixture.root, "repo-binding");
+    mkdirSync(repo);
+    plugin = await capture(
+      repo,
+      text,
+      [
+        {
+          ...exception,
+          content: "The fee must be $83.",
+          original: "The fee must be $83.",
+          session: true,
+        },
+      ],
+      "binding",
+      true,
+    );
+    const rows = await loadAll();
+    expect(rows).toHaveLength(1);
+    expect(rows[0]?.original).toContain("Always use bun for scripts.");
+    expect(await context("binding")).toContain("$83");
+    expect(await context("another")).not.toContain("$83");
+  });
   test("a session-scoped instruction cannot bypass quarantine", async () => {
     const repo = join(fixture.root, "repo-quarantine");
     mkdirSync(repo);
