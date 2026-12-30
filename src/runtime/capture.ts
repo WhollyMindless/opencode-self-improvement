@@ -472,6 +472,7 @@ export function configureAutoCapture(
       async function drainInFlight(): Promise<void> {
         await Promise.allSettled([...inFlight]);
       }
+      class HistoryChanged extends Error {}
       type CapturePass = {
         request: ReturnType<typeof createCaptureRequest>;
         started: boolean;
@@ -536,6 +537,17 @@ export function configureAutoCapture(
             pass,
           );
         } catch (error) {
+          if (error instanceof HistoryChanged) {
+            reason = "history_changed";
+            await recordBestEffort(
+              "auto_capture_skipped",
+              { session: sid, trigger, reason },
+              true,
+              sid,
+              gate.evidenceContext,
+            );
+            return;
+          }
           // Only what the provider call itself threw is a provider refusal:
           // a transcript-read or preparation failure never reached the
           // provider, and blaming its credentials for that would suspend a
@@ -913,10 +925,16 @@ export function configureAutoCapture(
         // A session-backed request can see more than the delta or the
         // recent-turn cap. Inspect the original transcript for that route
         // without replaying old marked messages into volatile context.
+        const sessionBacked = host.mayUseSessionHistory?.(model);
+        const users = (ms: CaptureTranscript | undefined) =>
+          ms?.filter((t) => t.role === "user").map((t) => t.text.trim());
+        const expected = sessionBacked ? users(readMsgs) : undefined;
+        const hidden = sessionBacked && readMsgs?.some((t) => t.hiddenHistory);
         const localOnly =
           marked.length > 0 ||
           !!continuation ||
-          (host.mayUseSessionHistory?.(model) &&
+          hidden ||
+          (sessionBacked &&
             readMsgs?.some(
               (t) => t.role === "user" && sessionMarker.test(t.text),
             ));
@@ -1181,6 +1199,23 @@ export function configureAutoCapture(
           // File keys snapshot at submission: edits landing DURING generation
           // must not replace the paths the captured row files.
           submittedFiles = touchedFiles(sid);
+          // A session request reads live history, even after a seat wait
+          // or a model lookup. Require the same visible user messages just
+          // before dispatch and again before accepting the answer.
+          const verifyHistory = async () => {
+            const live = await readTranscript(sid).catch(() => undefined);
+            if (
+              !expected ||
+              !live ||
+              live.some(
+                (t) =>
+                  t.hiddenHistory ||
+                  (t.role === "user" && sessionMarker.test(t.text)),
+              ) ||
+              !isDeepStrictEqual(users(live), expected)
+            )
+              throw new HistoryChanged();
+          };
           // The flag the catch site reads: set immediately before the call,
           // cleared the moment it returns, so an error thrown after a healthy
           // answer is not a refusal either. run() throws nothing but
@@ -1198,6 +1233,9 @@ export function configureAutoCapture(
                 sessionID: sid,
                 model,
                 prompt: capturePrompt,
+                ...(sessionBacked
+                  ? { beforeSessionGenerate: verifyHistory }
+                  : {}),
                 signal,
                 // Undefined unless a valid generateOverrides lock rides the
                 // omitted route: hosts that cannot use it ignore it, hosts that
@@ -1210,7 +1248,7 @@ export function configureAutoCapture(
             throw error;
           }
           pass.inProviderCall = false;
-          pass.request.finish();
+          if (!sessionBacked) pass.request.finish();
           const attempt = finishInference(true);
           // bill our own call. `generate.text` resolves to `{ text }` and
           // nothing else — no `usage`, no `tokens` (probed against the running
@@ -1235,6 +1273,10 @@ export function configureAutoCapture(
             sid,
             captureGate.evidenceContext,
           );
+          if (sessionBacked) {
+            await pass.request.run(verifyHistory);
+            pass.request.finish();
+          }
         }
         let { candidates, decoded } = localOnly
           ? { candidates: [], decoded: true }
@@ -1582,7 +1624,7 @@ export function configureAutoCapture(
             {
               session: sid,
               trigger,
-              reason: "session_only",
+              reason: hidden ? "hidden_history" : "session_only",
               marked: marked.length,
             },
             true,

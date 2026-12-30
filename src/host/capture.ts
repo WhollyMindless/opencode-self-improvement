@@ -8,6 +8,8 @@ export interface CaptureMessage {
   readonly role?: "user" | "assistant";
   readonly text: string;
   readonly timestamp?: number;
+  /** Session generation can see earlier messages unavailable for inspection. */
+  readonly hiddenHistory?: true;
 }
 
 /** One slot per source message, including empty and non-conversation records. */
@@ -101,6 +103,8 @@ export interface MemoryCaptureHost {
     model: SessionModelRef;
     prompt: string;
     signal: AbortSignal;
+    /** Await after model lookup, immediately before using live session history. */
+    beforeSessionGenerate?: () => Promise<void>;
     /**
      * Semantic capture-generation intent (thinking/temp), derived in core
      * from the generateOverrides knob and present only when a valid lock

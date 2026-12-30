@@ -41,6 +41,7 @@ export function withoutAttachedFiles(text: string): string {
 /** Decode recorded and legacy OpenCode shapes without collapsing cursor positions. */
 export function decodeTranscript(raw: unknown): CaptureTranscript | undefined {
   if (!Array.isArray(raw)) return undefined;
+  let afterCheckpoint = false;
   return Array.from(raw, (msg): CaptureMessage => {
     if (!msg || typeof msg !== "object") return { text: "" };
     const m = msg as Record<string, unknown>;
@@ -48,6 +49,17 @@ export function decodeTranscript(raw: unknown): CaptureTranscript | undefined {
       m.info && typeof m.info === "object"
         ? (m.info as Record<string, unknown>)
         : undefined;
+    if (m.type === "compaction") {
+      afterCheckpoint = true;
+      // The host may expand keepID into verbatim recent context during
+      // generation without exposing those messages to session.context.
+      const meta = m.metadata as
+        | { keepID?: unknown; recent?: unknown }
+        | undefined;
+      return meta?.keepID || meta?.recent
+        ? { text: "", hiddenHistory: true }
+        : { text: "" };
+    }
     const role = roleOf(m, info);
     let text = "";
     let hadPrivatePart = false;
@@ -82,6 +94,11 @@ export function decodeTranscript(raw: unknown): CaptureTranscript | undefined {
       }
     }
 
+    // A reply spanning compaction may belong to a marked request that
+    // is now absent. Keep its cursor slot but never mine its text.
+    if (afterCheckpoint && role === "assistant")
+      return { text: "", hiddenHistory: true };
+    if (role === "user" && text.trim()) afterCheckpoint = false;
     const timestamp = timestampOf(m);
     return {
       ...(role ? { role } : {}),

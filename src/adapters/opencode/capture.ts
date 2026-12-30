@@ -114,6 +114,10 @@ export function createOpenCodeCapture(
                 throw new Error(
                   "session.generate unavailable for capture sampling",
                 );
+              if (input.beforeSessionGenerate) {
+                await input.beforeSessionGenerate();
+                input.signal.throwIfAborted();
+              }
               dispatch.publish(input.signal);
               out = await generate.call(
                 session,

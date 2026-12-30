@@ -26,6 +26,17 @@ A bounded request can resume when the marker and reply leave the window
 with `captureDelta`. OpenCode's sampling lock and matching capture profiles
 can use full session history. For these routes, extraction stays off while
 the marker appears anywhere in the transcript supplied by the host.
+
+For these full-history calls, capture checks the user messages again
+immediately before dispatch and before accepting the result. Changed or
+unreadable history discards the attempt without advancing the cursor
+(`history_changed`). An already dispatched request still counts toward cost.
+OpenCode can restore recent messages from a compaction checkpoint without
+showing them to capture. A checkpoint with retained text or a reply before
+the next user message disables full-history extraction while it remains
+visible (`hidden_history`), even if no marker is visible. Bounded extraction
+omits that reply and can still process subsequent user turns.
+
 Only separate unmarked user messages can supply deterministic guided
 rules when that option is enabled. Put lasting rules in a separate
 message and save them explicitly if they must persist.

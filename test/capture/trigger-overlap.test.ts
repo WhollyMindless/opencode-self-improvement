@@ -6,6 +6,7 @@ import {
   captureCursor,
   resetCaptureCursors,
 } from "../../src/capture/policy.ts";
+import { loadAll } from "../../src/store/files/load.ts";
 import { createOpenCodeCapture } from "../../src/adapters/opencode/capture.ts";
 import { afterTool, markTurn } from "../../src/capture/triggers.ts";
 import { guarded } from "../../src/core/hooks.ts";
@@ -53,6 +54,7 @@ function fixture(
   options: Record<string, unknown> = {},
   {
     openCode = false,
+    pauseAt,
     firstAnswer = "[]",
     failWrite = false,
     cadenceOptions = options,
@@ -60,6 +62,7 @@ function fixture(
     lookup,
   }: {
     openCode?: boolean;
+    pauseAt?: "lookup" | "generation";
     firstAnswer?: string;
     failWrite?: boolean;
     cadenceOptions?: Record<string, unknown>;
@@ -79,6 +82,7 @@ function fixture(
   const release = Promise.withResolvers<void>();
   const both = Promise.withResolvers<void>();
   const prompts: string[] = [];
+  const boundedInputs: string[] = [];
   let bound = 0;
   let messages = original;
   const host: MemoryCaptureHost = {
@@ -107,13 +111,28 @@ function fixture(
       options: settings,
       session: {
         async hook() {},
+        async context() {
+          return messages;
+        },
+        async get() {
+          if (pauseAt === "lookup") {
+            started.resolve();
+            await release.promise;
+          }
+          return { model: { providerID: "test", id: "capture" } };
+        },
         async generate() {
           prompts.push("session.generate");
-          return "[]";
+          if (pauseAt === "generation") {
+            started.resolve();
+            await release.promise;
+          }
+          return firstAnswer;
         },
       },
       generate: {
-        async text() {
+        async text(input) {
+          boundedInputs.push(input.prompt);
           prompts.push("generate.text");
           return "[]";
         },
@@ -126,6 +145,7 @@ function fixture(
         ...(openCode
           ? {
               generateText: adapter.generateText,
+              readTranscript: adapter.readTranscript,
               mayUseSessionHistory: adapter.mayUseSessionHistory,
             }
           : {}),
@@ -195,6 +215,7 @@ function fixture(
   }
   return {
     prompts,
+    boundedInputs,
     setMessages(next: CaptureTranscript) {
       messages = next;
     },
@@ -794,6 +815,103 @@ for (const [route, options, fullHistory] of [
   ["match", { captureOptions: { "test/capture": { temperature: 0 } } }, true],
   ["miss", { captureOptions: { "test/other": { temperature: 0 } } }, false],
 ] as const) {
+  if (fullHistory) {
+    for (const pauseAt of ["lookup", "generation"] as const) {
+      if (route === "lock" && pauseAt === "lookup") continue;
+      test(`OpenCode ${route} rejects history marked during ${pauseAt}`, async () => {
+        const f = fixture(
+          { ...options, captureEveryNTurns: 1, captureDelta: true },
+          {
+            openCode: true,
+            pauseAt,
+            firstAnswer: JSON.stringify([
+              {
+                type: "context",
+                scope: "archive",
+                status: "open",
+                content: "The archive keeps fourteen days of tarballs.",
+              },
+            ]),
+          },
+        );
+        try {
+          const pass = f.tick();
+          await f.started.promise;
+          f.setMessages([
+            ...original,
+            {
+              role: "user",
+              text: "[session-only] Keep tarballs for fourteen days.",
+            },
+          ]);
+          f.release.resolve();
+          await pass;
+          expect(f.prompts).toEqual(
+            pauseAt === "lookup" ? [] : ["session.generate"],
+          );
+          expect(ev(readEvidenceLog(), "gate_start")).toHaveLength(0);
+          expect(await loadAll()).toHaveLength(0);
+          expect(captureCursor("writer").msgs).toBe(0);
+          expect(
+            ev(readEvidenceLog(), "auto_capture_skipped").map((e) => e.reason),
+          ).toEqual(["history_changed"]);
+          expect(ev(readEvidenceLog(), "capture_cost")).toHaveLength(
+            pauseAt === "lookup" ? 0 : 1,
+          );
+          await f.tick();
+          expect(
+            ev(readEvidenceLog(), "auto_capture_skipped").at(-1)?.reason,
+          ).toBe("session_only");
+        } finally {
+          await f.cleanup();
+        }
+      });
+    }
+  }
+  test(`OpenCode ${route} protects hidden recent context across compaction`, async () => {
+    const f = fixture(
+      { ...options, captureEveryNTurns: 1 },
+      { openCode: true },
+    );
+    try {
+      const checkpoint = {
+        type: "compaction",
+        metadata: { keepID: "msg_kept" },
+        text: "",
+      };
+      const orphan = {
+        role: "assistant",
+        text: "I will skip the slow delivery tests. ".repeat(10),
+      } as const;
+      f.setMessages([checkpoint, orphan]);
+      await f.tick();
+      expect(f.prompts).toEqual([]);
+      f.setMessages([checkpoint, orphan, extra]);
+      await f.tick();
+      expect(f.prompts).toEqual(fullHistory ? [] : ["generate.text"]);
+      if (!fullHistory) {
+        expect(f.boundedInputs[0]).toContain("Another requirement");
+        expect(f.boundedInputs[0]).not.toContain("slow delivery tests");
+      }
+      // Even without an orphan reply, keepID may restore an unseen marker.
+      f.setMessages([checkpoint, extra]);
+      await f.tick();
+      if (fullHistory) {
+        expect(f.prompts).toEqual([]);
+        expect(
+          ev(readEvidenceLog(), "auto_capture_skipped").at(-1)?.reason,
+        ).toBe("hidden_history");
+      }
+      const summaryOnly = { text: "", type: "compaction" };
+      f.setMessages([summaryOnly, extra]);
+      await f.tick();
+      expect(f.prompts.at(-1)).toBe(
+        fullHistory ? "session.generate" : "generate.text",
+      );
+    } finally {
+      await f.cleanup();
+    }
+  });
   test(`OpenCode ${route} respects a marker outside the delta and recent turns`, async () => {
     const f = fixture(
       { ...options, captureDelta: true, captureEveryNTurns: 1 },
