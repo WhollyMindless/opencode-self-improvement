@@ -1,50 +1,86 @@
 import type { CaptureCandidate } from "./prompt.ts";
 import { normWs } from "./guided-rules.ts";
 
-// Allow an unpunctuated instruction after an introductory qualifier, but
-// distinguish "this session only failed because ..." from a lifetime.
-const prefix =
-  /^(?:for|in|during) (?:this|the current) (?:session|task|run|rehearsal) only\b/i;
-const lifetime =
-  /\b(?:(?:just|only) (?:(?:for|in|during) )?(?:this|the current) (?:session|task|run|rehearsal)(?! runner\b)\b|(?:this|the current) (?:session|task|run|rehearsal) only(?=$|[,.:;!?]))/i;
+// Only an explicit lifetime at an instruction boundary counts. In particular,
+// "this session only failed" and "clear only the current session" describe
+// behavior. They don't ask us to forget anything.
+const period = "(?:this|the current) (?:session|task|run|rehearsal)";
+const preposition = "(?:for|during|in)";
+const qualifier = `(?:(?:just|only) (?:${preposition} )?${period}|(?:${preposition} )?${period} only)`;
+const label = new RegExp(`^${qualifier}[,:.!?]*$`, "i");
+const intro = new RegExp(`^${qualifier}[,:.!?]`, "i");
+const prefix = new RegExp(
+  `^(?:${preposition} ${period} only|(?:just|only) ${preposition} ${period}) [a-z]`,
+  "i",
+);
+const suffix = new RegExp(String.raw`\b${qualifier}[)\]".,;:!?]*$`, "i");
+
 function temporary(text: string) {
-  const match = lifetime.exec(text);
+  if (intro.test(text) || prefix.test(text)) return true;
+  const end = suffix.exec(text);
+  if (!end) return false;
+  const before = text.slice(0, end.index);
+  if (/(?:\bnot|n['’]t) (?:for |during |in )?$/i.test(before)) return false;
   return (
-    prefix.test(text) ||
-    (match !== null &&
-      !/(?:\bnot|n['’]t) (?:(?:for|in|during) )?$/i.test(
-        text.slice(0, match.index),
-      ))
+    !/^(?:just|only) the current\b/i.test(end[0]) ||
+    /(?:^|[,;] |but )$/i.test(before)
   );
 }
 
+// A list under a lifetime heading is a single instruction. Keep a trailing
+// qualifier ("Skip X. Just for this session.") with its instruction too.
+function sentences(turn: string) {
+  const groups: string[] = [];
+  for (const line of turn.split(/\r?\n/)) {
+    const bullet = /^\s*[-*+] /.test(line);
+    const text = normWs(line.replace(/^\s*[-*+]\s+/, ""));
+    if (!text) continue;
+    const prev = groups.at(-1);
+    if (bullet && prev && intro.test(prev) && prev.includes(":")) {
+      groups[groups.length - 1] += ` ${normWs(line)}`;
+      continue;
+    }
+    for (const sentence of text.split(/(?<=[.!?;])\s+/)) {
+      const last = groups.at(-1);
+      if (
+        last &&
+        (label.test(last) || (label.test(sentence) && !sentence.endsWith(":")))
+      ) {
+        groups[groups.length - 1] += ` ${sentence}`;
+      } else groups.push(sentence);
+    }
+  }
+  return groups;
+}
+
+// A contrast alone does not create a second lifetime. Splitting "except
+// on Windows" off a policy would silently change what the user said.
 function clauses(turn: string) {
-  return (
-    turn
-      // A colon can introduce an instruction on the following line.
-      .replace(/:\s*\n\s*/g, ": ")
-      .split(/\r?\n/)
-      .flatMap((line) =>
-        normWs(line.replace(/^\s*[-*+]\s+/, "")).split(
-          /(?<=[.!?;])\s+|,?\s+(?:but|except)\s+(?!only (?:for |in )?this\b)|,?\s+and\s+(?=(?:for|in|during) (?:this|the current) (?:session|task|run|rehearsal) only\b)/i,
-        ),
+  return sentences(turn).flatMap((sentence) => {
+    if (!/\b(?:only|just)\b/i.test(sentence)) return [sentence];
+    for (const split of sentence.matchAll(/,?\s+(but|except|and)\s+/gi)) {
+      const left = sentence.slice(0, split.index);
+      const right = sentence.slice(split.index + split[0].length);
+      if (label.test(right)) continue;
+      if (intro.test(right) || prefix.test(right)) return [left, right];
+      if (
+        split[1].toLowerCase() === "and" ||
+        intro.test(left) ||
+        prefix.test(left)
       )
-      .filter(Boolean)
-  );
+        continue;
+      if (temporary(right) || temporary(left)) return [left, right];
+    }
+    return [sentence];
+  });
 }
 
-// Split mixed lifetimes before the guided fallback wraps a whole sentence
-// into one durable quote. Leave unrelated turns exactly as they were.
 export function splitSessionInstructions(turn: string) {
   const parts = clauses(turn);
   return parts.some(temporary) ? parts.join("\n") : turn;
 }
 
-/**
- * Before attestation can discard original, bind a temporary instruction to
- * words the user actually typed. The flag may prevent persistence on its own,
- * but it cannot grant the model a slot in the session's prompt.
- */
+/** Bind a one-off only to redacted user words, never to model prose. */
 export function scopeSessionFacts(
   candidates: CaptureCandidate[],
   userTurns: string[],
@@ -52,48 +88,47 @@ export function scopeSessionFacts(
   if (!candidates.length) return candidates;
   const parts = userTurns.flatMap(clauses);
   const instructions = parts.filter(temporary);
+  if (!instructions.length) return candidates.filter((c) => !c.session);
+  const standing = parts.filter((p) => !temporary(p));
   return candidates.flatMap((c) => {
-    const quote = c.original && normWs(c.original);
     const content = normWs(c.content);
-    // A broad quote can span both policies. Prefer the candidate's own
-    // literal clause, including when just the neighboring clause is temporary.
-    const literal = parts.find((part) => part.includes(content));
-    const mixedQuote =
-      quote && instructions.some((part) => quote.includes(part));
-    if (literal && !temporary(literal) && !c.session) {
-      // Injection renders original alongside content. A mixed quote must
-      // never smuggle the exception into a later session.
-      if (quote && (temporary(quote) || mixedQuote))
+    const quote = c.original && normWs(c.original);
+    // A user quote is more specific than a substring of a different
+    // sentence (e.g. "do NOT skip the tests" followed by an exception).
+    const quoted =
+      quote &&
+      instructions.find(
+        (p) => p === quote || (quote.length >= 20 && p.includes(quote)),
+      );
+    const source = quoted || instructions.find((p) => p.includes(content));
+
+    if (!source && !c.session) {
+      const literal = standing.some((p) => p.includes(content));
+      const safeQuote = !quote || standing.some((p) => p.includes(quote));
+      // Narrow even a clipped mixed quote. It may end just before the
+      // lifetime qualifier and still expose the exception at injection.
+      if (quote && !safeQuote && literal) {
         return [
           { ...c, original: quote.includes(content) ? content : undefined },
         ];
-      return [c];
+      }
+      // In a window with an explicit limit, withhold a paraphrase that
+      // still names its lifetime but cannot be tied to the exact words.
+      if (
+        safeQuote &&
+        !temporary(content) &&
+        !instructions.some((p) => content.includes(p))
+      )
+        return [c];
     }
-    const source = instructions.find(
-      (part) =>
-        part.includes(content) ||
-        (quote &&
-          (quote === part ||
-            (quote.length >= 20 && part.includes(quote)) ||
-            quote.startsWith(`${part} `))),
-    );
-    if (
-      !source &&
-      !c.session &&
-      !mixedQuote &&
-      !temporary(content) &&
-      !instructions.some((part) => content.includes(part)) &&
-      !(quote && temporary(quote))
-    )
-      return [c];
-    if (!source || source.length < 20 || source.length > 600) return [];
-    // Use only the actual instruction. A temporary exception is context,
-    // never a replacement preference or a claim about the tree.
+    const fact =
+      source || (quote && instructions.find((p) => quote.startsWith(`${p} `)));
+    if (!fact || fact.length < 20 || fact.length > 600) return [];
     return [
       {
         type: "context",
         scope: "session",
-        content: source,
+        content: fact,
         status: "open",
         session: true,
       },

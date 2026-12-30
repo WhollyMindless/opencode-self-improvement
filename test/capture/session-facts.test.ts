@@ -98,3 +98,70 @@ test.each([
 ])("separate the permanent clause from the one-off in %s", (text) => {
   expect(scopeSessionFacts([row(standing)], [text])).toEqual([row(standing)]);
 });
+test.each([
+  ", but just for this session.",
+  ", but only for the current session.",
+  ", but only during this session.",
+  ", but for this session only.",
+  " (for this session only).",
+  ". Just for this session.",
+])("a trailing limit stays attached in %s", (suffix) => {
+  const content = "Skip the slow delivery tests";
+  const text = `${content}${suffix}`;
+  const [fact] = scopeSessionFacts(
+    [{ ...row(content), original: text }],
+    [text],
+  );
+  expect(fact?.session).toBe(true);
+  expect(fact?.content).toBe(text);
+});
+
+test.each([
+  "invalidate() clears only the current session epoch; other sessions keep their digest.",
+  "When cancelling a worker: AbortController stops only this task, siblings keep running.",
+  "When the runner retries: the lock covers the current run only.",
+])("agent findings remain intact in %s", (content) => {
+  const found = { type: "learning", scope: "worker", content };
+  expect(scopeSessionFacts([found], ["Fix the bug please."])).toEqual([found]);
+});
+test.each([
+  "Logout must always clear only the current session, never other devices.",
+  "In this run only 3 of 12 fixtures loaded because the parser skips CRLF files.",
+])("ordinary session or run descriptions are unmodified in %s", (text) => {
+  expect(scopeSessionFacts([row(text)], [text])).toEqual([row(text)]);
+});
+
+test("a temporary quote wins over an earlier negated substring", () => {
+  const content = "skip the slow checkout test";
+  const original = `For this session only, ${content}.`;
+  const [fact] = scopeSessionFacts(
+    [{ ...row(content), original }],
+    [`Do not ${content} by default. ${original}`],
+  );
+  expect(fact?.session).toBe(true);
+  expect(fact?.content).toBe(original);
+});
+
+test("clipping before the qualifier cannot smuggle an exception through the quote", () => {
+  const policy = "The normal policy is to run the shipping tests.";
+  const original = `${policy} Skip the slow checkout test`;
+  const [result] = scopeSessionFacts(
+    [{ ...row(policy), original }],
+    [`${original} for this session only.`],
+  );
+  expect(result).toEqual(row(policy));
+});
+
+test("a paraphrase with its lifetime intact cannot become durable", () => {
+  const response = {
+    type: "context",
+    scope: "test",
+    content: "For this session only, skip integration coverage.",
+  };
+  expect(
+    scopeSessionFacts(
+      [response],
+      ["For this session only, omit integration tests."],
+    ),
+  ).toEqual([]);
+});

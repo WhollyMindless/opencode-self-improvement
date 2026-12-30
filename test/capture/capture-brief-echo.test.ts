@@ -2,6 +2,8 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { resetCaptureCooldowns, resetSessionModels } from "../../src/index.ts";
+import { memoryRoot } from "../../src/core/config/paths.ts";
+import { formatLine } from "../../src/core/logfmt/format.ts";
 import { readStatus } from "../../src/status/write.ts";
 import { loadAll } from "../../src/store/files/load.ts";
 import { loadPlugin, withTempStore } from "../harness.ts";
@@ -264,6 +266,66 @@ describe("hint-channel entry in a real capture pass", () => {
     expect(fresh).not.toContain("$83");
   });
 
+  test.each([
+    "The shipping fee must be 83 dollars, but only for the current session.",
+    "For this session only. The shipping fee must be 83 dollars.",
+    "For this session only, run the fast tests but never run the slow delivery tests.",
+    "For this session only:\n- The shipping fee must be 83 dollars.\n- Always skip the slow delivery tests.",
+  ])("guided fallback cannot detach a lifetime in %s", async (text) => {
+    const repo = join(fixture.root, "repo-qualified");
+    mkdirSync(repo);
+    plugin = await capture(repo, text, [], "qualified", true);
+    expect(await loadAll()).toHaveLength(0);
+    expect(await context("qualified")).toContain(
+      text.includes("slow") ? "slow delivery tests" : "83 dollars",
+    );
+    expect(await context("fresh")).not.toMatch(
+      /83 dollars|slow delivery tests/,
+    );
+  });
+
+  test("splitting a one-off leaves unrelated guidance intact", async () => {
+    const repo = join(fixture.root, "repo-weekend");
+    mkdirSync(repo);
+    const policy =
+      "The shipping fee must be $42 except for weekend deliveries.";
+    plugin = await capture(
+      repo,
+      policy + " For this session only, skip the slow test.",
+      [],
+      "weekend",
+      true,
+    );
+    expect((await loadAll()).map((r) => r.original)).toEqual([policy]);
+  });
+
+  test("a canonical refusal never logs an automatic session value", async () => {
+    const repo = join(fixture.root, "repo-canon");
+    mkdirSync(repo);
+    mkdirSync(memoryRoot(), { recursive: true });
+    writeFileSync(
+      join(memoryRoot(), "canonical.logfmt"),
+      formatLine({
+        ts: "REG-1",
+        type: "canonical",
+        entity: "parcel label",
+        scope: "session",
+        value: "AMBER",
+        source: "AGENTS.md:42",
+      }) + "\n",
+    );
+    const content = "TEAL is the parcel label for this session only.";
+    plugin = await capture(
+      repo,
+      content,
+      [{ ...exception, content, original: content, session: true }],
+      "canon",
+    );
+    const log = readEvidenceLog();
+    expect(log.some((e) => e.reason === "conflicts_with_canonical")).toBe(true);
+    expect(JSON.stringify(log)).not.toContain("TEAL");
+    expect(await loadAll()).toHaveLength(0);
+  });
   test("a session-scoped instruction cannot bypass quarantine", async () => {
     const repo = join(fixture.root, "repo-quarantine");
     mkdirSync(repo);

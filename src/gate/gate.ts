@@ -1142,7 +1142,7 @@ export async function runWriteGate(
     blockReason = "conflicts_with_canonical";
     blockFlags = [
       `canonical=${canon.entry.value}`,
-      `incoming=${canon.conflictingValue ?? "?"}`,
+      ...(oneOff ? [] : [`incoming=${canon.conflictingValue ?? "?"}`]),
     ];
   } else if (overlapMatch) {
     blockReason = "superseded_overlap";
