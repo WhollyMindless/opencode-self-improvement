@@ -6,7 +6,7 @@ import type { ToolDeps } from "./deps.ts";
 const MIN_QUOTE_CHARS = 8;
 
 export const UNVERIFIED_QUOTE =
-  " Not marked user-stated: userQuote did not match anything the user typed in this session.";
+  " Not marked user-stated: could not verify userQuote against this session's user messages.";
 
 const comparable = (text: string) => normWs(text).toLowerCase();
 
