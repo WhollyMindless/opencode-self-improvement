@@ -17,8 +17,8 @@
 // So the tag is earned by CHECKABILITY, not by attribution. A guided row keeps
 // it when it carries a handle a later session can verify outside the prose:
 //
-//   - a value. For unclassified guidance, numbers in the distilled prose
-//     and claim must also occur in the user's words.
+//   - a value. Numbers in the distilled prose and claim must also occur
+//     in the user's words, regardless of the model's classification.
 //   - a name the session used. One of the candidate's declared retrieval
 //     keywords appears in the tool ledger, so the convention was exercised, not
 //     merely asserted. "we use bun here" is confirmable by a `bun` command;
@@ -119,14 +119,13 @@ function includesValues(text: string, proposed: string[]): boolean {
 }
 
 // Check the fields independently so prose starting with "percent" cannot
-// change the meaning of a preceding claim. Classified rows have their own
-// authority rules. A keyword match cannot supply a missing user value.
+// change the meaning of a preceding claim. Specifications additionally
+// need a direct declaration. A class or keyword cannot supply a value.
 export function guidedValues(
   candidate: CaptureCandidate,
   userText: string,
   quote?: string,
 ): "unsupported" | "supported" | "none" {
-  if (candidate.klass) return "none";
   const proposed = [
     ...values(candidate.claim ?? ""),
     ...values(candidate.content),
@@ -192,12 +191,7 @@ export function guidedAttestation(
   // number short.
   const evidence = guidedValues(candidate, userText, candidate.original);
   if (evidence === "unsupported") return { attested: false };
-  if (
-    evidence === "supported" ||
-    statesValue(candidate.original ?? "") ||
-    (candidate.klass &&
-      statesValue(`${candidate.claim ?? ""} ${candidate.content}`))
-  )
+  if (evidence === "supported" || statesValue(candidate.original ?? ""))
     return { attested: true, via: "value" };
   if (!candidate.kw || !candidate.kw.length)
     return { attested: true, via: "undecidable" };
@@ -209,6 +203,33 @@ export function guidedAttestation(
   if (corroboratedKeyword(candidate.kw, ledger))
     return { attested: true, via: "ledger" };
   return { attested: false };
+}
+
+/** Same normalisation the runtime quote check uses. */
+export function normWs(s: string): string {
+  return s.replace(/\s+/g, " ").trim();
+}
+
+// Use the same decision before consuming a quote and at write time.
+// An incomplete spec can still stand as the exact user sentence alone.
+export function specEvidence(
+  c: CaptureCandidate,
+  userText: string,
+  quote?: string,
+): "supported" | "verbatim" | "unsupported" {
+  if (c.klass !== "spec") return "supported";
+  if (!c.ref || !c.claim) {
+    const literal = quote && normWs(quote);
+    return literal &&
+      literal === normWs(c.content) &&
+      userText.split(/(?<=[.!?])\s+|\n/).some((s) => normWs(s) === literal)
+      ? "verbatim"
+      : "unsupported";
+  }
+  return userSpecified(c.ref, c.claim, userText) &&
+    (!quote || quote === userText || userSpecified(c.ref, c.claim, quote))
+    ? "supported"
+    : "unsupported";
 }
 
 /**
@@ -225,27 +246,20 @@ export function withholdUngroundedGuidance(
   candidates: CaptureCandidate[],
   ledger: string,
   userText: string,
+  numericText = userText,
 ): number {
   let withheld = 0;
   for (const c of candidates) {
-    const unsupported =
-      c.klass === "spec" &&
-      (!c.ref ||
-        !c.claim ||
-        !c.guided ||
-        !userSpecified(c.ref, c.claim, userText) ||
-        (c.original && !userSpecified(c.ref, c.claim, c.original)));
-    if (!unsupported && guidedAttestation(c, ledger, userText).attested)
+    const evidence =
+      c.klass === "spec" && !c.guided
+        ? "unsupported"
+        : specEvidence(c, userText, c.original);
+    if (
+      evidence === "supported" &&
+      guidedAttestation(c, ledger, numericText).attested
+    )
       continue;
-    // A verbatim rule still stands on its own even when the model
-    // attached an unsupported classification to it.
-    const verbatim =
-      unsupported &&
-      (!c.ref || !c.claim) &&
-      c.guided &&
-      c.original === c.content &&
-      userText.split(/(?<=[.!?])\s+|\n/).some((s) => s.trim() === c.original);
-    if (!verbatim) {
+    if (evidence !== "verbatim") {
       c.guided = false;
       c.original = undefined;
     }

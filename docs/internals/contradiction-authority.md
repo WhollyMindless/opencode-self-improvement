@@ -50,21 +50,29 @@ a full user statement stored verbatim can keep its tag without a code verdict. T
 still apply to the prose.
 This check does not reclassify existing rows.
 
-## Numbers in unclassified guidance
+## Numbers in guided captures
 
-A model can omit the class and even the comparison fields. Before giving
-that prose priority in future sessions, capture checks that the numbers in
-the prose and claim occur in user turns and in the retained quote, if any.
+Before giving a row priority in future sessions, capture checks that the
+numbers in the prose and claim occur in user turns and in the retained
+quote, if any. This applies to specifications, behavior reports and
+unclassified guidance, even when the comparison fields are missing.
 For example, a quote saying `83` cannot support a proposed `47`. An explicit
 percentage can match its decimal equivalent. A missing value removes the
-priority, quote and comparison fields. Ordinary capture checks still apply.
+priority, quote and comparison fields. With `captureGuidedRules` enabled,
+a rewrite that fails the numeric or specification check leaves the
+original rule available for verbatim capture. Separate user turns cannot
+supply digits of a single number. Within one message, whitespace is
+normalized, so a line break before three digits can still look like a
+thousands separator.
 
 This checks numeric evidence only. A matching number could refer to
-another setting or use different units. An extra line number or a
+another setting or use different units. Even a correct claim loses priority
+if the model adds an old value the user never mentioned, as in a rewrite
+of `LABEL must be 47` to `LABEL must be 47, not 83`. An extra line number or a
 changed spelling like `v1.4.4` to `1.4.4` can cost a row its priority. The
 ordinary code check can then refuse the row if it contradicts the tree.
-Matching a number supplies no conflict verdict and cannot establish a
-specification. Existing rows and classified claims are unchanged.
+Matching a number alone cannot establish a specification. The authority
+rules above still determine conflict verdicts. Existing rows are unchanged.
 
 ## What the check will read
 
