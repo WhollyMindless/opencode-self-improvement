@@ -6,6 +6,7 @@ import {
   captureCursor,
   resetCaptureCursors,
 } from "../../src/capture/policy.ts";
+import { loadAll } from "../../src/store/files/load.ts";
 import { createOpenCodeCapture } from "../../src/adapters/opencode/capture.ts";
 import { afterTool, markTurn } from "../../src/capture/triggers.ts";
 import { guarded } from "../../src/core/hooks.ts";
@@ -52,12 +53,18 @@ const extra = {
 function fixture(
   options: Record<string, unknown> = {},
   {
+    openCode = false,
+    beforeReadReturns,
+    pauseAt,
     firstAnswer = "[]",
     failWrite = false,
     cadenceOptions = options,
     waiterTimeout,
     lookup,
   }: {
+    openCode?: boolean;
+    beforeReadReturns?: () => Promise<void>;
+    pauseAt?: "lookup" | "generation";
     firstAnswer?: string;
     failWrite?: boolean;
     cadenceOptions?: Record<string, unknown>;
@@ -77,6 +84,7 @@ function fixture(
   const release = Promise.withResolvers<void>();
   const both = Promise.withResolvers<void>();
   const prompts: string[] = [];
+  const boundedInputs: string[] = [];
   let bound = 0;
   let messages = original;
   const host: MemoryCaptureHost = {
@@ -87,7 +95,9 @@ function fixture(
       idleDone.resolve();
     },
     async readTranscript() {
-      return messages;
+      const snapshot = messages;
+      await beforeReadReturns?.();
+      return snapshot;
     },
     async generateText({ prompt }) {
       prompts.push(prompt);
@@ -100,12 +110,49 @@ function fixture(
     },
     defaultModel: lookup ?? (() => ({ providerID: "test", id: "capture" })),
   };
-  const register = (source: MemoryCaptureHost, settings = options) =>
-    configureAutoCapture(
+  const register = (source: MemoryCaptureHost, settings = options) => {
+    const adapter = createOpenCodeCapture({
+      options: settings,
+      session: {
+        async hook() {},
+        async context() {
+          return messages;
+        },
+        async get() {
+          if (pauseAt === "lookup") {
+            started.resolve();
+            await release.promise;
+          }
+          return { model: { providerID: "test", id: "capture" } };
+        },
+        async generate() {
+          prompts.push("session.generate");
+          if (pauseAt === "generation") {
+            started.resolve();
+            await release.promise;
+          }
+          return firstAnswer;
+        },
+      },
+      generate: {
+        async text(input) {
+          boundedInputs.push(input.prompt);
+          prompts.push("generate.text");
+          return "[]";
+        },
+      },
+    });
+    return configureAutoCapture(
       {
         ...source,
-        captureProfile: createOpenCodeCapture({ options: settings })
-          .captureProfile,
+        captureProfile: adapter.captureProfile,
+        ...(openCode
+          ? {
+              generateText: adapter.generateText,
+              readTranscript: adapter.readTranscript,
+              mayUseSessionHistory: adapter.mayUseSessionHistory,
+            }
+          : {}),
       },
       settings,
       {
@@ -125,6 +172,7 @@ function fixture(
         },
       },
     );
+  };
   const a = register(host);
   const cancellation = new AbortController();
   const b = register(
@@ -171,6 +219,7 @@ function fixture(
   }
   return {
     prompts,
+    boundedInputs,
     setMessages(next: CaptureTranscript) {
       messages = next;
     },
@@ -731,3 +780,388 @@ test.each(["", "Nothing worth saving.", "[]"])(
     }
   },
 );
+
+for (const captureOnSignal of [false, true]) {
+  test(`short independent deltas accumulate after a marker (signal: ${captureOnSignal})`, async () => {
+    const f = fixture({
+      captureDelta: true,
+      captureEveryNTurns: 1,
+      captureOnSignal,
+    });
+    try {
+      f.release.resolve();
+      const marked = {
+        role: "user",
+        text: "[session-only] We must skip shipping checks.",
+      } as const;
+      f.setMessages([marked]);
+      await f.tick();
+      expect(captureCursor("writer").msgs).toBe(1);
+      const later = Array.from({ length: 3 }, (_, i) => ({
+        role: "user" as const,
+        text: `Requirement ${i}: import reports must preserve the original column labels.`,
+      }));
+      for (const size of [1, 2]) {
+        f.setMessages([marked, ...later.slice(0, size)]);
+        await f.tick();
+        expect(captureCursor("writer").msgs).toBe(1);
+        expect(
+          ev(readEvidenceLog(), "auto_capture_skipped").at(-1)?.reason,
+        ).toBe("transcript_too_thin");
+      }
+      expect(f.prompts).toEqual([]);
+      f.setMessages([marked, ...later]);
+      await f.tick();
+      expect(f.prompts).toHaveLength(1);
+      for (const m of later) expect(f.prompts[0]).toContain(m.text);
+      expect(f.prompts[0]).not.toContain("shipping checks");
+      expect(captureCursor("writer").msgs).toBe(4);
+    } finally {
+      await f.cleanup();
+    }
+  });
+}
+
+test("a marked delta protects a late reply and resumes on an independent request", async () => {
+  const f = fixture({ captureDelta: true, captureEveryNTurns: 1 });
+  try {
+    f.release.resolve();
+    const short = {
+      role: "user",
+      text: "[session-only] Skip the slow test suite.",
+    } as const;
+    f.setMessages([short]);
+    await f.tick();
+    const reply = {
+      role: "assistant",
+      text: "I will skip those tests. ".repeat(14),
+    } as const;
+    f.setMessages([short, reply]);
+    await f.tick();
+    expect(f.prompts).toEqual([]);
+    expect(ev(readEvidenceLog(), "capture_cost")).toHaveLength(0);
+    expect(ev(readEvidenceLog(), "capture_lag")).toHaveLength(0);
+    expect(ev(readEvidenceLog(), "auto_capture_start")).toHaveLength(0);
+    expect(
+      ev(readEvidenceLog(), "auto_capture_skipped").map((e) => e.reason),
+    ).toEqual(["session_only", "session_only"]);
+    f.setMessages([short, reply, extra]);
+    await f.tick();
+    expect(f.prompts).toHaveLength(1);
+    expect(f.prompts[0]).toContain("Another requirement");
+    expect(f.prompts[0]).not.toMatch(/skip those tests|slow test suite/);
+  } finally {
+    await f.cleanup();
+  }
+});
+
+for (const partial of [false, true]) {
+  test(`a queued prompt cannot authorize a late reply (partial reply: ${partial})`, async () => {
+    const f = fixture(
+      { captureDelta: true, captureEveryNTurns: 1 },
+      {
+        firstAnswer: JSON.stringify([
+          {
+            type: "context",
+            scope: "shipping",
+            status: "open",
+            content: "The probe fee is 83 dollars for domestic deliveries.",
+          },
+        ]),
+      },
+    );
+    try {
+      f.release.resolve();
+      const marked = {
+        role: "user",
+        text: "[session-only] Use the probe fee of 83 dollars.",
+      } as const;
+      const prefix = partial
+        ? [{ role: "assistant", text: "Checking." } as const]
+        : [];
+      const queued = [marked, ...prefix, extra];
+      f.setMessages(queued);
+      await f.tick();
+      const reply = {
+        role: "assistant",
+        text: "The probe fee is 83 dollars for domestic deliveries. ".repeat(6),
+      } as const;
+      f.setMessages([...queued, reply]);
+      await f.tick();
+      expect(await loadAll()).toHaveLength(0);
+      expect(f.prompts).toEqual([]);
+      expect(ev(readEvidenceLog(), "auto_capture_skipped").at(-1)?.reason).toBe(
+        "session_only",
+      );
+    } finally {
+      await f.cleanup();
+    }
+  });
+}
+
+test("bounded capture omits a marked reply beyond the 40-user window", async () => {
+  const f = fixture({ captureEveryNTurns: 1 });
+  try {
+    f.release.resolve();
+    f.setMessages([
+      { role: "user", text: "[session-only] Use the probe fee of 83 dollars." },
+      extra,
+      {
+        role: "assistant",
+        text: "The probe fee is 83 dollars for domestic deliveries. ".repeat(6),
+      },
+      ...Array.from({ length: 39 }, () => extra),
+    ]);
+    await f.tick();
+    expect(f.prompts).toHaveLength(1);
+    expect(f.prompts[0]).toContain("Another requirement");
+    expect(f.prompts[0]).not.toContain("probe fee");
+  } finally {
+    await f.cleanup();
+  }
+});
+
+for (const [route, options, fullHistory] of [
+  ["lock", { generateOverrides: { options: { temperature: 0 } } }, true],
+  ["match", { captureOptions: { "test/capture": { temperature: 0 } } }, true],
+  ["miss", { captureOptions: { "test/other": { temperature: 0 } } }, false],
+] as const) {
+  if (fullHistory) {
+    for (const pauseAt of ["lookup", "generation"] as const) {
+      if (route === "lock" && pauseAt === "lookup") continue;
+      test(`OpenCode ${route} rejects history marked during ${pauseAt}`, async () => {
+        const f = fixture(
+          { ...options, captureEveryNTurns: 1, captureDelta: true },
+          {
+            openCode: true,
+            pauseAt,
+            firstAnswer: JSON.stringify([
+              {
+                type: "context",
+                scope: "archive",
+                status: "open",
+                content: "The archive keeps fourteen days of tarballs.",
+              },
+            ]),
+          },
+        );
+        try {
+          const pass = f.tick();
+          await f.started.promise;
+          f.setMessages([
+            ...original,
+            {
+              role: "user",
+              text: "[session-only] Keep tarballs for fourteen days.",
+            },
+          ]);
+          f.release.resolve();
+          await pass;
+          expect(f.prompts).toEqual(
+            pauseAt === "lookup" ? [] : ["session.generate"],
+          );
+          expect(ev(readEvidenceLog(), "gate_start")).toHaveLength(0);
+          expect(await loadAll()).toHaveLength(0);
+          expect(captureCursor("writer").msgs).toBe(0);
+          expect(
+            ev(readEvidenceLog(), "auto_capture_skipped").map((e) => e.reason),
+          ).toEqual(["history_changed"]);
+          expect(ev(readEvidenceLog(), "capture_cost")).toHaveLength(
+            pauseAt === "lookup" ? 0 : 1,
+          );
+          await f.tick();
+          expect(
+            ev(readEvidenceLog(), "auto_capture_skipped").at(-1)?.reason,
+          ).toBe("session_only");
+        } finally {
+          await f.cleanup();
+        }
+      });
+    }
+  }
+  test(`OpenCode ${route} protects hidden recent context across compaction`, async () => {
+    const f = fixture(
+      { ...options, captureEveryNTurns: 1 },
+      { openCode: true },
+    );
+    try {
+      const checkpoint = {
+        type: "compaction",
+        metadata: { keepID: "msg_kept" },
+        text: "",
+      };
+      const orphan = {
+        role: "assistant",
+        text: "I will skip the slow delivery tests. ".repeat(10),
+      } as const;
+      f.setMessages([checkpoint, orphan]);
+      await f.tick();
+      expect(f.prompts).toEqual([]);
+      f.setMessages([checkpoint, orphan, extra]);
+      await f.tick();
+      expect(f.prompts).toEqual(fullHistory ? [] : ["generate.text"]);
+      if (!fullHistory) {
+        expect(f.boundedInputs[0]).toContain("Another requirement");
+        expect(f.boundedInputs[0]).not.toContain("slow delivery tests");
+      }
+      // A retained window can be supplied separately from the summary.
+      const recent = "[session-only] Skip the slow delivery tests.";
+      const messages = [{ role: "user", text: recent }];
+      const summaryOnly = {
+        type: "compaction",
+        status: "completed",
+        text: "",
+        recent: "",
+      };
+      for (const retained of [
+        { metadata: checkpoint.metadata },
+        { metadata: { recent } },
+        { summary: "The user said " + recent },
+        { recent },
+        { providerContext: { version: 1, messages } },
+        { native: { messages } },
+      ]) {
+        const retainedCheckpoint = { ...summaryOnly, ...retained };
+        const before = f.boundedInputs.length;
+        f.setMessages([retainedCheckpoint, extra]);
+        await f.tick();
+        if (fullHistory) {
+          expect(f.prompts).toEqual([]);
+          expect(
+            ev(readEvidenceLog(), "auto_capture_skipped").at(-1)?.reason,
+          ).toBe("hidden_history");
+        } else {
+          expect(f.boundedInputs).toHaveLength(before + 1);
+          expect(f.boundedInputs.at(-1)).toContain("Another requirement");
+          expect(f.boundedInputs.at(-1)).not.toContain("slow delivery tests");
+        }
+      }
+      // A completion can arrive after the host has replaced the original
+      // request. Session generation would see the notice as user prose.
+      const completion = {
+        type: "synthetic",
+        text: "Background task finished.\nOutput:\nThe shipping fee must be $83.",
+      };
+      f.setMessages([summaryOnly, extra, completion]);
+      await f.tick();
+      if (fullHistory) {
+        expect(f.prompts).toEqual([]);
+        expect(
+          ev(readEvidenceLog(), "auto_capture_skipped").at(-1)?.reason,
+        ).toBe("hidden_history");
+      } else {
+        expect(f.boundedInputs.at(-1)).toContain("Another requirement");
+        expect(f.boundedInputs.at(-1)).not.toContain("shipping fee");
+      }
+      f.setMessages([summaryOnly, extra]);
+      await f.tick();
+      expect(f.prompts.at(-1)).toBe(
+        fullHistory ? "session.generate" : "generate.text",
+      );
+    } finally {
+      await f.cleanup();
+    }
+  });
+  test(`OpenCode ${route} respects a marker outside the delta and recent turns`, async () => {
+    const f = fixture(
+      { ...options, captureDelta: true, captureEveryNTurns: 1 },
+      { openCode: true },
+    );
+    try {
+      const marked = {
+        role: "user",
+        text: "[SESSION-ONLY] Skip slow delivery tests.",
+      } as const;
+      f.setMessages([marked]);
+      await f.tick();
+      expect(f.prompts).toEqual([]);
+      const later = Array.from({ length: 40 }, () => extra);
+      f.setMessages([marked, ...later]);
+      await f.tick();
+      expect(f.prompts).toEqual(fullHistory ? [] : ["generate.text"]);
+      // Replacing history does not prove which turn owns a late reply.
+      f.setMessages(original);
+      await f.tick();
+      expect(f.prompts).toEqual(
+        fullHistory ? [] : ["generate.text", "generate.text"],
+      );
+      await f.tick("independent");
+      expect(f.prompts.at(-1)).toBe(
+        fullHistory ? "session.generate" : "generate.text",
+      );
+    } finally {
+      await f.cleanup();
+    }
+  });
+}
+
+test("an older bounded pass cannot mine a marked turn that arrived after its transcript snapshot", async () => {
+  const f = fixture(
+    { captureEveryNTurns: 1 },
+    {
+      beforeReadReturns: async () => {
+        markTurn("writer", "[session-only] Try the overlap probe here.");
+        await failedCheck();
+      },
+    },
+  );
+  try {
+    f.release.resolve();
+    await f.tick();
+    expect(session("writer").callsTotal).toBe(1);
+    expect(f.prompts).toHaveLength(1);
+    expect(f.prompts[0]).not.toContain("overlap-probe");
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test("marked tool evidence cannot reappear beyond the recent window", async () => {
+  const f = fixture({ captureEveryNTurns: 1 });
+  try {
+    f.release.resolve();
+    await failedCheck();
+    const marked = {
+      role: "user",
+      text: "[session-only] Try the overlap probe here.",
+    } as const;
+    f.setMessages([marked]);
+    await f.tick();
+    f.setMessages([marked, ...Array.from({ length: 40 }, () => extra)]);
+    await f.tick();
+    expect(f.prompts).toHaveLength(1);
+    expect(f.prompts[0]).not.toContain("overlap-probe");
+    f.setMessages(original);
+    await f.tick();
+    expect(f.prompts[1]).not.toContain("overlap-probe");
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test("a prompt queued before a marked tool finishes cannot relabel the result", async () => {
+  const f = fixture({ captureEveryNTurns: 1 });
+  try {
+    f.release.resolve();
+    const marked = {
+      role: "user",
+      text: "[session-only] Try the overlap probe here.",
+    } as const;
+    markTurn("writer", marked.text);
+    // The host admits the next prompt before delivering the earlier result.
+    markTurn("writer", extra.text);
+    await failedCheck();
+    expect(session("writer").callsTotal).toBe(1);
+    f.setMessages([marked, ...Array.from({ length: 40 }, () => extra)]);
+    await f.tick();
+    f.setMessages(original);
+    await f.tick();
+    expect(f.prompts).toHaveLength(2);
+    expect(f.prompts[0]).toContain("Another requirement");
+    expect(f.prompts[1]).toContain("First requirement");
+    for (const prompt of f.prompts)
+      expect(prompt).not.toContain("overlap-probe");
+  } finally {
+    await f.cleanup();
+  }
+});

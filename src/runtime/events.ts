@@ -339,7 +339,7 @@ export async function registerHooks(
         const sid = event?.sessionID;
         if (typeof sid === "string") {
           sessions.touch(sid);
-          markTurn(sid);
+          markTurn(sid, event.text);
           await checkNewSession(sid);
           await bindSessionIdentity(sid);
           await sessions.prompt(sid, event.text, event.promptID);

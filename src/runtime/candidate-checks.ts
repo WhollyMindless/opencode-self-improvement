@@ -114,6 +114,9 @@ export function checkCandidate(
   /** Commands that passed this session, or undefined when the rule is off. */
   passedCommands: Set<string> | undefined,
 ): { refusal: RefusalReceipt } | { claim: ClaimHit } {
+  // A verified session instruction makes no durable claim. In particular
+  // it must never supply replayable text to a tree-check refusal receipt.
+  if (c.session) return { claim: { verdict: "undecidable" } };
   // First, so a row that both claims a fix and gives an order is recorded as an
   // unverified fix. The gate's order rule never sees it.
   const refusal = unverifiedFix(c, passedCommands) ?? restatement(c, tree);

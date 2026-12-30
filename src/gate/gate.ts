@@ -82,8 +82,7 @@ export interface WriteCandidate {
   repo?: string;
   repoPath?: string;
   // True when the writer declared the statement true for THIS session only.
-  // Only memory_remember sets it, and only through the session lane: nothing
-  // on this path is persisted, so no other field's durable meaning attaches.
+  // Explicit saves and verified one-offs from capture share the volatile lane.
   session?: boolean;
 }
 
@@ -131,7 +130,12 @@ export interface GateContext {
   // point that reaches the injection controller. A session-flagged write
   // without it FAILS CLOSED: the author asked for nothing durable, so
   // silently promoting would be the opposite of the request.
-  sessionFacts?: { addSessionFact(sid: string, content: string): void };
+  sessionFacts?: {
+    addSessionFact(sid: string, content: string): void;
+    current?: () => boolean;
+  };
+  // Set by capture, independent of tags supplied to explicit saves.
+  automaticSessionFact?: boolean;
   // True when the session exercised the code (read/grep/edit/bash results
   // recorded). Empirical engagement substitutes for hand-copied refs (gate
   // injection): the write encodes behavior that actually happened here, so the
@@ -581,6 +585,7 @@ export async function runWriteGate(
   // hatch, global like every flag here.
   if (
     orderRuleEnabled() &&
+    !(candidate.session && ctx.automaticSessionFact) &&
     candidate.tags?.includes(AUTO_CAPTURE_TAG) === true &&
     candidate.tags?.includes(USER_GUIDED_TAG) !== true
   ) {
@@ -622,8 +627,11 @@ export async function runWriteGate(
   const tree = memoTree(ctx.liveRoot);
 
   // ---- GATE-1: canonical graph correct ------------------------------------
+  // A verified one-off directs work, it does not describe the tree.
+  // Keep its references out of graph and stale-scan evidence.
+  const oneOff = candidate.session && ctx.automaticSessionFact;
   const g1 = await gate1({
-    content: candidate.content,
+    content: oneOff ? "" : candidate.content,
     scope: candidate.scope,
     liveRoot: ctx.liveRoot,
     scopeMemories: scopeMems,
@@ -661,7 +669,7 @@ export async function runWriteGate(
   // inferred write may not bury what the user stated.
   const statedCandidate = candidate.tags?.includes(USER_STATED_TAG) === true;
   const guidedCandidate = candidate.tags?.includes(USER_GUIDED_TAG) === true;
-  const delta = deltaTokens(candidate, g1.drift);
+  const delta = oneOff ? [] : deltaTokens(candidate, g1.drift);
   const stale: StaleRef[] = [];
   for (const m of scopeMems) {
     const s = await staleRefFor(m, ctx.liveRoot, tree);
@@ -1134,7 +1142,7 @@ export async function runWriteGate(
     blockReason = "conflicts_with_canonical";
     blockFlags = [
       `canonical=${canon.entry.value}`,
-      `incoming=${canon.conflictingValue ?? "?"}`,
+      ...(oneOff ? [] : [`incoming=${canon.conflictingValue ?? "?"}`]),
     ];
   } else if (overlapMatch) {
     blockReason = "superseded_overlap";
@@ -1249,7 +1257,11 @@ export async function runWriteGate(
       typeof ctx.sessionID === "string" && ctx.sessionID !== "?"
         ? ctx.sessionID
         : undefined;
-    if (!laneSid || !ctx.sessionFacts) {
+    if (
+      !laneSid ||
+      !ctx.sessionFacts ||
+      ctx.sessionFacts.current?.() === false
+    ) {
       return refuse(
         "session_lane_unavailable",
         [],
@@ -1258,14 +1270,21 @@ export async function runWriteGate(
           "durably.",
       );
     }
-    // The fact dies; its recording does not. This line is the durable half:
-    // the incoming text, addressed by nothing, visible to memory_evidence.
+    // Explicit saves promise a transcript in evidence. Automatic capture
+    // must not copy the user's temporary instruction into that log.
+    const automatic = ctx.automaticSessionFact;
+    if (automatic && isQuarantined(candidate))
+      return refuse(
+        "session_quarantined",
+        [],
+        "Quarantined text cannot enter session context.",
+      );
     await rec("session_scoped", {
       gate: 4,
       scope: candidate.scope,
       type: candidate.type,
       ch,
-      content: flattenMemoryText(candidate.content),
+      content: automatic ? undefined : flattenMemoryText(candidate.content),
       chain,
     });
     ctx.sessionFacts.addSessionFact(laneSid, candidate.content);
