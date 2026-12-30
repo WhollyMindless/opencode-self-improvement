@@ -15,54 +15,74 @@ function lifetime(text: string) {
     const left = text.slice(Math.max(0, m.index - 32), m.index);
     const right = text.slice(m.index + m[0].length, m.index + m[0].length + 32);
     if (/(?:\bnot|n['’]t) $/i.test(left)) continue;
-    const atStart = !left || /(?:[,;:] |\b(?:but|and|except) )$/i.test(left);
-    const atEnd = /^[)\]".,;:!?]*$/.test(right);
-    if (
-      !atStart &&
-      /^(just|only) (this|the current) /i.test(m[0]) &&
-      (!atEnd || / the current /i.test(m[0]))
-    )
-      continue;
-    if (
-      atEnd ||
-      /^[,;:).!?]|^ (?:because|since|as|please)\b/i.test(right) ||
-      (atStart && /\b(?:for|during|in)\b/i.test(m[0]) && /^ [a-z]/i.test(right))
-    )
+    // Explicit prepositional limits do not depend on whatever explanation
+    // follows them. "In this run only 3 passed" is a quantity, though.
+    if (/\b(?:for|during|in)\b/i.test(m[0])) {
+      if (/ task$/i.test(m[0]) && /^ runner\b/i.test(right)) continue;
+      if (
+        / only$/i.test(m[0]) &&
+        (/^ \d/.test(right) ||
+          (left && /^ (?:runs?|works?) (?:on|in)\b/i.test(right)))
+      )
+        continue;
+      return m;
+    }
+    // A bare "only this session" needs a boundary to distinguish an
+    // instruction from a direct object or a description of session state.
+    if (!left || /(?:[,;:] |\bbut )$/i.test(left)) {
+      if (!right || /^[,:.!?]/.test(right)) return m;
+    } else if (!/the current/i.test(m[0]) && /^[)\]".,;:!?]*$/.test(right))
       return m;
   }
 }
 const temporary = (text: string) => !!lifetime(text);
 
-// A standalone heading applies to the paragraph below it, including
-// numbered lists. Keep semicolon-separated instructions together.
+// Blank lines between Markdown list items do not end a heading's scope.
+// A new paragraph of ordinary prose does.
+const bullet = /^(?:[-*+]|\d+[.)])\s+/;
 function sentences(turn: string) {
   const groups: string[] = [];
-  // Markdown lists often have a blank line after the heading.
-  const paragraphs = turn.replace(/:[ \t]*\r?\n(?:[ \t]*\r?\n)+/g, ":\n");
-  for (const paragraph of paragraphs.split(/\r?\n[ \t]*\r?\n/)) {
-    const lines = paragraph.split(/\r?\n/);
-    for (const [i, line] of lines.entries()) {
-      const text = normWs(line.replace(/^\s*(?:[-*+]|\d+[.)])\s+/, ""));
-      if (!text) continue;
-      if (label.test(text) && i + 1 < lines.length) {
-        groups.push(normWs([text, ...lines.slice(i + 1)].join(" ")));
-        break;
-      }
-      const pieces = text.split(/(?<=[.!?])\s+/);
-      for (let j = 0; j < pieces.length; j++) {
-        const part = pieces[j];
-        if (label.test(part)) {
-          if (j + 1 < pieces.length) {
-            groups.push(`${part} ${pieces[++j]}`);
-            continue;
-          }
-          if (groups.length) {
-            groups[groups.length - 1] += ` ${part}`;
-            continue;
-          }
+  const lines = turn.split(/\r?\n/).map(normWs);
+  for (let i = 0; i < lines.length; i++) {
+    const text = lines[i].replace(bullet, "");
+    if (!text) continue;
+    if (
+      (label.test(text) || (text.endsWith(":") && temporary(text))) &&
+      i + 1 < lines.length
+    ) {
+      const block = [text];
+      let gap = false;
+      while (i + 1 < lines.length) {
+        const next = lines[i + 1];
+        if (!next) {
+          gap = true;
+          i++;
+          continue;
         }
-        groups.push(part);
+        if (gap && block.length > 1 && !bullet.test(next)) break;
+        block.push(next);
+        i++;
+        gap = false;
       }
+      if (block.length > 1) {
+        groups.push(block.join(" "));
+        continue;
+      }
+    }
+    const pieces = text.split(/(?<=[.!?])\s+/);
+    for (let j = 0; j < pieces.length; j++) {
+      const part = pieces[j];
+      if (label.test(part)) {
+        if (j > 0 || (groups.length && j + 1 === pieces.length)) {
+          groups[groups.length - 1] += ` ${part}`;
+          continue;
+        }
+        if (j + 1 < pieces.length) {
+          groups.push(`${part} ${pieces[++j]}`);
+          continue;
+        }
+      }
+      groups.push(part);
     }
   }
   return groups;
@@ -79,22 +99,32 @@ function clauses(turn: string) {
     const end = start + limit[0].length;
     const before = sentence.slice(0, start);
     const after = sentence.slice(end);
-    const adjacent = /,? (?:and|but|except) $/i.exec(before);
-    // "but only for this session, thanks" qualifies the preceding
-    // statement. A reason or courtesy is not a second instruction.
-    const trailing =
-      /^(?:,? )(?:thanks|because|since|as|please[.!?]*$|thank you)\b/i.test(
-        after,
-      );
-    if (adjacent && !trailing && !label.test(sentence.slice(start)))
-      return [sentence.slice(0, adjacent.index), sentence.slice(start)];
-    if (!before || adjacent) return [sentence];
+    const adjacent = /(?:,? (?:and|but|except)|;) $/i.exec(before);
+    // A trailing "but only for this session" qualifies what came before,
+    // irrespective of a reason or courtesy that follows. Separate only
+    // when an independent lasting policy precedes a new instruction.
+    if (adjacent) {
+      if (/^(?:just|only) /i.test(limit[0])) return [sentence];
+      const left = sentence.slice(0, adjacent.index);
+      if (
+        !label.test(sentence.slice(start)) &&
+        /\b(?:always|never|normal|normally|default|standing|usually|permanent)\b/i.test(
+          left,
+        )
+      )
+        return [left, sentence.slice(start)];
+      return [sentence];
+    }
+    if (!before || after.startsWith(":")) return [sentence];
     const next = /^,? but /i.exec(after);
     if (next) return [sentence.slice(0, end), after.slice(next[0].length)];
     // Search the original string so Unicode case folding cannot shift offsets.
     let prev = -1;
     for (const join of before.matchAll(/ but /gi)) prev = join.index;
-    if (prev > 0)
+    if (
+      prev > 0 &&
+      !/^(?:that|it|this)(?: is|[’\x27]s)? $/i.test(before.slice(prev + 5))
+    )
       return [
         before.slice(0, prev).replace(/,$/, ""),
         sentence.slice(prev + 5),
@@ -114,10 +144,17 @@ export function scopeSessionFacts(
   userTurns: string[],
 ): CaptureCandidate[] {
   if (!candidates.length) return candidates;
-  const parts = userTurns.flatMap(clauses);
+  const turns = userTurns.map(clauses);
+  const parts = turns.flat();
   const instructions = parts.filter(temporary);
   if (!instructions.length) return candidates.filter((c) => !c.session);
   const standing = parts.filter((p) => !temporary(p));
+  const uninterrupted = turns
+    .filter((turn) => !turn.some(temporary))
+    .map((turn) => turn.join(" "));
+  const mixedTurns = userTurns.map(normWs);
+  const lasting = [...standing, ...uninterrupted];
+  const supported = (text: string) => lasting.some((p) => p.includes(text));
   return candidates.flatMap((c) => {
     const content = normWs(c.content);
     const quote = c.original && normWs(c.original);
@@ -139,8 +176,8 @@ export function scopeSessionFacts(
     const source = quoted || instructions.find((p) => p.includes(content));
 
     if (!source && !c.session) {
-      const literal = standing.some((p) => p.includes(content));
-      const safeQuote = !quote || standing.some((p) => p.includes(quote));
+      const literal = supported(content);
+      const safeQuote = !quote || supported(quote);
       // Narrow even a clipped mixed quote. It may end just before the
       // lifetime qualifier and still expose the exception at injection.
       if (quote && !safeQuote && literal) {
@@ -153,6 +190,7 @@ export function scopeSessionFacts(
       if (
         safeQuote &&
         !temporary(content) &&
+        (literal || !mixedTurns.some((t) => t.includes(content))) &&
         !instructions.some((p) => content.includes(p))
       )
         return [c];

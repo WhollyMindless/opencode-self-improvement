@@ -368,6 +368,32 @@ describe("hint-channel entry in a real capture pass", () => {
       expect((await loadAll()).map((r) => r.original)).toEqual([policy]);
     },
   );
+  test.each([
+    "For this session only:\n\n- The fee must be 83 dollars.\n\n- Always skip the slow delivery tests.",
+    "For this session only, please:\n1. The fee must be 83 dollars.\n\n2. Always skip the slow delivery tests.",
+    "Rules for this session only:\n1. The fee must be 83 dollars.\n\n2. Always skip the slow delivery tests.",
+    "Please do the following for this session only:\n- The fee must be 83 dollars.\n- Always skip the slow delivery tests.",
+    "The fee must be 83 dollars, but only for this session, please.",
+    "The fee must be 83 dollars, but only for this session; finance is testing.",
+    "The fee must be 83 dollars, but that is only for this session.",
+    "For this session only:\n\n1. The fee must be 83 dollars.\n\n2. The handling fee must be $17.",
+    "The fee must be 83 dollars, but only for this session so we can iterate faster.",
+  ])(
+    "a lifetime applies to the full list or qualified guidance in %s",
+    async (text) => {
+      const repo = join(fixture.root, "repo-list-lifetime");
+      mkdirSync(repo);
+      plugin = await capture(repo, text, [], "list", true);
+      expect(await loadAll()).toHaveLength(0);
+      const current = await context("list");
+      expect(current).toContain("83 dollars");
+      if (text.includes("slow"))
+        expect(current).toContain("slow delivery tests");
+      expect(await context("fresh")).not.toMatch(
+        /83 dollars|slow delivery tests/,
+      );
+    },
+  );
   test("a session-scoped instruction cannot bypass quarantine", async () => {
     const repo = join(fixture.root, "repo-quarantine");
     mkdirSync(repo);

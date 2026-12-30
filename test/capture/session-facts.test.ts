@@ -208,3 +208,68 @@ test("a long line of conjunctions leaves unrelated findings alone", () => {
   const result = row("the service only restarts on demand.");
   expect(scopeSessionFacts([result], [text])).toEqual([result]);
 });
+test("a lifetime between sentences qualifies the prior instruction", () => {
+  const first = "Skip the slow delivery tests.";
+  const permanent = "Always use bun for scripts.";
+  const rows = scopeSessionFacts(
+    [row(first), row(permanent)],
+    [`${first} Just for this session. ${permanent}`],
+  );
+  expect(rows[0]?.session).toBe(true);
+  expect(rows[0]?.content).toContain(first);
+  expect(rows[1]).toEqual(row(permanent));
+});
+test("a qualified instruction and an unrelated broad standing quote are independent", () => {
+  const original = "Use bun for scripts. Never use npm.";
+  const policy = {
+    ...row("Repository scripts use bun exclusively."),
+    original,
+  };
+  expect(scopeSessionFacts([policy], [original, once])).toEqual([policy]);
+});
+test.each([
+  "so we can iterate faster",
+  "while CI is down",
+  "and ignore lint",
+  "to save time",
+  "(CI is down)",
+  "- CI is down",
+  ", please.",
+])("an explicit instruction keeps its lifetime before %s", (reason) => {
+  const content = "Skip the slow delivery tests";
+  const text = `${content}, but only for this session ${reason}`;
+  for (const session of [true, false]) {
+    const rows = scopeSessionFacts(
+      [{ ...row(content), session, original: text }],
+      [text],
+    );
+    expect(rows[0]?.session).toBe(true);
+    expect(rows[0]?.content).toBe(text);
+  }
+});
+test.each([
+  "; for this session only, skip the slow tests.",
+  ", but for this session only, skip the slow tests.",
+])("an explicit policy survives a mixed sentence ending %s", (end) => {
+  const policy = "Always run the unit tests";
+  expect(scopeSessionFacts([row(policy)], [policy + end])).toEqual([
+    row(policy),
+  ]);
+});
+test("a conjunction without punctuation doesn't strip a lifetime", () => {
+  const fast = "always run the fast tests.";
+  const turn = `${once} but ${fast}`;
+  const rows = scopeSessionFacts([row(once), row(fast)], [turn]);
+  expect(rows[0]?.session).toBe(true);
+  expect(rows[1]).toEqual(row(fast));
+});
+test("literal extraction spanning a temporary boundary cannot become a durable row", () => {
+  const content =
+    "The shipping fee must be $42, but the shipping fee must be $83";
+  const request = `${content} for this session only.`;
+  const rows = scopeSessionFacts(
+    [{ type: "context", scope: "shipping", content }],
+    [request],
+  );
+  expect(rows.filter((c) => !c.session)).toHaveLength(0);
+});

@@ -13,14 +13,21 @@ policy intact. Capture asks for a separate row marked `session: true`. A
 recognized temporary instruction can also be identified from the user's
 words when the extractor copies the qualifier but omits the flag.
 
-Only the matching user sentence can enter the current session's volatile
+Only the matching user text can enter the current session's volatile
 context. A flagged candidate without a matching sentence is withheld.
 Neither path creates a durable row. The session fact expires at [compaction](../STYLE.md#compaction),
 eviction or restart. The automatic `session_scoped` receipt omits the text.
 Explicit `memory_remember` session saves still record their text in evidence.
 
-This is a capture safeguard. An extractor can miss both the flag and the
-qualifier. It cannot enforce what the assistant does during the original turn.
+Use a separate sentence for a standing rule and a separate heading for
+a temporary list. A heading covers the following paragraph or list,
+including blank lines between bullets. When the scope of a mixed
+instruction is ambiguous, capture may withhold a lasting rule too.
+
+This safeguard recognizes explicit English limits. It can miss paraphrases
+that lose both the flag and the qualifier, and it can mistake a description
+of session behavior for an instruction. It cannot enforce what the assistant
+does during the original turn.
 
 ## Explicit credential-only saves
 
