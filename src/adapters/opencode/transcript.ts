@@ -41,6 +41,7 @@ export function withoutAttachedFiles(text: string): string {
 /** Decode recorded and legacy OpenCode shapes without collapsing cursor positions. */
 export function decodeTranscript(raw: unknown): CaptureTranscript | undefined {
   if (!Array.isArray(raw)) return undefined;
+  let seenCheckpoint = false;
   let afterCheckpoint = false;
   let renderedCheckpoint = false;
   return Array.from(raw, (msg): CaptureMessage => {
@@ -51,6 +52,7 @@ export function decodeTranscript(raw: unknown): CaptureTranscript | undefined {
         ? (m.info as Record<string, unknown>)
         : undefined;
     if (m.type === "compaction") {
+      seenCheckpoint = true;
       afterCheckpoint = true;
       // OpenCode can restore verbatim text or replay a provider window
       // outside the public transcript. Treat both SDK layouts as opaque.
@@ -67,6 +69,12 @@ export function decodeTranscript(raw: unknown): CaptureTranscript | undefined {
         ? { text: "", hiddenHistory: true }
         : { text: "" };
     }
+    // Session generation can replay delayed shell output as user text
+    // even after compaction removed the request that started the job.
+    if (m.type === "synthetic")
+      return seenCheckpoint || renderedCheckpoint
+        ? { text: "", hiddenHistory: true }
+        : { text: "" };
     const role = roleOf(m, info);
     let text = "";
     let hadPrivatePart = false;

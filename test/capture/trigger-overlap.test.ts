@@ -929,6 +929,23 @@ for (const [route, options, fullHistory] of [
           expect(f.boundedInputs.at(-1)).not.toContain("slow delivery tests");
         }
       }
+      // A completion can arrive after the host has replaced the original
+      // request. Session generation would see the notice as user prose.
+      const completion = {
+        type: "synthetic",
+        text: "Background task finished.\nOutput:\nThe shipping fee must be $83.",
+      };
+      f.setMessages([summaryOnly, extra, completion]);
+      await f.tick();
+      if (fullHistory) {
+        expect(f.prompts).toEqual([]);
+        expect(
+          ev(readEvidenceLog(), "auto_capture_skipped").at(-1)?.reason,
+        ).toBe("hidden_history");
+      } else {
+        expect(f.boundedInputs.at(-1)).toContain("Another requirement");
+        expect(f.boundedInputs.at(-1)).not.toContain("shipping fee");
+      }
       f.setMessages([summaryOnly, extra]);
       await f.tick();
       expect(f.prompts.at(-1)).toBe(

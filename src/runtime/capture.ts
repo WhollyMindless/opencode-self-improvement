@@ -64,7 +64,7 @@ import {
   sessionFact,
   sessionInstructions,
 } from "../capture/session-facts.ts";
-import { captureCalls, touchedFiles } from "../capture/triggers.ts";
+import { observeSessionMarker, touchedFiles } from "../capture/triggers.ts";
 import { materializePremiseCertificate } from "../capture/checked.ts";
 import {
   findGuidedQuotes,
@@ -860,22 +860,40 @@ export function configureAutoCapture(
             if (msgs !== before) transcript = flattenTranscript(msgs);
           }
         }
-        // Compaction hook messages include rendered shell and synthetic
-        // rows. Compare session.context with itself across generation.
+        // OpenCode renders background output as user messages at compaction.
+        // In a scoped session, only trust unmarked requests also present as
+        // actual user messages in the structured history. Never add new turns
+        // to a frozen seed, even if the live session has moved on.
+        const users = (ms: CaptureTranscript | undefined) =>
+          ms?.filter((t) => t.role === "user").map((t) => t.text.trim());
+        const hasMarker = (ms: CaptureTranscript | undefined) =>
+          !!ms?.some((t) => t.role === "user" && sessionMarker.test(t.text));
+        const markerVisible = hasMarker(readMsgs);
+        const scoped = observeSessionMarker(currentLedger, markerVisible);
+        const checkSeed =
+          seedOrder !== undefined &&
+          (scoped || seededMsgs?.some((t) => t.hiddenHistory));
         const sessionBacked = host.mayUseSessionHistory?.(model);
         const history =
-          sessionBacked && seedOrder !== undefined
+          seedOrder !== undefined && (sessionBacked || checkSeed)
             ? await pass.request.run(() => readTranscript(sid))
             : readMsgs;
         if (bindingChanged()) return;
-        const hasMarker = (ms: CaptureTranscript | undefined) =>
-          !!ms?.some((t) => t.role === "user" && sessionMarker.test(t.text));
-        const historyMarked = hasMarker(history);
-        const calls = captureCalls(
-          currentLedger,
-          snapshot,
-          historyMarked || (history !== readMsgs && hasMarker(readMsgs)),
-        );
+        const historyMarked =
+          history === readMsgs ? markerVisible : hasMarker(history);
+        const omitTools = observeSessionMarker(currentLedger, historyMarked);
+        if (seedOrder !== undefined && (checkSeed || omitTools)) {
+          const confirmed = new Set(users(history));
+          msgs = seededMsgs?.map((t) =>
+            t.role === "user" &&
+            !sessionMarker.test(t.text) &&
+            !confirmed.has(t.text.trim())
+              ? { text: "" }
+              : t,
+          );
+          transcript = flattenTranscript(msgs);
+        }
+        const calls = omitTools ? [] : snapshot;
         const ledger = { ...currentLedger, calls, callsTotal, turns };
         if (captureOnSignal) {
           let verdict = captureSignalSince(
@@ -946,8 +964,6 @@ export function configureAutoCapture(
         // A session-backed request can see more than the delta or the
         // recent-turn cap. Inspect the original transcript for that route
         // without replaying old marked messages into volatile context.
-        const users = (ms: CaptureTranscript | undefined) =>
-          ms?.filter((t) => t.role === "user").map((t) => t.text.trim());
         const expected = sessionBacked ? users(history) : undefined;
         const hidden =
           sessionBacked && (!history || history.some((t) => t.hiddenHistory));

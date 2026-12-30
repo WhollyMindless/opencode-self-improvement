@@ -48,6 +48,12 @@ user text part before joining them. A marked part excludes the whole
 message. After a rendered checkpoint, even background notices can look
 like user messages. Capture omits all later assistant replies in that
 rendered batch. A structured transcript can resume at the next user turn.
+When a marker has been observed or the batch contains hidden history,
+capture checks unmarked requests against the live user messages before
+using them. This prevents a background command's output from becoming
+a user rule. A changed or missing message can also be lost. A background
+notice after a checkpoint blocks full-history extraction while the notice
+is present. Bounded extraction can still use the confirmed user messages.
 
 Tool results can arrive after another [prompt](../STYLE.md#prompt) is
 queued. The host does not identify which message started each tool.

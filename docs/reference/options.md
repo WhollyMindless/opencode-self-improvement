@@ -69,6 +69,9 @@ user messages during a full-history call discard the result. Unrelated
 discoveries can be delayed or lost. Bounded capture also omits replies
 after a checkpoint until the next user message, or for the rest of the
 batch if the host has rendered the checkpoint as conversation text.
+A background notice after a checkpoint also blocks full-history extraction.
+During compaction, a message that cannot be confirmed as yours can be
+omitted to keep background output out of saved rules.
 Once the marker is seen, automatic capture stops using that session's
 in-memory tool history, including later results. A queued message can
 otherwise make an earlier tool result look like it belongs to a new turn.

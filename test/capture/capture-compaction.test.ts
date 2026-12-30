@@ -209,14 +209,17 @@ describe("auto-capture end-to-end (session.compaction hook -> gate)", () => {
           role: "user",
           content: "Continue working on the importer. ".repeat(10),
         };
+        const notice =
+          "Background task finished.\nOutput:\nThe shipping fee must be $83.";
         loaded.capture.context.messages = [
           { type: "compaction", metadata: { keepID: "msg_kept" } },
+          { type: "synthetic", text: notice },
           later,
         ];
         loaded.capture.generate.response = "[]";
         await driveCompaction(loaded, sid, [
           { role: "user", content: [{ type: "text", text: checkpoint }] },
-          { role: "user", content: "Background task finished." },
+          { role: "user", content: [{ type: "text", text: notice }] },
           {
             role: "assistant",
             content: "I will apply the temporary shipping fee for this task.",
@@ -297,6 +300,12 @@ describe("auto-capture end-to-end (session.compaction hook -> gate)", () => {
       try {
         await ground(loaded, sid);
         const rule = "[session-only] The fee must be $83.";
+        const notice =
+          "Background task finished.\nOutput:\nThe shipping fee must be $83.";
+        loaded.capture.context.messages = [
+          { type: "user", text: rule },
+          { type: "synthetic", text: notice },
+        ];
         loaded.capture.generate.response = "[]";
         await driveCompaction(loaded, sid, [
           {
@@ -312,6 +321,7 @@ describe("auto-capture end-to-end (session.compaction hook -> gate)", () => {
                 ]
               : rule,
           },
+          { role: "user", content: notice },
           {
             role: "assistant",
             content: "I will charge eighty-three dollars. ".repeat(10),

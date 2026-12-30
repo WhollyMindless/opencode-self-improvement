@@ -148,13 +148,9 @@ export const MAX_WRITE_EVIDENCE_REFS = RECENT_EVIDENCE_CALLS + 1 + 3 + 2;
 // but never mine its tool results for automatic capture.
 const markedLedgers = new WeakSet<SessionState>();
 
-export function captureCalls(
-  s: SessionState,
-  calls: ToolResult[],
-  markerVisible: boolean,
-) {
+export function observeSessionMarker(s: SessionState, markerVisible: boolean) {
   if (markerVisible) markedLedgers.add(s);
-  return markedLedgers.has(s) ? [] : calls;
+  return markedLedgers.has(s);
 }
 
 function trackCall(s: SessionState, rec: ToolResult): void {
