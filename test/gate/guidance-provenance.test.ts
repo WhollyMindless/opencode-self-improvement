@@ -51,7 +51,7 @@ describe("capture provenance reservation", () => {
       type: "context",
       scope: "pricing",
       content:
-        "The sales tax rate is 8.25 percent, applied after discounts and rounded to cents.",
+        "The tax rate is 8.25 percent. Apply it after discounts and round to cents.",
       tags: ["pricing", "user-guided", "other,user-guided", "restatable"],
       ref: "TAX_RATE",
       claim: "0.0825",

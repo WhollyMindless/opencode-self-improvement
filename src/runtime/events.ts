@@ -373,7 +373,7 @@ export async function registerHooks(
         // A split host already supplied context before summarization. Completion
         // must neither deliver an anchor too late nor start a second capture.
         if (event.phase === "complete") return;
-        const anchor = await compactionAnchor(12, sid);
+        const anchor = await compactionAnchor(12, sid, contradictionSurface);
         if (anchor) event.appendSystem?.(anchor);
         // Fire-and-forget: a capture model call must never delay the compaction
         // the user is waiting for, and failures stay inside the guarded path.
