@@ -890,7 +890,8 @@ export async function runWriteGate(
       (m) =>
         m.ts === ctx.supersedesTs &&
         !m.superseded_by &&
-        m.tags?.includes(CODE_CHECKED_TAG) &&
+        // Viewer restore retains the certificate but omits the display tag.
+        (m.verify !== undefined || m.tags?.includes(CODE_CHECKED_TAG)) &&
         (m.repo ?? "global") === destination &&
         exactPred(m),
     );

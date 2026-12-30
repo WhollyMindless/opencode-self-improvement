@@ -8,6 +8,7 @@ import {
 } from "../../src/identity/repokey.ts";
 import { resetCaptureCooldowns, resetSessionModels } from "../../src/index.ts";
 import { appendMemory } from "../../src/store/files/append.ts";
+import { deletionFields } from "../../src/store/files/deletions.ts";
 import { loadAll } from "../../src/store/files/load.ts";
 import { markSuperseded } from "../../src/store/files/supersede.ts";
 import type { Memory } from "../../src/store/model/memory.ts";
@@ -210,10 +211,15 @@ describe("active-ID correction and reversal", () => {
     return original;
   }
 
-  for (const twin of ["drift", "drift with user-stated", "active unverified"]) {
-    test(`an older ${twin} twin cannot hide an exact restatement of the verified target`, async () => {
+  for (const [scenario, activeTwin] of [
+    ["retired twin", false],
+    ["user-stated target after retired twin", false],
+    ["active unchecked twin", true],
+    ["restored target after active unchecked twin", true],
+  ] as const) {
+    test(`an exact restatement preserves the verified target: ${scenario}`, async () => {
       const original = await captureChecked();
-      if (twin === "active unverified") {
+      if (activeTwin) {
         await appendMemory({
           ...original,
           tags: ["auto-capture"],
@@ -221,26 +227,26 @@ describe("active-ID correction and reversal", () => {
           sessionID: sid,
         });
       }
-      const live = await appendMemory({
-        ...original,
-        tags:
-          twin === "drift with user-stated"
-            ? [...(original.tags ?? []), "user-stated"]
-            : original.tags,
-        sessionID: sid,
-      });
+      let tags = original.tags;
+      if (scenario === "user-stated target after retired twin")
+        tags = [...(original.tags ?? []), "user-stated"];
+      if (scenario === "restored target after active unchecked twin") {
+        const audit = deletionFields(original);
+        expect(audit.verify).toBe(original.verify);
+        tags = audit.tags?.split(",");
+        expect(tags).toEqual(["auto-capture"]);
+      }
+      const live = await appendMemory({ ...original, tags, sessionID: sid });
       expect(
         await markSuperseded(original.ts, {
           superseded_by: live,
-          reason: twin === "active unverified" ? "update" : "drift",
+          reason: activeTwin ? "update" : "drift",
         }),
       ).toBe(true);
       const before = await rows();
       expect(before.at(-1)?.ts).toBe(live);
       expect(before.at(-1)?.verify).toBe(original.verify);
-      expect(before.filter(isActive)).toHaveLength(
-        twin === "active unverified" ? 2 : 1,
-      );
+      expect(before.filter(isActive)).toHaveLength(activeTwin ? 2 : 1);
       const result = await plugin.tools.memory_update.execute(
         { type, scope, query: live, content: original.content },
         ctx(sid),
