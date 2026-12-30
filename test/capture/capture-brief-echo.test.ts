@@ -34,6 +34,7 @@ async function capture(
   sid: string,
   captureGuidedRules = false,
   followUp = "Yes. Make the change and re-run the test until it passes.",
+  engaged = true,
 ): Promise<Awaited<ReturnType<typeof loadPlugin>>> {
   const loaded = await loadPlugin(repo, {
     autoCapture: true,
@@ -54,6 +55,7 @@ async function capture(
       "bun test v1.4.3\n(pass) total > applies the declared rate\n 1 pass\n 0 fail\n",
     ],
   ] as const) {
+    if (!engaged) break;
     await loaded["tool.execute.after"](
       { tool, sessionID: sid, callID: call, args },
       { output, metadata: {} },
@@ -200,6 +202,66 @@ describe("hint-channel entry in a real capture pass", () => {
     expect(await loadAll()).toHaveLength(0);
     expect(await context("guided-session")).toContain("83 dollars");
     expect(await context("elsewhere")).not.toContain("83 dollars");
+  });
+
+  test.each([`${standing} ${temporary}`, `${temporary} ${standing}`])(
+    "a broad quote cannot deliver a temporary rule to a fresh session in %s",
+    async (text) => {
+      const repo = join(fixture.root, "repo-broad");
+      mkdirSync(repo);
+      plugin = await capture(
+        repo,
+        text,
+        [{ ...exception, content: standing, original: text }, exception],
+        "broad",
+      );
+      const rows = await loadAll();
+      expect(rows).toHaveLength(1);
+      expect(rows[0]?.original).toBe(standing);
+      const fresh = await context("fresh");
+      expect(fresh).toContain(standing);
+      expect(fresh).not.toContain("TEAL");
+    },
+  );
+
+  test.each([
+    "For this session only, skip the slow delivery tests.",
+    "For this session only, use src/teal.test.ts for the rehearsal.",
+  ])(
+    "a verified one-off needs no tool call or existing file in %s",
+    async (text) => {
+      const repo = join(fixture.root, "repo-no-tools");
+      mkdirSync(repo);
+      plugin = await capture(
+        repo,
+        text,
+        [{ ...exception, content: text, original: text, session: true }],
+        "no-tools",
+        false,
+        undefined,
+        false,
+      );
+      expect(await loadAll()).toHaveLength(0);
+      expect(await context("no-tools")).toContain(text);
+      expect(await context("fresh")).not.toContain(text);
+      expect(JSON.stringify(readEvidenceLog())).not.toContain("teal.test.ts");
+    },
+  );
+
+  test.each([
+    "The normal shipping fee must be $42, but for this session only the shipping fee must be $83.",
+    "- The normal shipping fee must be $42\n- For this session only the shipping fee must be $83.",
+  ])("guided fallback handles mixed instructions in %s", async (text) => {
+    const repo = join(fixture.root, "repo-mixed");
+    mkdirSync(repo);
+    plugin = await capture(repo, text, [], "mixed", true);
+    const rows = await loadAll();
+    expect(rows).toHaveLength(1);
+    expect(rows[0]?.content).toContain("$42");
+    expect(await context("mixed")).toContain("$83");
+    const fresh = await context("fresh");
+    expect(fresh).toContain("$42");
+    expect(fresh).not.toContain("$83");
   });
 
   test("a session-scoped instruction cannot bypass quarantine", async () => {

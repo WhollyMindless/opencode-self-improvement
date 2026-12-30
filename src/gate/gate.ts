@@ -627,8 +627,11 @@ export async function runWriteGate(
   const tree = memoTree(ctx.liveRoot);
 
   // ---- GATE-1: canonical graph correct ------------------------------------
+  // A verified one-off directs work, it does not describe the tree.
+  // Keep its references out of graph and stale-scan evidence.
+  const oneOff = candidate.session && ctx.automaticSessionFact;
   const g1 = await gate1({
-    content: candidate.content,
+    content: oneOff ? "" : candidate.content,
     scope: candidate.scope,
     liveRoot: ctx.liveRoot,
     scopeMemories: scopeMems,
@@ -666,7 +669,7 @@ export async function runWriteGate(
   // inferred write may not bury what the user stated.
   const statedCandidate = candidate.tags?.includes(USER_STATED_TAG) === true;
   const guidedCandidate = candidate.tags?.includes(USER_GUIDED_TAG) === true;
-  const delta = deltaTokens(candidate, g1.drift);
+  const delta = oneOff ? [] : deltaTokens(candidate, g1.drift);
   const stale: StaleRef[] = [];
   for (const m of scopeMems) {
     const s = await staleRefFor(m, ctx.liveRoot, tree);

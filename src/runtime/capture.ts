@@ -58,7 +58,10 @@ import {
   parseCandidatesDecoded,
   parseModelRef,
 } from "../capture/candidates.ts";
-import { scopeSessionFacts } from "../capture/session-facts.ts";
+import {
+  scopeSessionFacts,
+  splitSessionInstructions,
+} from "../capture/session-facts.ts";
 import { touchedFiles } from "../capture/triggers.ts";
 import { materializePremiseCertificate } from "../capture/checked.ts";
 import {
@@ -1199,6 +1202,9 @@ export function configureAutoCapture(
         // quote. An assistant can quote a line beginning with `user:`, so
         // matching that prefix in rendered text cannot prove authorship.
         const ruleUserText = redactSecrets(userTurns);
+        const requests = turnsInWindow
+          .filter((t) => t.role === "user")
+          .map((t) => redactSecrets(t.text));
         if (guidedRules) {
           if (!ruleUserText.trim()) {
             // No user turn in what was mined (a seeded transcript with no message
@@ -1236,7 +1242,9 @@ export function configureAutoCapture(
               captureGate.evidenceContext,
             );
           } else {
-            const quotes = findGuidedQuotes(ruleUserText);
+            const quotes = findGuidedQuotes(
+              requests.map(splitSessionInstructions).join("\n"),
+            );
             const checked = validateGuidedQuotes(candidates, ruleUserText);
             candidates = mergeGuidedCandidates(quotes, checked.kept);
             await recordBestEffort(
@@ -1273,12 +1281,7 @@ export function configureAutoCapture(
           }
         }
         const proposed = candidates.length;
-        candidates = scopeSessionFacts(
-          candidates,
-          turnsInWindow
-            .filter((t) => t.role === "user")
-            .map((t) => redactSecrets(t.text)),
-        );
+        candidates = scopeSessionFacts(candidates, requests);
         // A compaction pass mines the old transcript, even when the host
         // already discarded that epoch. Never reseed its temporary facts.
         if (trigger === "compaction")

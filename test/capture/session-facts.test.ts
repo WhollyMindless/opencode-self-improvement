@@ -27,6 +27,7 @@ test.each([
   "Use bun for all tasks, not only for this session.",
   "This policy is not for this session only.",
   "This policy isn't for this session only.",
+  "This command is used only in this task runner.",
   "This session only failed because the cache was empty.",
   "The tests for this session only run on Linux.",
 ])("ordinary language keeps the existing candidate in %s", (turn) => {
@@ -54,6 +55,7 @@ test("an unrelated turn cannot inherit a lifetime from the last user", () => {
 });
 
 test.each([
+  "Skip the slow delivery tests, only this session.",
   "Just for this session, skip the slow delivery tests.",
   "Skip the slow delivery tests, but only for this session.",
   "For this session only skip the slow delivery tests.",
@@ -67,6 +69,32 @@ test.each([`${once}. ${standing}.`, `${standing}. ${once}.`])(
   "a broad quote cannot swallow a standing rule in %s",
   (turn) => {
     const rule = { ...row(standing), original: turn };
-    expect(scopeSessionFacts([rule], [turn])).toEqual([rule]);
+    expect(scopeSessionFacts([rule], [turn])).toEqual([row(standing)]);
   },
 );
+
+test.each([
+  "Skip the slow delivery tests this session only.",
+  "Skip the slow delivery tests in this session only.",
+  "During this session only, skip the slow delivery tests.",
+  "Skip the slow delivery tests for the current session only.",
+])(
+  "recover an explicit lifetime with or without the model flag in %s",
+  (text) => {
+    for (const session of [true, false]) {
+      const [fact] = scopeSessionFacts(
+        [{ ...row(text), content: "Skip the slow delivery tests", session }],
+        [text],
+      );
+      expect(fact?.session).toBe(true);
+      expect(fact?.content).toBe(text);
+    }
+  },
+);
+
+test.each([
+  `- ${standing}\n- ${once}`,
+  `${standing}, and for this session only, skip lint`,
+])("separate the permanent clause from the one-off in %s", (text) => {
+  expect(scopeSessionFacts([row(standing)], [text])).toEqual([row(standing)]);
+});
