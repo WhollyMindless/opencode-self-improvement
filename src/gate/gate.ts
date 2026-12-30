@@ -29,6 +29,7 @@ import {
 import { getCurrent, noteAuthored } from "../core/state.ts";
 import {
   AUTO_CAPTURE_TAG,
+  CODE_CHECKED_TAG,
   USER_GUIDED_TAG,
   USER_STATED_TAG,
 } from "../core/tags.ts";
@@ -151,6 +152,9 @@ export interface GateContext {
   // excludes it from rivalry: the update IS the sanctioned supersession, so it
   // must never be blocked as a conflict with the row it is about to supersede.
   supersedesTs?: string;
+  // memory_update compares the original tags for dedup, but a replacement
+  // cannot inherit the original certificate or its verdict.
+  dropCodeCheckOnAppend?: boolean;
   // Init can reuse a previous repair only when its metadata survived.
   isRetagTwin?: (row: Memory) => boolean;
   // Optional caller-owned ledger: GATE-2's drift/canonical
@@ -870,6 +874,12 @@ export async function runWriteGate(
   // session-scoped one stores no row and never protects anything.
   const statedDurable = statedCandidate && candidate.session !== true;
   let exact = exactPoll.find(exactPred);
+  // A retired drift match cannot collapse. Do not let it hide an exact
+  // restatement of the active row the caller named.
+  if (exact?.superseded_by && ctx.supersedesTs) {
+    exact =
+      exactPoll.find((m) => m.ts === ctx.supersedesTs && exactPred(m)) ?? exact;
+  }
   if (statedDurable && destination !== undefined && exact) {
     // Match duplicates in the write's own destination first: a twin in
     // another destination (a global row for a repo-local write, a repo row
@@ -1330,8 +1340,11 @@ export async function runWriteGate(
     candidate.repo === undefined && writeAt.ok
       ? { repo: writeAt.scope?.key ?? "global", repoPath: writeAt.scope?.path }
       : {};
+  const tags = ctx.dropCodeCheckOnAppend
+    ? candidate.tags?.filter((tag) => tag !== CODE_CHECKED_TAG)
+    : candidate.tags;
   const { ts, line } = await appendMemory(
-    { ...candidate, ...owner, sessionID: ctx.sessionID },
+    { ...candidate, ...owner, tags, sessionID: ctx.sessionID },
     { receipt: true },
   );
   // remember who made this row, so the writing session is not billed a

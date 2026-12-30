@@ -9,6 +9,7 @@ import {
 import { resetCaptureCooldowns, resetSessionModels } from "../../src/index.ts";
 import { appendMemory } from "../../src/store/files/append.ts";
 import { loadAll } from "../../src/store/files/load.ts";
+import { markSuperseded } from "../../src/store/files/supersede.ts";
 import type { Memory } from "../../src/store/model/memory.ts";
 import { isActive } from "../../src/store/model/predicates.ts";
 import { type LoadedPlugin, loadPlugin, withTempStore } from "../harness.ts";
@@ -209,6 +210,64 @@ describe("active-ID correction and reversal", () => {
     return original;
   }
 
+  test("a drift-retired twin cannot hide an exact restatement of its active successor", async () => {
+    const original = await captureChecked();
+    const live = await appendMemory({ ...original, sessionID: sid });
+    expect(
+      await markSuperseded(original.ts, {
+        superseded_by: live,
+        reason: "drift",
+      }),
+    ).toBe(true);
+    const before = await rows();
+    expect(before.map((row) => row.ts)).toEqual([original.ts, live]);
+    expect(before[1].verify).toBe(original.verify);
+    const result = await plugin.tools.memory_update.execute(
+      { type, scope, query: live, content: original.content },
+      ctx(sid),
+    );
+    expect(result.content).toContain("Duplicate ignored");
+    expect(await rows()).toEqual(before);
+  });
+
+  test("an existing verified survivor keeps its own verdict when duplicates fold", async () => {
+    const original = await captureChecked();
+    const other = await appendMemory({
+      ...original,
+      content: wording(52),
+      verify: undefined,
+      sessionID: sid,
+    });
+    const result = await plugin.tools.memory_update.execute(
+      { type, scope, query: other, content: original.content },
+      ctx(sid),
+    );
+    expect(result.content).toContain("was retired in its favor");
+    expect((await rows()).filter(isActive)).toEqual([original]);
+  });
+
+  test("retry can retire the original after an unverified replacement landed", async () => {
+    const original = await captureChecked();
+    const replacement = await appendMemory({
+      ...original,
+      content: wording(52),
+      tags: ["auto-capture"],
+      verify: undefined,
+      sessionID: sid,
+    });
+    const result = await plugin.tools.memory_update.execute(
+      { type, scope, query: original.ts, content: wording(52) },
+      ctx(sid),
+    );
+    expect(result.content).toContain("was retired in its favor");
+    const all = await rows();
+    expect(all).toHaveLength(2);
+    expect(all.filter(isActive).map((row) => row.ts)).toEqual([replacement]);
+    expect(all.find((row) => row.ts === original.ts)?.superseded_by).toBe(
+      replacement,
+    );
+  });
+
   test("an exact restatement keeps the certificate but a keyword edit replaces the row", async () => {
     const original = await captureChecked();
     const args = { type, scope, query: original.ts, content: original.content };
@@ -222,6 +281,9 @@ describe("active-ID correction and reversal", () => {
     expect(changed.content).toContain("Updated");
     const all = await rows();
     expect(all).toHaveLength(2);
+    expect(all.find((row) => row.ts === original.ts)?.verify).toBe(
+      original.verify,
+    );
     const active = all.filter(isActive);
     expect(active).toHaveLength(1);
     expect(active[0].kw).toEqual(["dispatch"]);

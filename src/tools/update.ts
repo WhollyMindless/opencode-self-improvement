@@ -45,7 +45,12 @@ function survivorDifferences(
     differs.push(
       `files [${(requested.files ?? []).join(", ") || "-"}] vs [${(survivor.files ?? []).join(", ") || "-"}]`,
     );
-  if (!sameStrList(requested.tags, survivor.tags))
+  // A retry may find a replacement appended without the original code
+  // check, or a pre-existing survivor with its own check.
+  const tags = survivor.tags?.includes(CODE_CHECKED_TAG)
+    ? requested.tags
+    : requested.tags?.filter((tag) => tag !== CODE_CHECKED_TAG);
+  if (!sameStrList(tags, survivor.tags))
     differs.push(
       `tags [${(requested.tags ?? []).join(", ") || "-"}] vs [${(survivor.tags ?? []).join(", ") || "-"}]`,
     );
@@ -254,18 +259,6 @@ export const register: ToolRegister = (editor, deps) => {
                 repo: target.repo ?? "global",
                 repoPath: target.repoPath,
               };
-              // An exact restatement needs the original tags to collapse.
-              // Any actual replacement, even a keyword-only edit, drops
-              // the certificate and must also drop its verdict.
-              if (
-                requested.tags?.includes(CODE_CHECKED_TAG) &&
-                (redactSecrets(args.content) !== target.content ||
-                  survivorDifferences(requested, target).length > 0)
-              ) {
-                requested.tags = requested.tags.filter(
-                  (tag) => tag !== CODE_CHECKED_TAG,
-                );
-              }
               const outcome = await runWriteGate(
                 {
                   type: args.type,
@@ -283,6 +276,7 @@ export const register: ToolRegister = (editor, deps) => {
                   ...updateGate,
                   reader,
                   supersedesTs: target.ts,
+                  dropCodeCheckOnAppend: true,
                   durable: gateDurable,
                 },
               );
