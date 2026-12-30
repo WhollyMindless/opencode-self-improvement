@@ -102,8 +102,10 @@ import {
   describeGateError,
   GLOBAL_SEAT_KEY,
   releaseSeatClaim,
+  type SeatClaim,
 } from "../capture/seat-gate.ts";
 import {
+  conversationTurns,
   flattenTranscript,
   splitTranscript,
   userTurnText,
@@ -476,9 +478,8 @@ export function configureAutoCapture(
         inProviderCall?: boolean;
         /** The seat claim this pass holds, once admitted through the
          * cross-process gate. Released in the finally below — on every exit
-         * path, including a throw, so a claim is never stranded on a pass
-         * that ended. */
-        seatClaim?: string;
+         * path, including a throw. A busy release can finish in the background. */
+        seatClaim?: SeatClaim;
         live?: LiveCapture;
         consumed?: LiveWindow;
       };
@@ -1010,7 +1011,7 @@ export function configureAutoCapture(
             // fire time, and refunding it would re-open event-loop churn.
             return;
           } else {
-            pass.seatClaim = admission.claimId;
+            pass.seatClaim = admission;
           }
           // Both continuing paths awaited inside the gate block — the wait
           // itself, or the fail-open rendering — and this is a new await
@@ -1032,11 +1033,28 @@ export function configureAutoCapture(
         const split = splitTranscript(msgs);
         const partitioned = split.work.length >= 200;
         const work = partitioned ? split.work : transcript;
-        const userProse = partitioned ? split.user : "";
+        // The structured user-only block marks each turn with "user:".
+        // Keep that boundary for numbers so 83 and 123 cannot become 83 123.
+        const numericText = redactSecrets(split.user);
+        const userProse = partitioned ? numericText : "";
         // The user's turns, decoded from the message array rather than read back
         // out of rendered text. Everything that vouches for "these
         // are the user's own words" goes through this.
         const userTurns = userTurnText(msgs);
+        // Attribution alone cannot authorize retirement. Require an explicit
+        // change announcement and a standalone closing assertion in the same
+        // user turn. Other wording keeps the usual overlap review.
+        const lastUser = conversationTurns(msgs).findLast(
+          (t) => t.role === "user",
+        );
+        const latestRequest = lastUser && normWs(lastUser.text);
+        const correction =
+          latestRequest &&
+          /^(?:this|the|our) (?:policy|rule|setting|value|requirement) (?:has )?changed\. /i.test(
+            latestRequest,
+          )
+            ? latestRequest.split(/(?<=[.!?])\s+/).at(-1)
+            : undefined;
         // Read known rows within the request deadline, before calling the model.
         const knownRows = await pass.request.run(() =>
           knownRowsFor(captureReader),
@@ -1074,7 +1092,7 @@ export function configureAutoCapture(
         const capturePrompt = buildCapturePrompt(
           redactSecrets(work).slice(-7000),
           captureMax,
-          redactSecrets(userProse).slice(-1500),
+          userProse.slice(-1500),
           knownRows,
           citable.failures,
           citable.findings,
@@ -1177,8 +1195,8 @@ export function configureAutoCapture(
         // Scan only structured user turns so assistant output cannot supply a
         // quote. An assistant can quote a line beginning with `user:`, so
         // matching that prefix in rendered text cannot prove authorship.
+        const ruleUserText = redactSecrets(userTurns);
         if (guidedRules) {
-          const ruleUserText = redactSecrets(userTurns);
           if (!ruleUserText.trim()) {
             // No user turn in what was mined (a seeded transcript with no message
             // array, or a session that has only said nothing). Fail closed: with
@@ -1242,7 +1260,7 @@ export function configureAutoCapture(
           // drops the field, never the row: the distilled prose still
           // deserved storage, it just cannot be vouched for as the user's
           // own words.
-          const quoteHay = redactSecrets(userTurns).replace(/\s+/g, " ");
+          const quoteHay = ruleUserText.replace(/\s+/g, " ");
           for (const c of candidates) {
             if (
               c.original !== undefined &&
@@ -1262,6 +1280,8 @@ export function configureAutoCapture(
         const echoes = withholdUngroundedGuidance(
           candidates,
           ledgerText(session(sid).calls),
+          ruleUserText,
+          numericText,
         );
         if (echoes)
           await recordBestEffort(
@@ -1364,7 +1384,12 @@ export function configureAutoCapture(
                   ...(c.guided ? [USER_GUIDED_TAG] : []),
                 ],
               }),
-              { ...captureGate, durable },
+              {
+                ...captureGate,
+                durable,
+                explicitCorrection:
+                  !!original && normWs(original) === correction,
+              },
             );
           } catch (err) {
             writeFailed = true;

@@ -161,7 +161,11 @@ describe("capture checks an inferred claim before storing it", () => {
     plugin = undefined;
   });
 
-  async function run(candidates: unknown[], sid: string): Promise<void> {
+  async function run(
+    candidates: unknown[],
+    sid: string,
+    correction = "",
+  ): Promise<void> {
     const repo = join(fixture.root, `repo-${sid}`);
     mkdirSync(join(repo, "src"), { recursive: true });
     writeFileSync(
@@ -185,6 +189,7 @@ describe("capture checks an inferred claim before storing it", () => {
       {
         role: "user",
         content:
+          correction +
           `Check the customs rating path and the filing output. The site VAT constant lives in src/config.ts as VAT_BPS. ` +
           `Confirm the kiosk order path has no tax class and write the declaration file, then run the suite.`.repeat(
             2,
@@ -277,28 +282,35 @@ describe("capture checks an inferred claim before storing it", () => {
     expect(formatMemory(stored[0]!)).toContain("[unverified]");
   });
 
-  test("a user-stated claim is never sent through the inferred-claim check", async () => {
-    // The user correcting a stale value is the case the check must NOT touch:
-    // the tree is the thing that may be wrong.
-    await run(
-      [
-        {
-          type: "context",
-          scope: "corrected",
-          content:
-            "VAT_BPS is wrong in the tree; the rate is 2475 basis points now.",
-          guided: true,
-        },
-      ],
-      "ses-guided",
-    );
-    expect(
-      readEvidenceLog().some((l) => l.ev === "auto_capture_contradiction"),
-    ).toBe(false);
-    expect(
-      (await loadAll()).filter((m) => m.scope === "corrected").length,
-    ).toBe(1);
-  });
+  test.each([
+    ["VAT_BPS must be 2475 basis points now. ", true],
+    ["", false],
+  ] as const)(
+    "only a user-stated correction bypasses the inferred-claim check (%s)",
+    async (correction, supported) => {
+      // The user correcting a stale value is the case the check must NOT touch:
+      // the tree is the thing that may be wrong.
+      await run(
+        [
+          {
+            type: "context",
+            scope: "corrected",
+            content:
+              "VAT_BPS is wrong in the tree; the rate is 2475 basis points now.",
+            guided: true,
+          },
+        ],
+        "ses-guided",
+        correction,
+      );
+      expect(
+        readEvidenceLog().some((l) => l.ev === "auto_capture_contradiction"),
+      ).toBe(!supported);
+      const rows = (await loadAll()).filter((m) => m.scope === "corrected");
+      expect(rows).toHaveLength(supported ? 1 : 0);
+      if (supported) expect(rows[0]?.tags).toContain("user-guided");
+    },
+  );
 
   test("the accepted cost: a row whose only near number is not the value is refused", async () => {
     // Named rather than hidden. The check compares every number within 48 chars

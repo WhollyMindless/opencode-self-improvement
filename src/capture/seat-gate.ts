@@ -371,7 +371,7 @@ function admitOnce(
   limit: number,
   ttlMs: number,
   now: number,
-): { admitted?: string; deferred?: number } {
+): SeatClaim | { deferred: number } {
   db.exec("BEGIN IMMEDIATE");
   try {
     db.prepare(
@@ -390,7 +390,7 @@ function admitOnce(
       "INSERT INTO capture_claims (claim_id, seat_key, holder_pid, acquired_at, expires_at) VALUES (?, ?, ?, ?, ?)",
     ).run(claimId, seatKey, process.pid, now, now + ttlMs);
     db.exec("COMMIT");
-    return { admitted: claimId };
+    return { outcome: "admitted", claimId, expiresAt: now + ttlMs };
   } catch (err) {
     try {
       db.exec("ROLLBACK");
@@ -430,9 +430,15 @@ export interface SeatGateAdmitOptions {
   onWaitStart?: (holders: number | undefined) => void;
 }
 
+export type SeatClaim = {
+  outcome: "admitted";
+  claimId: string;
+  expiresAt: number;
+};
+
 export type SeatAdmission =
   /** The claim was inserted: the caller holds the seat and must release. */
-  | { outcome: "admitted"; claimId: string }
+  | SeatClaim
   /** The wait budget ran out, or the request died: the pass defers. The
    * cursor is untouched — the window is mined at a later boundary. */
   | { outcome: "deferred" }
@@ -474,7 +480,7 @@ export async function admitCaptureSeat(
       // never fail open — an ungated pass under a held seat is the bound
       // violation the gate exists to prevent.
     }
-    let result: { admitted?: string; deferred?: number } | undefined;
+    let result: ReturnType<typeof admitOnce> | undefined;
     if (db !== undefined) {
       try {
         result = admitOnce(
@@ -491,10 +497,10 @@ export async function admitCaptureSeat(
         // it was.
       }
     }
-    if (result?.admitted !== undefined) {
-      return { outcome: "admitted", claimId: result.admitted };
+    if (result) {
+      if ("claimId" in result) return result;
+      holders = result.deferred;
     }
-    if (result?.deferred !== undefined) holders = result.deferred;
     if (!waited) {
       waited = true;
       opts.onWaitStart?.(holders);
@@ -506,27 +512,39 @@ export async function admitCaptureSeat(
   }
 }
 
-// The release's retry window: a lock met here is sibling passes' admission
-// traffic finishing its transactions — measured in the hundreds of
-// milliseconds under pressure on the Windows runner. The budget covers that
-// window with margin; the common no-lock path returns on the first attempt
-// and pays nothing. Bounded: after exhaustion the claim strands to its TTL,
-// the same recovery a crash gets, and the console names it.
+// Keep the foreground wait bounded even when another writer holds the lock.
 const RELEASE_RETRY_BUDGET_MS = 500;
 const RELEASE_RETRY_MAX_BACKOFF_MS = 200;
 
-/**
- * Release a claim: one delete by claim id, in the pass's finally. A lock met
- * here is retried within the bounded window above — a refused release on the
- * first attempt costs the seat a TTL window, so one retry pass covers the
- * pressure a sibling's transaction can put on the delete. Beyond that it is
- * best-effort by design: a claim that still cannot be released expires on
- * its own (the next admission reaps it), the same bound a crash gets, so it
- * is named on the console and never fatal. A process with no open connection
- * for the store does NOT open one to release: recreating the file would
- * resurrect a store root the caller may have removed during disposal.
- */
-export async function releaseSeatClaim(claimId: string): Promise<void> {
+function tryRelease(
+  db: DatabaseSync,
+  claimId: string,
+): "released" | "busy" | "failed" {
+  try {
+    db.prepare("DELETE FROM capture_claims WHERE claim_id = ?").run(claimId);
+  } catch (err) {
+    if (contention(err)) return "busy";
+    console.warn(
+      `[opencode-self-improvement] auto-capture seat claim release failed (ignored): ${safeErrorMessage(err)}`,
+    );
+    return "failed";
+  }
+  return "released";
+}
+
+// Retry only on the same live connection. A closed or evicted handle must
+// never reopen a removed store or follow a new connection at the same path.
+function retryRelease(dbPath: string, db: DatabaseSync, claim: SeatClaim) {
+  const retry = () => {
+    if (gateDbs.get(dbPath) !== db || Date.now() >= claim.expiresAt) return;
+    if (tryRelease(db, claim.claimId) === "busy") schedule();
+  };
+  const schedule = () => setTimeout(retry, MAX_BACKOFF_MS).unref();
+  schedule();
+}
+
+/** Release by claim id. Expiry remains the fallback after shutdown or a crash. */
+export async function releaseSeatClaim(claim: SeatClaim): Promise<void> {
   let dbPath: string;
   try {
     dbPath = gateDbPath();
@@ -545,27 +563,17 @@ export async function releaseSeatClaim(claimId: string): Promise<void> {
   }
   const started = Date.now();
   let backoff = MIN_BACKOFF_MS;
-  for (;;) {
-    try {
-      db.prepare("DELETE FROM capture_claims WHERE claim_id = ?").run(claimId);
+  while (tryRelease(db, claim.claimId) === "busy") {
+    const remaining = RELEASE_RETRY_BUDGET_MS - (Date.now() - started);
+    if (remaining <= 0) {
+      console.warn(
+        "[opencode-self-improvement] auto-capture seat claim release delayed by database contention. Retrying in the background until expiry or connection close.",
+      );
+      retryRelease(dbPath, db, claim);
       return;
-    } catch (err) {
-      if (!contention(err)) {
-        console.warn(
-          `[opencode-self-improvement] auto-capture seat claim release failed (ignored): ${safeErrorMessage(err)}`,
-        );
-        return;
-      }
-      const remaining = RELEASE_RETRY_BUDGET_MS - (Date.now() - started);
-      if (remaining <= 0) {
-        console.warn(
-          `[opencode-self-improvement] auto-capture seat claim release failed (ignored): ${safeErrorMessage(err)}`,
-        );
-        return;
-      }
-      await sleep(Math.min(backoff, remaining));
-      backoff = Math.min(backoff * 2, RELEASE_RETRY_MAX_BACKOFF_MS);
     }
+    await sleep(Math.min(backoff, remaining));
+    backoff = Math.min(backoff * 2, RELEASE_RETRY_MAX_BACKOFF_MS);
   }
 }
 

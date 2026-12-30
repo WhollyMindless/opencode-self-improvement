@@ -7,8 +7,22 @@
 // direct pin, plus the two end-to-end behaviors that ride on it: admission
 // retries a real busy within its budget, and a release that meets a lock
 // retries instead of stranding the claim on the first refusal.
-import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  spyOn,
+  test,
+  vi,
+} from "bun:test";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -185,7 +199,7 @@ describe("admission under a real lock", () => {
     if (warm.outcome !== "admitted") {
       throw new Error(`expected an admitted warm pass, got ${warm.outcome}`);
     }
-    await releaseSeatClaim(warm.claimId);
+    await releaseSeatClaim(warm);
 
     // A second connection holds the write lock (BEGIN IMMEDIATE, and the
     // gate's own connections run busy_timeout = 0) while the gate tries to
@@ -267,7 +281,7 @@ describe("the open path's routing", () => {
       expect(timerSteps).toBe(2);
       expect(result).toMatchObject({ value: { outcome: "admitted" } });
       if ("value" in result && result.value.outcome === "admitted") {
-        await releaseSeatClaim(result.value.claimId);
+        await releaseSeatClaim(result.value);
       }
     } finally {
       try {
@@ -321,7 +335,7 @@ describe("release under a real lock", () => {
     holder.exec("BEGIN IMMEDIATE");
     try {
       const { result, timerSteps } = await driveLock(
-        () => releaseSeatClaim(warm.claimId),
+        () => releaseSeatClaim(warm),
         (step) => {
           if (step === 2) holder.exec("COMMIT");
         },
@@ -339,45 +353,92 @@ describe("release under a real lock", () => {
     }
   });
 
-  test("a lock held past the retry budget strands the claim and names the failure", async () => {
+  for (const end of ["unlock", "close", "reopen", "error", "expiry"] as const) {
+    test(`a busy release returns before background cleanup ends at ${end}`, async () => {
+      const request = {
+        seatKey: "global",
+        limit: 1,
+        ttlMs: 65_000,
+        waitBudgetMs: 0,
+      };
+      // Start the virtual clock before admission so even the stored expiry
+      // is independent of how long the runner takes to reach release.
+      const { result } = await driveLock(async () => {
+        const warm = await admitCaptureSeat(request);
+        if (warm.outcome !== "admitted") throw new Error(warm.outcome);
+        const holder = new DatabaseSync(gateDbPath());
+        const warn = spyOn(console, "warn").mockImplementation(() => {});
+        try {
+          holder.exec("BEGIN IMMEDIATE");
+          const start = Date.now();
+          const timers = spyOn(globalThis, "setTimeout");
+          try {
+            await releaseSeatClaim(warm);
+            expect(Date.now() - start).toBe(500);
+            expect(readClaims().map((c) => c.claim_id)).toEqual([warm.claimId]);
+            // Keep the writer through another retry. Only the background
+            // timer should remain, and it must allow the process to exit.
+            vi.advanceTimersToNextTimer();
+            expect(vi.getTimerCount()).toBe(1);
+            const timer = timers.mock.results.at(-1)?.value as ReturnType<
+              typeof setTimeout
+            >;
+            expect(timer.hasRef()).toBe(false);
+          } finally {
+            timers.mockRestore();
+          }
+          if (end === "expiry") vi.advanceTimersByTime(request.ttlMs);
+          holder.exec("COMMIT");
+          if (end === "error") holder.exec("DROP TABLE capture_claims");
+          holder.close();
+          if (end === "close" || end === "reopen") {
+            closeAllGateDatabases();
+            if (end === "close")
+              rmSync(join(root, "memory"), { recursive: true });
+            else
+              expect((await admitCaptureSeat(request)).outcome).toBe(
+                "deferred",
+              );
+          }
+          if (end === "unlock") {
+            // Let a real waiter compete against the delayed release using
+            // the default virtual budget, without skipping ahead to cleanup.
+            const next = await admitCaptureSeat({
+              ...request,
+              waitBudgetMs: 30_000,
+            });
+            if (next.outcome !== "admitted") throw new Error(next.outcome);
+            expect(readClaims().map((c) => c.claim_id)).toEqual([next.claimId]);
+            await releaseSeatClaim(next);
+          } else {
+            vi.advanceTimersToNextTimer();
+          }
+          expect(vi.getTimerCount()).toBe(0);
+          if (end === "close")
+            expect(existsSync(join(root, "memory"))).toBe(false);
+          if (end === "expiry" || end === "reopen")
+            expect(readClaims()).toHaveLength(1);
+          if (end === "error")
+            expect(String(warn.mock.calls[1]?.[0])).toContain("release failed");
+          expect(warn.mock.calls).toHaveLength(end === "error" ? 2 : 1);
+          expect(String(warn.mock.calls[0]?.[0])).toContain("release delayed");
+        } finally {
+          warn.mockRestore();
+          if (holder.isOpen) holder.close();
+        }
+      });
+      expect(result).toEqual({ value: undefined });
+    });
+  }
+
+  test("an abandoned claim blocks admission until expiry", async () => {
     const warm = await admitCaptureSeat({
       seatKey: "global",
       limit: 1,
       ttlMs: 60_000,
       waitBudgetMs: 100,
     });
-    if (warm.outcome !== "admitted") {
-      throw new Error(`expected an admitted warm pass, got ${warm.outcome}`);
-    }
-
-    const holder = new DatabaseSync(gateDbPath());
-    holder.exec("BEGIN IMMEDIATE");
-    const warn = spyOn(console, "warn").mockImplementation(() => {});
-    try {
-      const { result, timerSteps, waited } = await driveLock(() =>
-        releaseSeatClaim(warm.claimId),
-      );
-      expect(result).toEqual({ value: undefined });
-      expect(timerSteps).toBeGreaterThan(1);
-      expect(waited).toBe(500);
-      expect(
-        warn.mock.calls
-          .map((c) => String(c[0]))
-          .some((m) => m.includes("release failed")),
-      ).toBe(true);
-      // The claim stranded to its TTL (the holder still holds the lock);
-      // the next admission reaps it, the same recovery a crash gets.
-      expect(readClaims().length).toBe(1);
-    } finally {
-      warn.mockRestore();
-      try {
-        holder.exec("ROLLBACK");
-      } catch {
-        // Best-effort cleanup.
-      }
-      holder.close();
-    }
-
+    expect(warm.outcome).toBe("admitted");
     // A stranded claim must block right up to expiry, then yield on the
     // first eligible attempt. No real-time polling or scheduler margin.
     const [stranded] = readClaims();
@@ -394,7 +455,7 @@ describe("release under a real lock", () => {
       clock.mockReturnValue(expires);
       const next = await admitCaptureSeat(request);
       expect(next.outcome).toBe("admitted");
-      if (next.outcome === "admitted") await releaseSeatClaim(next.claimId);
+      if (next.outcome === "admitted") await releaseSeatClaim(next);
       expect(readClaims()).toEqual([]);
     } finally {
       clock.mockRestore();

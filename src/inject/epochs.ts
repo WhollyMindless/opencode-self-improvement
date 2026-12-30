@@ -4,6 +4,7 @@
 import { callsFor } from "../capture/triggers.ts";
 import { SESSION_CAP, SessionLru } from "../core/lru.ts";
 import { authoredFor } from "../core/state.ts";
+import { disputedSpecRefs } from "../recall/conflicts.ts";
 import { isNamedSid, sessionBindingToken } from "../identity/repokey.ts";
 import {
   durableHeaders,
@@ -429,6 +430,7 @@ export function createInjectionEpochs({
     sid: string | undefined,
     mems: Memory[],
     prompt: string,
+    disputedRefs: ReadonlySet<string>,
   ): Promise<{
     parts: string[];
     block: string;
@@ -451,7 +453,7 @@ export function createInjectionEpochs({
     await systemDigest(
       { sessionID: sid },
       { system: parts },
-      { rows: mems, frontierBudget: openBudget },
+      { rows: mems, frontierBudget: openBudget, disputedRefs },
     );
     // Widen the candidate pool, then cap: the budget decides what rides.
     // The guided cap rides user-stated rows ahead of the lexical picks;
@@ -481,6 +483,7 @@ export function createInjectionEpochs({
         ...(contradictionSurface
           ? {
               conflictCheck: true,
+              disputedRefs,
               ...(reader.kind === "repo" ? { repoDir: reader.scope.path } : {}),
             }
           : {}),
@@ -577,7 +580,11 @@ export function createInjectionEpochs({
     const evidenceContext = captureEvidenceContext(sid);
     const { mems, store, reader, blocked } =
       rows ?? (await loadInjectionRows(sid));
-    const version = await storeVersion(mems);
+    const version = await storeVersion(
+      mems,
+      sid,
+      contradictionSurface && reader.kind === "repo" ? store : undefined,
+    );
     if (obsolete()) return;
     const cached = epoch.get(sid);
     const factsGen = sessionFacts.get(sid)?.gen ?? 0;
@@ -605,7 +612,16 @@ export function createInjectionEpochs({
       cached.factsGen === factsGen
     )
       return;
-    let built = await buildMemorySection(sid, mems, prompt);
+    // Holding a new row out of the prefix must not preserve an unsafe
+    // instruction on an older row. Use today's authority in every rebuild.
+    const disputedRefs = disputedSpecRefs(
+      mems,
+      contradictionSurface && reader.kind === "repo"
+        ? reader.scope.path
+        : undefined,
+      store,
+    );
+    let built = await buildMemorySection(sid, mems, prompt, disputedRefs);
     if (obsolete()) return;
     // When the core and relevance block both match, adopt the latest
     // fingerprint and prompt while keeping the delivered bytes.
@@ -743,7 +759,12 @@ export function createInjectionEpochs({
               counterfactual.push({ ...row, superseded_by: undefined });
             else if (remaining.has(row)) counterfactual.push(row);
           }
-          const back = await buildMemorySection(sid, counterfactual, prompt);
+          const back = await buildMemorySection(
+            sid,
+            counterfactual,
+            prompt,
+            disputedRefs,
+          );
           if (obsolete()) return;
           // The held comparison matches the SELECTION bytes. When a volatile
           // fact joined or left the map since these bytes froze, the
@@ -793,6 +814,7 @@ export function createInjectionEpochs({
           sid,
           counterfactual,
           cached.prompt,
+          disputedRefs,
         );
         if (obsolete()) return;
         const pivot = messageDelivery && prompt !== cached.prompt;
@@ -808,6 +830,7 @@ export function createInjectionEpochs({
                 sid,
                 counterfactual.filter((row) => !sessionSuperseded.has(row.ts)),
                 prompt,
+                disputedRefs,
               )
             : back;
           if (obsolete()) return;
@@ -845,6 +868,7 @@ export function createInjectionEpochs({
         sid,
         mems.filter((m) => !foreignPureAdds.has(m.ts)),
         prompt,
+        disputedRefs,
       );
     }
     if (obsolete()) return;
@@ -1011,7 +1035,11 @@ export function createInjectionEpochs({
   // visible stored row, a live session fact, or a line of the current block.
   // Once a checked row leaves the current block, drop its historical copy.
   // This can shorten the cached prefix, but avoids rerunning checks on tools.
-  const relevanceCheck = (sid: string | undefined, rows: Memory[]) => {
+  const relevanceCheck = (
+    sid: string | undefined,
+    rows: Memory[],
+    allowCached: boolean,
+  ) => {
     let live: Set<string> | undefined;
     return (text: string): boolean => {
       if (sid === undefined || postCompact.has(sid)) return false;
@@ -1020,10 +1048,14 @@ export function createInjectionEpochs({
         ...durableHeaders(),
         // Externally verified rows can change verdict without a store edit.
         ...rows
-          .filter((row) => !row.verify && !(row.ref && row.claim && row.klass))
+          .filter(
+            (row) =>
+              !row.verify &&
+              !(row.ref && (row.klass === "spec" || (row.claim && row.klass))),
+          )
           .map(formatMemory),
         ...renderFacts(sid).section.split("\n"),
-        ...(epoch.get(sid)?.block ?? "").split("\n"),
+        ...(allowCached ? (epoch.get(sid)?.block ?? "").split("\n") : []),
       ]);
       return text.split("\n").every((line) => live?.has(line));
     };
@@ -1047,6 +1079,7 @@ export function createInjectionEpochs({
       sid === undefined ? undefined : epoch.get(sid)?.frozenStoreAt;
     let ep: ReturnType<typeof epoch.get>;
     let visible: Memory[] = [];
+    let allowCached = true;
     // After an interruption only a fresh digest can ride. A second
     // compaction replaces the window even when there is still no prompt.
     for (let attempt = 0; ; attempt++) {
@@ -1076,11 +1109,22 @@ export function createInjectionEpochs({
         );
       const parts: string[] = [];
       const mems = window && sid ? digestRows(sid, window, rows) : rows.mems;
+      const disputedRefs = disputedSpecRefs(
+        visible,
+        contradictionSurface && rows.reader.kind === "repo"
+          ? rows.reader.scope.path
+          : undefined,
+        rows.store,
+      );
+      // An overlapping request can skip the refresh. Its cached block
+      // cannot vouch for a historical directive if authority is disputed.
+      allowCached = disputedRefs.size === 0;
       await systemDigest(
         { sessionID: sid },
         { system: parts },
         {
           rows: mems,
+          disputedRefs,
           hold: window?.hold,
           frontierBudget: openBudget,
         },
@@ -1147,7 +1191,7 @@ export function createInjectionEpochs({
       };
     };
     return {
-      isRelevanceLive: relevanceCheck(sid, visible),
+      isRelevanceLive: relevanceCheck(sid, visible, allowCached),
       message: includeKnowledge ? undefined : message,
     };
   };

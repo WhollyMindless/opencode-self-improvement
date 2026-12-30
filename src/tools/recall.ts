@@ -17,6 +17,7 @@ import { firstFrontierTap, markFrontierTap } from "../capture/triggers.ts";
 import { dedupeThreshold, dedupeWindowGrouped } from "../recall/dedupe.ts";
 import { fileKeyMatches, proseQuery } from "../recall/score.ts";
 import { ambiguousLine } from "../recall/ambiguous.ts";
+import { isDisputedSpec } from "../recall/conflicts.ts";
 import { modelFacingRows } from "../recall/select.ts";
 import { isVerifiedRender, VERIFIED_CAVEAT_BODY } from "../recall/verify.ts";
 
@@ -137,6 +138,8 @@ export const register: ToolRegister = (editor, deps) => {
         // the list above. Resolved by object identity rather than by position
         // arithmetic: the group carries the same objects the window holds.
         for (const family of grouped.groups) {
+          // The footer quotes raw differences and suggests using both.
+          if (family.some((m) => isDisputedSpec(m, sel.disputedRefs))) continue;
           // Resolved by object identity rather than position arithmetic: the
           // family carries the same objects the window holds.
           const at = family.map((m) => limited.indexOf(m));

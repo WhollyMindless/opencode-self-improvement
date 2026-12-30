@@ -33,7 +33,7 @@ import { RESTATABLE_TAG } from "../../src/core/tags.ts";
 import { dateStr } from "../../src/core/time.ts";
 import { resetCaptureCooldowns, resetSessionModels } from "../../src/index.ts";
 import { loadAll } from "../../src/store/files/load.ts";
-import { loadPlugin, withTempStore } from "../harness.ts";
+import { type CaptureFakes, loadPlugin, withTempStore } from "../harness.ts";
 import { readEvidenceLog } from "../helpers/logfmt.ts";
 import { waitFor } from "../helpers/wait-for.ts";
 
@@ -79,6 +79,29 @@ describe("capture availability refusal", () => {
     return repo;
   }
 
+  // push() wakes both listeners synchronously. The capture listener only
+  // asks for the next event after the pass and its terminal writes finish.
+  async function completeTurn({ events }: CaptureFakes, sid: string) {
+    await waitFor(() => events.waiting === 2, {
+      message: `both listeners ready for ${sid}`,
+    });
+    events.push({
+      type: "session.execution.succeeded",
+      data: { sessionID: sid },
+    });
+    const receipts = () =>
+      readEvidenceLog()
+        .filter((row) => row.session === sid)
+        .map((row) => row.ev);
+    await waitFor(() => events.waiting === 2, {
+      get message() {
+        return `listeners after ${sid} (${events.waiting}/2 waiting, last receipt: ${receipts().at(-1) ?? "none"})`;
+      },
+    });
+    // A skipped or aborted pass can also return to the queue.
+    expect(receipts()).toContain("capture_lag");
+  }
+
   // Each pass gets its OWN session. Capture keeps a per-session window cursor,
   // and every case here drives the same transcript: sharing one id makes pass N+1
   // see a zero-length window and return before it records anything, so the case
@@ -119,23 +142,7 @@ describe("capture availability refusal", () => {
       },
     ];
     plugin.capture.generate.response = JSON.stringify(candidates);
-    plugin.capture.events.push({
-      type: "session.execution.succeeded",
-      data: { sessionID: sid },
-    });
-    // The terminal receipt follows every candidate's write or refusal. An early
-    // receipt only proves the pass started and can precede all stored rows.
-    await waitFor(
-      () =>
-        readEvidenceLog().some(
-          (l) => l.ev === "capture_lag" && String(l.session) === sid,
-        ),
-      {
-        boundMs: 4000,
-        pollMs: 20,
-        message: "capture did not finish",
-      },
-    );
+    await completeTurn(plugin.capture, sid);
     return sid;
   }
 
@@ -593,26 +600,7 @@ describe("capture availability refusal", () => {
           "The staging API rate limit is 120 requests per minute per key; importers must pace at 2/s or they get 429s.",
       },
     ]);
-    plugin.capture.events.push({
-      type: "session.execution.succeeded",
-      data: { sessionID: "ses-cost" },
-    });
-    // The pass terminal: capture_lag follows every candidate's write or
-    // refusal — the same terminal the capture() helper above waits on — so
-    // the model call, the two restatement refusals, and the kept row below
-    // are all gated on evidence. Polling the restatement count alone would
-    // not gate the kept row: its write lands after the second refusal line.
-    await waitFor(
-      () =>
-        readEvidenceLog().some(
-          (l) => l.ev === "capture_lag" && String(l.session) === "ses-cost",
-        ),
-      {
-        boundMs: 4000,
-        pollMs: 20,
-        message: "capture did not finish",
-      },
-    );
+    await completeTurn(plugin.capture, "ses-cost");
     // One call, whatever the verdict — the same call a no-check pass would make.
     expect(plugin.capture.generate.calls.length).toBe(1);
     // Two of three refused as restatements; only the tree-silent fact is kept.
