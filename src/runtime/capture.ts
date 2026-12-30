@@ -910,7 +910,16 @@ export function configureAutoCapture(
               .slice(0, readMsgs.length - msgs.length)
               .findLast((t) => t.role === "user" && t.text.trim())?.text ?? "",
           );
-        const localOnly = marked.length > 0 || !!continuation;
+        // A session-backed request can see more than the delta or the
+        // recent-turn cap. Inspect the original transcript for that route
+        // without replaying old marked messages into volatile context.
+        const localOnly =
+          marked.length > 0 ||
+          !!continuation ||
+          (host.mayUseSessionHistory?.(model) &&
+            readMsgs?.some(
+              (t) => t.role === "user" && sessionMarker.test(t.text),
+            ));
         if (!localOnly && transcript.length < 200) {
           // This return used to be silent, and that silence is why a dead
           // auto-capture looked like a working one: "the transcript was too
@@ -1565,36 +1574,9 @@ export function configureAutoCapture(
             captureGate.evidenceContext,
           );
         }
-        // Zero candidates has two very different causes, and the split is
-        // the JSON decoder's verdict on the first span within the walk that
-        // decoded — not a second look at the text. A reply whose span parsed
-        // as an array DID answer (the prompt makes a genuine empty the
-        // literal `[]`, and an array whose items all fail validation is
-        // still an answer); a
-        // reply that never decoded ran out of room mid-array, never
-        // produced an array, or only closed a prose bracket —
-        // `Draft [analysis].`, a Markdown link — that is not JSON, and
-        // says nothing about what it would have saved. Record them apart:
-        // an honest empty and a truncated pass must not blur into the same
-        // line, and a span predicate would blur exactly the bracketed-
-        // preamble shape. A response with no text at all is not this
-        // guard's case and keeps the empty outcome it always had.
-        const lagOutcome =
-          candidates.length > 0
-            ? "candidates"
-            : !text.trim() || decoded
-              ? "empty"
-              : "unparsed";
-        await recordCaptureLagBestEffort(
-          sid,
-          lagMs,
-          lagOutcome,
-          captureGate.evidenceContext,
-          modelTag,
-        );
         // Account for the deliberate skip without claiming a model request
         // started or reporting fabricated tokens or a provider outcome.
-        if (localOnly)
+        if (localOnly) {
           await recordBestEffort(
             "auto_capture_skipped",
             {
@@ -1607,6 +1589,35 @@ export function configureAutoCapture(
             sid,
             captureGate.evidenceContext,
           );
+        } else {
+          // Zero candidates has two very different causes, and the split is
+          // the JSON decoder's verdict on the first span within the walk that
+          // decoded — not a second look at the text. A reply whose span parsed
+          // as an array DID answer (the prompt makes a genuine empty the
+          // literal `[]`, and an array whose items all fail validation is
+          // still an answer); a
+          // reply that never decoded ran out of room mid-array, never
+          // produced an array, or only closed a prose bracket —
+          // `Draft [analysis].`, a Markdown link — that is not JSON, and
+          // says nothing about what it would have saved. Record them apart:
+          // an honest empty and a truncated pass must not blur into the same
+          // line, and a span predicate would blur exactly the bracketed-
+          // preamble shape. A response with no text at all is not this
+          // guard's case and keeps the empty outcome it always had.
+          const lagOutcome =
+            candidates.length > 0
+              ? "candidates"
+              : !text.trim() || decoded
+                ? "empty"
+                : "unparsed";
+          await recordCaptureLagBestEffort(
+            sid,
+            lagMs,
+            lagOutcome,
+            captureGate.evidenceContext,
+            modelTag,
+          );
+        }
         // Only an already waiting trigger can retry an unusable answer.
         // Otherwise even a model that always returns prose consumes its window.
         const handled = decoded && !writeFailed;

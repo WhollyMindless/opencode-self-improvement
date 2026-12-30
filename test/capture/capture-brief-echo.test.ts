@@ -8,6 +8,7 @@ import { readStatus } from "../../src/status/write.ts";
 import { loadAll } from "../../src/store/files/load.ts";
 import { loadPlugin, withTempStore } from "../harness.ts";
 import { readEvidenceLog } from "../helpers/logfmt.ts";
+import { waitFor } from "../helpers/wait-for.ts";
 import { waitForCapture } from "./wait-for-capture.ts";
 
 // The brief sentence the store turned into a permanent hint-channel row: the
@@ -84,7 +85,20 @@ async function capture(
     type: "session.execution.succeeded",
     data: { sessionID: sid },
   });
-  await waitForCapture(sid);
+  if (/^\s*\[session-only\](?=\s|$)/i.test(brief)) {
+    await waitFor(
+      () =>
+        readEvidenceLog().some(
+          (e) =>
+            e.session === sid &&
+            e.ev === "auto_capture_skipped" &&
+            e.reason === "session_only",
+        ),
+      { message: `session-only skip for ${sid}` },
+    );
+  } else {
+    await waitForCapture(sid);
+  }
   return loaded;
 }
 

@@ -88,6 +88,9 @@ export interface MemoryCaptureHost {
   readTranscript?: (
     sessionID: string,
   ) => Promise<CaptureTranscript | undefined>;
+  /** True if generation can include session history beyond the supplied prompt.
+   * Such hosts must expose that history in their capture transcript. */
+  mayUseSessionHistory?: (model: SessionModelRef) => boolean;
   /** Stable adapter settings for this model, compared only across overlapping passes. */
   captureProfile?: (
     model: SessionModelRef,

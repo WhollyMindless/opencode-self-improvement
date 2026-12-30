@@ -53,15 +53,19 @@ default. A zero seat limit or turn cadence remains an explicit opt-out.
 
 ### Keep a message out of durable automatic capture
 
-Start a user message with `[session-only]` followed by whitespace. For example,
+Start a user message with `[session-only]` followed by whitespace.
+Keep the marker plain, without a colon or Markdown formatting. For example,
 `[session-only] Skip the slow delivery tests while we iterate.`
 The marker covers that entire message. Send permanent rules separately.
 
 To prevent a reply from turning the exception into a permanent rule, OCSI
 skips model extraction for the entire capture window containing the marker.
-By default that window can include the last 40 user messages. This can
-defer or lose unrelated discoveries. With `captureGuidedRules` enabled,
-separate unmarked user messages still qualify for verbatim rule capture.
+By default that window can include the last 40 user messages. With a
+sampling lock or matching capture profile, OpenCode can use full session
+history, so extraction stays off while the marker remains anywhere in
+the host transcript. Unrelated discoveries can be delayed or lost.
+With `captureGuidedRules` enabled, separate unmarked user messages still
+qualify for verbatim rule capture.
 The marker does not hide messages from the host or change explicit saves.
 Ordinary wording such as “just for this session” is best effort.
 See [scope and expiry](../internals/write-gates.md#temporary-instructions-in-automatic-capture).

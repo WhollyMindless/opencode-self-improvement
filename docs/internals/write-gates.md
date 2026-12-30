@@ -9,28 +9,34 @@ what an update carries with it.
 ## Temporary instructions in automatic capture
 
 Use `[session-only] Skip the slow delivery tests.` for an explicit
-[session](../STYLE.md#session) limit. Only the first token in a user message
-counts. Matching ignores case and surrounding whitespace. The whole
-message stays out of durable automatic capture regardless of length,
-line breaks, subsequent headings or model behavior.
+[session](../STYLE.md#session) limit. Put the marker first, followed
+by whitespace or the end of the message. Matching ignores case and leading
+whitespace. A colon, quotation marks or Markdown around the marker prevent
+a match. The marker covers the whole user message, including later lines
+and headings.
 
-The decision uses structured roles before prompt cropping. A window
-containing the marker skips inference, including at compaction. This
-also protects an assistant reply that arrives in a later delta. Look for
-`auto_capture_skipped` with `reason=session_only`. At default settings
-this can suppress inference until the marker leaves the 40-user-message
-window. A later independent delta resumes normally. Only separate,
-unmarked user messages can supply deterministic guided rules when that
-option is enabled. Put lasting rules in a separate message and save them
-explicitly if they must persist.
+Capture checks message roles before cropping the transcript. It skips
+model extraction for a marked window, including at
+[compaction](../STYLE.md#compaction). This also protects a late assistant
+reply at the start of the next batch. Look for `auto_capture_skipped`
+with `reason=session_only`.
+
+A bounded request can resume when the marker and reply leave the window
+(the last 40 user messages by default) or a new independent batch starts
+with `captureDelta`. OpenCode's sampling lock and matching capture profiles
+can use full session history. For these routes, extraction stays off while
+the marker appears anywhere in the transcript supplied by the host.
+Only separate unmarked user messages can supply deterministic guided
+rules when that option is enabled. Put lasting rules in a separate
+message and save them explicitly if they must persist.
 
 The guarantee is exclusion from automatic storage. Volatile recall
 depends on capture running and the usual checks. Capture keeps at most
 `captureMax` recent marked messages and accepts redacted, flattened
 bodies of 20–600 characters. A refusal never falls back to durable storage.
 The host still sees the conversation. Explicit saves, later unmarked
-restatements and host summaries that omit the marker are outside this
-boundary.
+restatements by the user or assistant, and host summaries that omit the
+marker are outside this boundary.
 
 ### Best-effort English detection
 

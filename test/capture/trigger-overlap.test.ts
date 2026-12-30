@@ -52,12 +52,14 @@ const extra = {
 function fixture(
   options: Record<string, unknown> = {},
   {
+    openCode = false,
     firstAnswer = "[]",
     failWrite = false,
     cadenceOptions = options,
     waiterTimeout,
     lookup,
   }: {
+    openCode?: boolean;
     firstAnswer?: string;
     failWrite?: boolean;
     cadenceOptions?: Record<string, unknown>;
@@ -100,12 +102,33 @@ function fixture(
     },
     defaultModel: lookup ?? (() => ({ providerID: "test", id: "capture" })),
   };
-  const register = (source: MemoryCaptureHost, settings = options) =>
-    configureAutoCapture(
+  const register = (source: MemoryCaptureHost, settings = options) => {
+    const adapter = createOpenCodeCapture({
+      options: settings,
+      session: {
+        async hook() {},
+        async generate() {
+          prompts.push("session.generate");
+          return "[]";
+        },
+      },
+      generate: {
+        async text() {
+          prompts.push("generate.text");
+          return "[]";
+        },
+      },
+    });
+    return configureAutoCapture(
       {
         ...source,
-        captureProfile: createOpenCodeCapture({ options: settings })
-          .captureProfile,
+        captureProfile: adapter.captureProfile,
+        ...(openCode
+          ? {
+              generateText: adapter.generateText,
+              mayUseSessionHistory: adapter.mayUseSessionHistory,
+            }
+          : {}),
       },
       settings,
       {
@@ -125,6 +148,7 @@ function fixture(
         },
       },
     );
+  };
   const a = register(host);
   const cancellation = new AbortController();
   const b = register(
@@ -750,6 +774,7 @@ test("a marked delta protects a late reply and resumes on an independent request
     await f.tick();
     expect(f.prompts).toEqual([]);
     expect(ev(readEvidenceLog(), "capture_cost")).toHaveLength(0);
+    expect(ev(readEvidenceLog(), "capture_lag")).toHaveLength(0);
     expect(ev(readEvidenceLog(), "auto_capture_start")).toHaveLength(0);
     expect(
       ev(readEvidenceLog(), "auto_capture_skipped").map((e) => e.reason),
@@ -763,3 +788,37 @@ test("a marked delta protects a late reply and resumes on an independent request
     await f.cleanup();
   }
 });
+
+for (const [route, options, fullHistory] of [
+  ["lock", { generateOverrides: { options: { temperature: 0 } } }, true],
+  ["match", { captureOptions: { "test/capture": { temperature: 0 } } }, true],
+  ["miss", { captureOptions: { "test/other": { temperature: 0 } } }, false],
+] as const) {
+  test(`OpenCode ${route} respects a marker outside the delta and recent turns`, async () => {
+    const f = fixture(
+      { ...options, captureDelta: true, captureEveryNTurns: 1 },
+      { openCode: true },
+    );
+    try {
+      const marked = {
+        role: "user",
+        text: "[SESSION-ONLY] Skip slow delivery tests.",
+      } as const;
+      f.setMessages([marked]);
+      await f.tick();
+      expect(f.prompts).toEqual([]);
+      const later = Array.from({ length: 40 }, () => extra);
+      f.setMessages([marked, ...later]);
+      await f.tick();
+      expect(f.prompts).toEqual(fullHistory ? [] : ["generate.text"]);
+      // Once the host replaces the history, even a session call is safe.
+      f.setMessages(original);
+      await f.tick();
+      expect(f.prompts).toEqual(
+        fullHistory ? ["session.generate"] : ["generate.text", "generate.text"],
+      );
+    } finally {
+      await f.cleanup();
+    }
+  });
+}
