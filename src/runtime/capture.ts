@@ -873,7 +873,6 @@ export function configureAutoCapture(
         const historyMarked = hasMarker(history);
         const calls = captureCalls(
           currentLedger,
-          callsTotal,
           snapshot,
           historyMarked || (history !== readMsgs && hasMarker(readMsgs)),
         );

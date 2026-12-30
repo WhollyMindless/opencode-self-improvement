@@ -1011,7 +1011,7 @@ test("marked tool evidence cannot reappear beyond the recent window", async () =
   }
 });
 
-test("an independent tool failure after a marked prompt is still offered", async () => {
+test("a prompt queued before a marked tool finishes cannot relabel the result", async () => {
   const f = fixture({ captureEveryNTurns: 1 });
   try {
     f.release.resolve();
@@ -1020,25 +1020,19 @@ test("an independent tool failure after a marked prompt is still offered", async
       text: "[session-only] Try the overlap probe here.",
     } as const;
     markTurn("writer", marked.text);
-    await failedCheck();
+    // The host admits the next prompt before delivering the earlier result.
     markTurn("writer", extra.text);
-    await afterTool(
-      {
-        tool: "bash",
-        sessionID: "writer",
-        callID: "ci-next",
-        args: { command: "bun test ./src/independent.test.ts" },
-      },
-      {
-        output: "(fail) independent test\n1 fail\n0 pass",
-        metadata: { exit: 1 },
-      },
-    );
+    await failedCheck();
+    expect(session("writer").callsTotal).toBe(1);
     f.setMessages([marked, ...Array.from({ length: 40 }, () => extra)]);
     await f.tick();
-    expect(f.prompts).toHaveLength(1);
-    expect(f.prompts[0]).toContain("independent.test.ts");
-    expect(f.prompts[0]).not.toContain("overlap-probe");
+    f.setMessages(original);
+    await f.tick();
+    expect(f.prompts).toHaveLength(2);
+    expect(f.prompts[0]).toContain("Another requirement");
+    expect(f.prompts[1]).toContain("First requirement");
+    for (const prompt of f.prompts)
+      expect(prompt).not.toContain("overlap-probe");
   } finally {
     await f.cleanup();
   }

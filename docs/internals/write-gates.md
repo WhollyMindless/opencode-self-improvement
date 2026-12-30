@@ -43,12 +43,19 @@ Full-history checks compare live user messages with a live snapshot,
 since rendered tool results can also look like user messages. A compaction
 that replaces the live history mid-call can discard a paid result.
 
-Capture snapshots tool evidence before reading the conversation. Calls
-through the last marked tool result stay out of subsequent extraction,
-including file attribution. When the host never delivered a marked [prompt](../STYLE.md#prompt),
-capture cannot place those calls on individual turns. It withholds the
-available tool history while the marker is visible. The tool log itself
-is unchanged.
+OpenCode may render a skill before your message. Capture checks each
+user text part before joining them. A marked part excludes the whole
+message. After a rendered checkpoint, even background notices can look
+like user messages. Capture omits all later assistant replies in that
+rendered batch. A structured transcript can resume at the next user turn.
+
+Tool results can arrive after another [prompt](../STYLE.md#prompt) is
+queued. The host does not identify which message started each tool.
+Once capture sees the marker, it stops mining that session's in-memory
+tool history, including later results and file attribution, for as long
+as that history is retained. This can also withhold unrelated failures.
+Conversation capture can resume independently. Tool logs and explicit
+writes are unchanged.
 
 Only separate unmarked user messages can supply deterministic guided
 rules when that option is enabled. Put lasting rules in a separate

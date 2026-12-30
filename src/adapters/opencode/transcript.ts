@@ -42,6 +42,7 @@ export function withoutAttachedFiles(text: string): string {
 export function decodeTranscript(raw: unknown): CaptureTranscript | undefined {
   if (!Array.isArray(raw)) return undefined;
   let afterCheckpoint = false;
+  let renderedCheckpoint = false;
   return Array.from(raw, (msg): CaptureMessage => {
     if (!msg || typeof msg !== "object") return { text: "" };
     const m = msg as Record<string, unknown>;
@@ -76,7 +77,7 @@ export function decodeTranscript(raw: unknown): CaptureTranscript | undefined {
         ? m.content
         : null;
     if (partList) {
-      text = partList
+      const parts = partList
         .map((p) => {
           if (!p || typeof p !== "object") return undefined;
           const part = p as Record<string, unknown>;
@@ -88,8 +89,15 @@ export function decodeTranscript(raw: unknown): CaptureTranscript | undefined {
           }
           return part.text;
         })
-        .filter((t): t is string => typeof t === "string" && t.length > 0)
-        .join(" ");
+        .filter((t): t is string => typeof t === "string" && t.length > 0);
+      // OpenCode renders skills before the typed prompt and files after it.
+      // Preserve a marked part on its own so the prefix survives flattening
+      // and the surrounding host text cannot become a temporary fact.
+      const marked =
+        role === "user"
+          ? parts.find((part) => /^\s*\[session-only\](?=\s|$)/i.test(part))
+          : undefined;
+      text = marked ?? parts.join(" ");
     }
     if (!text && !hadPrivatePart) {
       for (const k of ["text", "content"]) {
@@ -104,12 +112,14 @@ export function decodeTranscript(raw: unknown): CaptureTranscript | undefined {
     // a user message. Neither the summary nor the kept turns are a new
     // request, even if they contain verbatim user instructions.
     if (role === "user" && /^\s*<conversation-checkpoint>/.test(text)) {
-      afterCheckpoint = true;
+      renderedCheckpoint = true;
       return { text: "", hiddenHistory: true };
     }
     // A reply spanning compaction may belong to a marked request that
     // is now absent. Keep its cursor slot but never mine its text.
-    if (afterCheckpoint && role === "assistant")
+    // In a rendered transcript, synthetic notices also have role "user".
+    // Only the structured route can reliably end the reply guard.
+    if ((renderedCheckpoint || afterCheckpoint) && role === "assistant")
       return { text: "", hiddenHistory: true };
     if (role === "user" && text.trim()) afterCheckpoint = false;
     const timestamp = timestampOf(m);

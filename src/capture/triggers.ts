@@ -142,31 +142,24 @@ function trackPending(s: SessionState, rec: ToolResult): void {
 // Recent engagement + latest gate check + FAIL/fix/PASS + tool FAIL/PASS.
 export const MAX_WRITE_EVIDENCE_REFS = RECENT_EVIDENCE_CALLS + 1 + 3 + 2;
 
-// Tool receipts can outlive the transcript that scoped them. Retain a
-// capture boundary on the ledger itself, independent of capture cursors.
-const markedTurn = new WeakMap<SessionState, number>();
-const excludedThrough = new WeakMap<SessionState, number>();
+// A queued prompt can arrive before the previous turn starts or finishes
+// a tool. Neither hook identifies the originating user message. Once a
+// marker is observed, keep this ledger for diagnostics and explicit writes
+// but never mine its tool results for automatic capture.
+const markedLedgers = new WeakSet<SessionState>();
 
 export function captureCalls(
   s: SessionState,
-  total: number,
   calls: ToolResult[],
   markerVisible: boolean,
 ) {
-  // Without an observed marked prompt, a host's tool calls cannot be
-  // assigned to individual messages. Withhold the ambiguous prefix.
-  if (markerVisible && !markedTurn.has(s)) {
-    excludedThrough.set(s, Math.max(total, excludedThrough.get(s) ?? 0));
-  }
-  const start = (excludedThrough.get(s) ?? 0) - (total - calls.length);
-  return start > 0 ? calls.slice(start) : calls;
+  if (markerVisible) markedLedgers.add(s);
+  return markedLedgers.has(s) ? [] : calls;
 }
 
 function trackCall(s: SessionState, rec: ToolResult): void {
   s.calls.push(rec);
   s.callsTotal++;
-  if (rec.turn !== undefined && rec.turn <= (markedTurn.get(s) ?? -1))
-    excludedThrough.set(s, s.callsTotal);
   if (["grep", "glob", "read"].includes(rec.tool)) s.reDerives++;
   if (!s.firstCallTs) s.firstCallTs = rec.ts;
   if (ENGAGEMENT_TOOLS.has(rec.tool)) s.sawEngagement = true;
@@ -472,7 +465,7 @@ export function hasGateCheck(sid: string): boolean {
 export function markTurn(sid: string, text?: string): void {
   const s = session(sid);
   s.turns++;
-  if (text && sessionMarker.test(text)) markedTurn.set(s, s.turns);
+  if (text && sessionMarker.test(text)) markedLedgers.add(s);
   s.turnKey = crypto.randomUUID();
   if (!s.firstActivityTs) s.firstActivityTs = new Date().toISOString();
 }
