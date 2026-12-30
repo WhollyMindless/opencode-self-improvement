@@ -145,7 +145,7 @@ export const MAX_WRITE_EVIDENCE_REFS = RECENT_EVIDENCE_CALLS + 1 + 3 + 2;
 // A queued prompt can arrive before the previous turn starts or finishes
 // a tool. Neither hook identifies the originating user message. Once a
 // marker is observed, keep this ledger for diagnostics and explicit writes
-// but never mine its tool results for automatic capture.
+// but never mine its tool results or assistant replies for automatic capture.
 const markedLedgers = new WeakSet<SessionState>();
 
 export function observeSessionMarker(s: SessionState, markerVisible: boolean) {

@@ -881,8 +881,11 @@ export function configureAutoCapture(
         if (bindingChanged()) return;
         const historyMarked =
           history === readMsgs ? markerVisible : hasMarker(history);
-        const omitTools = observeSessionMarker(currentLedger, historyMarked);
-        if (seedOrder !== undefined && (checkSeed || omitTools)) {
+        const markedSession = observeSessionMarker(
+          currentLedger,
+          historyMarked,
+        );
+        if (seedOrder !== undefined && (checkSeed || markedSession)) {
           const confirmed = new Set(users(history));
           msgs = seededMsgs?.map((t) =>
             t.role === "user" &&
@@ -893,7 +896,7 @@ export function configureAutoCapture(
           );
           transcript = flattenTranscript(msgs);
         }
-        const calls = omitTools ? [] : snapshot;
+        const calls = markedSession ? [] : snapshot;
         const ledger = { ...currentLedger, calls, callsTotal, turns };
         if (captureOnSignal) {
           let verdict = captureSignalSince(
@@ -944,34 +947,26 @@ export function configureAutoCapture(
             : deltaMessages(readMsgs, overlap.cursor.msgs);
           transcript = flattenTranscript(msgs);
         }
-        // A model can restate an excluded request from the reply, tool
-        // evidence, or host context. Never infer rows from that window.
+        // A queued prompt can precede the earlier request's reply, even
+        // between two parts of that reply. A user boundary cannot prove
+        // ownership. Filter the final window, keeping cursor slots intact.
+        if (markedSession && msgs) {
+          msgs = msgs.map((t) => (t.role === "assistant" ? { text: "" } : t));
+          transcript = flattenTranscript(msgs);
+        }
         const turnsInWindow = conversationTurns(msgs);
         const marked = turnsInWindow.filter(
           (t) => t.role === "user" && sessionMarker.test(t.text),
         );
-        // A delta can start with the tail of a previously consumed exchange.
-        const continuation =
-          msgs &&
-          readMsgs &&
-          msgs.length < readMsgs.length &&
-          turnsInWindow[0]?.role === "assistant" &&
-          sessionMarker.test(
-            readMsgs
-              .slice(0, readMsgs.length - msgs.length)
-              .findLast((t) => t.role === "user" && t.text.trim())?.text ?? "",
-          );
-        // A session-backed request can see more than the delta or the
-        // recent-turn cap. Inspect the original transcript for that route
-        // without replaying old marked messages into volatile context.
+        // Full-history generation cannot enforce this user-only window.
+        // A thin filtered window can still supply deterministic guidance.
         const expected = sessionBacked ? users(history) : undefined;
         const hidden =
           sessionBacked && (!history || history.some((t) => t.hiddenHistory));
         const localOnly =
           marked.length > 0 ||
-          !!continuation ||
           hidden ||
-          (sessionBacked && historyMarked);
+          (markedSession && (sessionBacked || transcript.length < 200));
         if (!localOnly && transcript.length < 200) {
           // This return used to be silent, and that silence is why a dead
           // auto-capture looked like a working one: "the transcript was too
@@ -1234,11 +1229,8 @@ export function configureAutoCapture(
             if (
               !expected ||
               !live ||
-              live.some(
-                (t) =>
-                  t.hiddenHistory ||
-                  (t.role === "user" && sessionMarker.test(t.text)),
-              ) ||
+              observeSessionMarker(currentLedger, hasMarker(live)) ||
+              live.some((t) => t.hiddenHistory) ||
               !isDeepStrictEqual(users(live), expected)
             )
               throw new HistoryChanged();

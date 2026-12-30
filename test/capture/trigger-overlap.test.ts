@@ -814,6 +814,72 @@ test("a marked delta protects a late reply and resumes on an independent request
   }
 });
 
+for (const partial of [false, true]) {
+  test(`a queued prompt cannot authorize a late reply (partial reply: ${partial})`, async () => {
+    const f = fixture(
+      { captureDelta: true, captureEveryNTurns: 1 },
+      {
+        firstAnswer: JSON.stringify([
+          {
+            type: "context",
+            scope: "shipping",
+            status: "open",
+            content: "The probe fee is 83 dollars for domestic deliveries.",
+          },
+        ]),
+      },
+    );
+    try {
+      f.release.resolve();
+      const marked = {
+        role: "user",
+        text: "[session-only] Use the probe fee of 83 dollars.",
+      } as const;
+      const prefix = partial
+        ? [{ role: "assistant", text: "Checking." } as const]
+        : [];
+      const queued = [marked, ...prefix, extra];
+      f.setMessages(queued);
+      await f.tick();
+      const reply = {
+        role: "assistant",
+        text: "The probe fee is 83 dollars for domestic deliveries. ".repeat(6),
+      } as const;
+      f.setMessages([...queued, reply]);
+      await f.tick();
+      expect(await loadAll()).toHaveLength(0);
+      expect(f.prompts).toEqual([]);
+      expect(ev(readEvidenceLog(), "auto_capture_skipped").at(-1)?.reason).toBe(
+        "session_only",
+      );
+    } finally {
+      await f.cleanup();
+    }
+  });
+}
+
+test("bounded capture omits a marked reply beyond the 40-user window", async () => {
+  const f = fixture({ captureEveryNTurns: 1 });
+  try {
+    f.release.resolve();
+    f.setMessages([
+      { role: "user", text: "[session-only] Use the probe fee of 83 dollars." },
+      extra,
+      {
+        role: "assistant",
+        text: "The probe fee is 83 dollars for domestic deliveries. ".repeat(6),
+      },
+      ...Array.from({ length: 39 }, () => extra),
+    ]);
+    await f.tick();
+    expect(f.prompts).toHaveLength(1);
+    expect(f.prompts[0]).toContain("Another requirement");
+    expect(f.prompts[0]).not.toContain("probe fee");
+  } finally {
+    await f.cleanup();
+  }
+});
+
 for (const [route, options, fullHistory] of [
   ["lock", { generateOverrides: { options: { temperature: 0 } } }, true],
   ["match", { captureOptions: { "test/capture": { temperature: 0 } } }, true],
@@ -972,11 +1038,15 @@ for (const [route, options, fullHistory] of [
       f.setMessages([marked, ...later]);
       await f.tick();
       expect(f.prompts).toEqual(fullHistory ? [] : ["generate.text"]);
-      // Once the host replaces the history, even a session call is safe.
+      // Replacing history does not prove which turn owns a late reply.
       f.setMessages(original);
       await f.tick();
       expect(f.prompts).toEqual(
-        fullHistory ? ["session.generate"] : ["generate.text", "generate.text"],
+        fullHistory ? [] : ["generate.text", "generate.text"],
+      );
+      await f.tick("independent");
+      expect(f.prompts.at(-1)).toBe(
+        fullHistory ? "session.generate" : "generate.text",
       );
     } finally {
       await f.cleanup();

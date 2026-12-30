@@ -21,11 +21,16 @@ model extraction for a marked window, including at
 reply at the start of the next batch. Look for `auto_capture_skipped`
 with `reason=session_only`.
 
-A bounded request can resume when the marker and reply leave the window
-(the last 40 user messages by default) or a new independent batch starts
+A user can queue a new request before an earlier reply finishes, even
+between parts of a reply. The host does not identify which request owns
+each part. After a marker, capture therefore omits assistant text while
+the session's in-memory history is retained. This includes unrelated
+replies. Bounded extraction can resume on unmarked user text once the
+marker leaves the last 40 user messages or an independent batch starts
 with `captureDelta`. OpenCode's sampling lock and matching capture profiles
-can use full session history. For these routes, extraction stays off while
-the marker appears anywhere in the transcript supplied by the host.
+can send the whole conversation. Those routes stay off for the rest of
+that in-memory history, even if the marker disappears. A fresh session
+starts independently.
 
 For these full-history calls, capture checks the user messages again
 immediately before dispatch and before accepting the result. Changed or
@@ -60,8 +65,9 @@ queued. The host does not identify which message started each tool.
 Once capture sees the marker, it stops mining that session's in-memory
 tool history, including later results and file attribution, for as long
 as that history is retained. This can also withhold unrelated failures.
-Conversation capture can resume independently. Tool logs and explicit
-writes are unchanged.
+With `captureOnSignal` enabled, tool calls can no longer trigger capture
+in that history. A guided user statement can still trigger it. Tool logs
+and explicit writes are unchanged.
 
 Only separate unmarked user messages can supply deterministic guided
 rules when that option is enabled. Put lasting rules in a separate

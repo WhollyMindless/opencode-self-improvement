@@ -60,21 +60,19 @@ The marker covers that entire message. Send permanent rules separately.
 
 To prevent a reply from turning the exception into a permanent rule, OCSI
 skips model extraction for the entire capture window containing the marker.
-By default that window can include the last 40 user messages. With a
-sampling lock or matching capture profile, OpenCode can use full session
-history, so extraction stays off while the marker remains anywhere in
-the host transcript. It also stays off if OpenCode retains recent history
-that capture cannot inspect after shortening a conversation. Changes to
-user messages during a full-history call discard the result. Unrelated
-discoveries can be delayed or lost. Bounded capture also omits replies
-after a checkpoint until the next user message, or for the rest of the
-batch if the host has rendered the checkpoint as conversation text.
-A background notice after a checkpoint also blocks full-history extraction.
+By default that window can include the last 40 user messages. A queued
+request can arrive before an earlier reply or tool result. Once a marker
+is seen, capture excludes assistant replies and tool results for as long
+as that session's in-memory history is retained. This can lose unrelated
+discoveries. Bounded capture can resume on independent user text.
+
+With a sampling lock or matching capture profile, OpenCode can send full
+session history. These routes stay off for that history because they cannot
+omit individual replies. Start a fresh session to resume normal capture.
+When a checkpoint hides retained history or a background notice follows it,
+full-history extraction also stays off while that context is present.
 During compaction, a message that cannot be confirmed as yours can be
 omitted to keep background output out of saved rules.
-Once the marker is seen, automatic capture stops using that session's
-in-memory tool history, including later results. A queued message can
-otherwise make an earlier tool result look like it belongs to a new turn.
 With `captureGuidedRules` enabled, separate unmarked user messages still
 qualify for verbatim rule capture.
 The marker does not hide messages from the host or change explicit saves.
