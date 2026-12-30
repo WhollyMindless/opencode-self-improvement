@@ -17,10 +17,11 @@ Capture records the kind of statement, and the verdict follows the class:
 | Authority is unclear | Omit `klass` | Keep plain guidance and its staleness caveat; emit no CONFLICT verdict. |
 
 For a unique declaration within the scan below, the check considers all
-active specifications visible to the session before ranking. A new requirement
-can invalidate an earlier instruction even if the new row stays out of the
-prompt. Injection, open threads, compaction, recall and contextual pull
-replace disputed prose and quotes with a clarification request. The stored
+active specifications visible to the [session](../STYLE.md#session) before
+ranking. A new requirement can invalidate an earlier instruction even if the
+new row stays out of the [prompt](../STYLE.md#prompt). Injection, open threads,
+[compaction](../STYLE.md#compaction), recall and contextual pull replace
+disputed prose and quotes with a clarification request. The stored
 memories stay intact, so the question can recur until the conflict is resolved.
 Retire the obsolete row after confirming the requirement. Editing prose
 or keywords clears the edited row's classification. While that replacement
