@@ -132,6 +132,8 @@ export interface GateContext {
   // without it FAILS CLOSED: the author asked for nothing durable, so
   // silently promoting would be the opposite of the request.
   sessionFacts?: { addSessionFact(sid: string, content: string): void };
+  // Set by capture, independent of tags supplied to explicit saves.
+  automaticSessionFact?: boolean;
   // True when the session exercised the code (read/grep/edit/bash results
   // recorded). Empirical engagement substitutes for hand-copied refs (gate
   // injection): the write encodes behavior that actually happened here, so the
@@ -1258,14 +1260,21 @@ export async function runWriteGate(
           "durably.",
       );
     }
-    // The fact dies; its recording does not. This line is the durable half:
-    // the incoming text, addressed by nothing, visible to memory_evidence.
+    // Explicit saves promise a transcript in evidence. Automatic capture
+    // must not copy the user's temporary instruction into that log.
+    const automatic = ctx.automaticSessionFact;
+    if (automatic && isQuarantined(candidate))
+      return refuse(
+        "session_quarantined",
+        [],
+        "Quarantined text cannot enter session context.",
+      );
     await rec("session_scoped", {
       gate: 4,
       scope: candidate.scope,
       type: candidate.type,
       ch,
-      content: flattenMemoryText(candidate.content),
+      content: automatic ? undefined : flattenMemoryText(candidate.content),
       chain,
     });
     ctx.sessionFacts.addSessionFact(laneSid, candidate.content);

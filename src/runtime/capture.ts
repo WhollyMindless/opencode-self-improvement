@@ -58,6 +58,7 @@ import {
   parseCandidatesDecoded,
   parseModelRef,
 } from "../capture/candidates.ts";
+import { scopeSessionFacts } from "../capture/session-facts.ts";
 import { touchedFiles } from "../capture/triggers.ts";
 import { materializePremiseCertificate } from "../capture/checked.ts";
 import {
@@ -116,6 +117,7 @@ interface CaptureDependencies {
   instanceDir: string | undefined;
   gateContext: (sid?: string) => GateContext;
   guarded: typeof Guarded;
+  sessionFacts?: GateContext["sessionFacts"];
   /**
    * Called after a guided promotion so each tracked session can include
    * the row on its next request. If the callback is missing or fails,
@@ -345,6 +347,7 @@ export function configureAutoCapture(
     instanceDir,
     gateContext,
     guarded,
+    sessionFacts,
     onGuidedPromoted,
     subscriptionFailed,
   }: CaptureDependencies,
@@ -1269,6 +1272,16 @@ export function configureAutoCapture(
               c.original = undefined;
           }
         }
+        const proposed = candidates.length;
+        candidates = scopeSessionFacts(candidates, ruleUserText);
+        if (proposed > candidates.length)
+          await recordBestEffort(
+            "auto_capture_session_withheld",
+            { session: sid, trigger, withheld: proposed - candidates.length },
+            false,
+            sid,
+            captureGate.evidenceContext,
+          );
         // The hint channel is granted, not inherited. A quote found in a user
         // turn establishes that the user typed the words; it cannot establish
         // that the words are about THIS repository, because the task brief is a
@@ -1362,6 +1375,7 @@ export function configureAutoCapture(
                 type: c.type,
                 scope: c.scope,
                 content: c.content,
+                ...(c.session ? { session: true } : {}),
                 ...(c.status ? { status: c.status } : {}),
                 ...(c.kw ? { kw: c.kw } : {}),
                 ...(submittedFiles.length ? { files: submittedFiles } : {}),
@@ -1386,6 +1400,8 @@ export function configureAutoCapture(
               }),
               {
                 ...captureGate,
+                sessionFacts,
+                automaticSessionFact: c.session,
                 durable,
                 explicitCorrection:
                   !!original && normWs(original) === correction,

@@ -208,6 +208,7 @@ export function parseCandidatesDecoded(
         ...(status
           ? { type, scope, content, status }
           : { type, scope, content }),
+        ...(o.session === true ? { session: true } : {}),
         ...(kw ? { kw } : {}),
         ...(guided ? { guided: true, ...conflict } : {}),
         ...(original ? { original } : {}),
