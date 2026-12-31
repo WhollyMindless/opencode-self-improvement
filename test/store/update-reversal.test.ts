@@ -1,6 +1,9 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { deletionsFile } from "../../src/core/config/paths.ts";
+import { parseLine } from "../../src/core/logfmt/format.ts";
+import { readLines } from "../../src/core/logfmt/read.ts";
 import {
   resetSessionScopes,
   resolveRepo,
@@ -13,6 +16,7 @@ import { loadAll } from "../../src/store/files/load.ts";
 import { markSuperseded } from "../../src/store/files/supersede.ts";
 import type { Memory } from "../../src/store/model/memory.ts";
 import { isActive } from "../../src/store/model/predicates.ts";
+import { startViewer } from "../../src/viewer/server.ts";
 import { type LoadedPlugin, loadPlugin, withTempStore } from "../harness.ts";
 import { readEvidenceLog } from "../helpers/logfmt.ts";
 import { waitFor } from "../helpers/wait-for.ts";
@@ -315,6 +319,76 @@ describe("active-ID correction and reversal", () => {
     expect(active[0].kw).toEqual(["dispatch"]);
     expect(active[0].verify).toBeUndefined();
     expect(active[0].tags).not.toContain("code-checked");
+  });
+
+  test("viewer edits cannot inherit or reassert a capture's code check on reversal", async () => {
+    const original = await captureChecked();
+    const viewer = await startViewer(0);
+    try {
+      let current = original;
+      for (const value of [52, 37]) {
+        // The form omits tags. On reversal, also try supplying the verdict
+        // directly and packed into a comma-delimited tag.
+        const response = await viewer.server.fetch(
+          new Request(new URL("/api/edit", viewer.url), {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({
+              ts: current.ts,
+              type,
+              scope,
+              content: wording(value),
+              reason: "Correct dispatch hold",
+              tags:
+                value === 37
+                  ? ["auto-capture", "code-checked", "shipping,code-checked"]
+                  : undefined,
+            }),
+          }),
+        );
+        expect(response.status).toBe(200);
+        const result = (await response.json()) as { superseded_by: string };
+        const all = await rows();
+        const active = all.filter(isActive);
+        expect(active).toHaveLength(1);
+        const [next] = active;
+        expect(next.ts).toBe(result.superseded_by);
+        expect(next.content).toBe(wording(value));
+        expect(next.files).toEqual(original.files);
+        expect(next.kw).toEqual(original.kw);
+        expect(next.repo).toBe(original.repo);
+        expect(next.repoPath).toBe(original.repoPath);
+        expect(next.status).toBe(original.status);
+        expect(next.verify).toBeUndefined();
+        expect(next.tags).toEqual(
+          value === 37 ? ["auto-capture", "shipping"] : ["auto-capture"],
+        );
+        expect(all.find((row) => row.ts === current.ts)?.superseded_by).toBe(
+          next.ts,
+        );
+        const stored = all.find((row) => row.ts === original.ts);
+        expect(stored?.verify).toBe(original.verify);
+        expect(stored?.tags).toEqual(original.tags);
+        const audit = (await readLines(deletionsFile())).map(parseLine).at(-1);
+        expect(audit).toMatchObject({
+          action: "edited",
+          original_ts: current.ts,
+          superseded_by: next.ts,
+        });
+        expect(audit?.verify).toBe(current.verify);
+        const recall = await plugin.tools.memory_recall.execute(
+          { query: source },
+          ctx(`viewer-fresh-${value}`),
+        );
+        expect(recall.content).toContain(next.content);
+        expect(recall.content).not.toContain(current.content);
+        expect(recall.content).toContain("[unverified]");
+        expect(recall.content).not.toContain("[code-checked]");
+        current = next;
+      }
+    } finally {
+      viewer.server.stop(true);
+    }
   });
 
   test("a capture's code check cannot vouch for edited text or its later reversal", async () => {
