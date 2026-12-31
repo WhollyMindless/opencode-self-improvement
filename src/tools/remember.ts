@@ -55,8 +55,7 @@ export const register: ToolRegister = (editor, deps) => {
         if (refusal) return refusal;
         const outcome = await runWriteGate(candidate, {
           ...gateContext(sid),
-          // Only this entry point holds the volatile map; a session-flagged
-          // write from any other gate caller fails closed without it.
+          // A session-flagged write fails closed without the volatile map.
           sessionFacts: sessions,
         });
         // A session-scoped fact is NOT a durable row: the reply must say so

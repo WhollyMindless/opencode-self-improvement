@@ -8,6 +8,7 @@ import { type Memory } from "../store/model/memory.ts";
 import { isInjectable } from "../store/model/predicates.ts";
 import { readerFromSid, visibleTo } from "../store/model/visibility.ts";
 import { cmpTs } from "../core/cmp-ts.ts";
+import { updatedSpecs } from "../recall/updated-specs.ts";
 import { formatMemory } from "./format.ts";
 
 // Deterministic fingerprint of the rows that can affect injection. Hash the
@@ -18,6 +19,7 @@ import { formatMemory } from "./format.ts";
 export async function storeVersion(
   rows?: Memory[],
   sid?: string,
+  store?: readonly Memory[],
 ): Promise<string> {
   // Repo-scoped: model-facing reads see the caller's repo + global rows.
   const mems = (rows ?? visibleTo(await loadAll(), readerFromSid(sid))).filter(
@@ -30,6 +32,19 @@ export async function storeVersion(
     if (cmpTs(m.ts, max) > 0) max = m.ts;
     hash.update(JSON.stringify([m.ts, formatMemory(m)]));
     hash.update("\n");
+  }
+  // Blocking or restoring an edited predecessor changes the dispute
+  // without moving any active row. Only hash inputs that can veto a spec.
+  if (store && mems.some((m) => m.klass === "spec")) {
+    const history = updatedSpecs(mems, store);
+    const refs = new Set(
+      mems.filter((m) => m.klass === "spec").map((m) => m.ref),
+    );
+    for (const [ref, group] of history) {
+      if (refs.has(ref))
+        for (const m of group)
+          hash.update(JSON.stringify([ref, m.ts, m.claim]));
+    }
   }
   return `${mems.length}:${max}:${hash.digest("hex")}`;
 }

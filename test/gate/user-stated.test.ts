@@ -22,9 +22,12 @@ import { loadAll } from "../../src/store/files/load.ts";
 import type { Memory } from "../../src/store/model/memory.ts";
 import { isActive } from "../../src/store/model/predicates.ts";
 import { loadPlugin, withTempStore } from "../harness.ts";
+import { TestHost } from "../simulator/host.ts";
 
 // Mirrors USER_STATED_TAG; a literal keeps this file loadable on the base.
 const USER_STATED = "user-stated";
+const unverified =
+  "Not marked user-stated: could not verify userQuote against this session's user messages.";
 
 const mem = (
   ts: string,
@@ -80,6 +83,37 @@ describe("#847 user-stated memory", () => {
     );
   };
 
+  test("missing host history leaves both tools gated without claiming a mismatch", async () => {
+    const directory = join(store.root, "no-history");
+    mkdirSync(directory);
+    const host = new TestHost("no-history", { directory });
+    expect(host.host.tools.userMessages).toBeUndefined();
+    try {
+      await host.start();
+      const args = {
+        type: "context",
+        scope: "staging",
+        content: "The staging database runs on port 5433.",
+        userQuote: "Remember this",
+      };
+      const saved = await host.invoke("s", "memory_remember", args);
+      expect(saved.content).toContain("ambiguous_memory");
+      expect(saved.content).toEndWith(unverified);
+      expect(await loadAll()).toEqual([]);
+
+      const original = "The staging database runs on port 5432.";
+      seedStated("2026-10-01T09:00:00.000Z", args.type, args.scope, original);
+      const updated = await host.invoke("s", "memory_update", args);
+      expect(updated.content).toContain("ambiguous_memory");
+      expect(updated.content).toEndWith(unverified);
+      expect((await loadAll()).filter(isActive).map((m) => m.content)).toEqual([
+        original,
+      ]);
+    } finally {
+      await host.close();
+    }
+  });
+
   test("AC1 red/green: the ticket repro saves on the first try", async () => {
     const plugin = await freshProject();
     try {
@@ -95,6 +129,7 @@ describe("#847 user-stated memory", () => {
         { sessionID: "opens-with-remember", callID: "remember-1" },
       );
       expect(saved.content).toContain("Remembered");
+      expect(saved.content).not.toContain("Not marked user-stated");
       expect(saved.content).not.toContain("ambiguous_memory");
       const row = (await loadAll()).find(isActive);
       expect(row?.content).toBe("The user prefers short commit messages.");
@@ -276,7 +311,7 @@ describe("#847 user-stated memory", () => {
         userQuote: "the database moved",
       });
       expect(replaced.content).toContain("Updated");
-      expect(replaced.content).toContain("Not marked user-stated");
+      expect(replaced.content).toEndWith(unverified);
       const active = (await loadAll()).filter(isActive);
       expect(active).toHaveLength(1);
       expect(active[0]?.tags ?? []).not.toContain(USER_STATED);
@@ -366,7 +401,7 @@ describe("#847 user-stated memory", () => {
           { sessionID: "unsupported", callID: "remember" },
         );
         expect(refused.content).toContain("ambiguous_memory");
-        expect(refused.content).toContain("Not marked user-stated");
+        expect(refused.content).toEndWith(unverified);
         expect((await loadAll()).filter(isActive)).toEqual([]);
       } finally {
         await plugin.cleanup();

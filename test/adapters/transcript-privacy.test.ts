@@ -36,3 +36,18 @@ for (const type of ["reasoning", "thinking"]) {
     });
   }
 }
+
+test("legacy synthetic user parts cannot supply guidance or fallback text", () => {
+  const notice = "The shipping fee must be $83.";
+  const real = "Preserve the original column names.";
+  const generated = { type: "text", synthetic: true, text: notice };
+  const decoded = decodeTranscript([
+    { info: { role: "user" }, parts: [generated], text: notice },
+    { role: "user", parts: [generated, { type: "text", text: real }] },
+    { type: "compaction", recent: "" },
+    { role: "user", content: [generated], text: notice },
+  ]);
+  expect(decoded).toHaveLength(4);
+  expect(flattenTranscript(decoded)).toBe(`user: ${real}`);
+  expect(decoded?.[3].hiddenHistory).toBe(true);
+});

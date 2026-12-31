@@ -11,6 +11,7 @@ import { recentConvergenceSummary } from "../capture/triggers.ts";
 import { flattenMemoryText } from "../store/sanitize.ts";
 import { cmpTs } from "../core/cmp-ts.ts";
 import { cappedFrontier, FRONTIER_HEADER } from "./budget.ts";
+import { clarifySpec, disputedSpecRefs } from "../recall/conflicts.ts";
 import { certificatesFor } from "../recall/verify.ts";
 import { type TransformOutput } from "./pull.ts";
 
@@ -37,6 +38,7 @@ const frontierOrder = new SessionLru(SESSION_CAP, (sid) => {
 export interface DigestOptions {
   // Rows the caller already loaded for this request (shared with the epoch).
   rows?: Memory[];
+  disputedRefs?: ReadonlySet<string>;
   frontierBudget?: number;
   hold?: { ridingRows: ReadonlySet<string>; summary?: string };
 }
@@ -60,9 +62,8 @@ export async function systemDigest(
   // the sid carried on this flow's input — never a global re-read
   // after the loadAll await.
   const reader = readerFromSid(sid);
-  const mems = (opts.rows ?? visibleTo(await loadAll(), reader)).filter(
-    isInjectable,
-  );
+  const store = opts.rows ?? visibleTo(await loadAll(), reader);
+  const mems = store.filter(isInjectable);
   if (!mems.length) return;
   // CACHE-STABLE BY CONSTRUCTION (issue): this line carries no row count
   // and no latest-ts. Both change on every promoted write, and the digest rides
@@ -92,12 +93,14 @@ export async function systemDigest(
   // When the budget cannot hold even the header line, no row can ride the
   // frontier, so skip the certificate pass: verification latency must never
   // ride a prompt build whose rows will all be omitted anyway.
+  const refs = opts.disputedRefs ?? disputedSpecRefs(mems, repoDir, store);
+  const rendered = open.map((m) => clarifySpec(m, refs));
   const verifyRendered =
     budget > FRONTIER_HEADER.length
-      ? certificatesFor(open, repoDir)
+      ? certificatesFor(rendered, repoDir)
       : new Map<Memory, Memory>();
   const frontier = cappedFrontier(
-    open.map((m) => verifyRendered.get(m) ?? m),
+    rendered.map((m) => verifyRendered.get(m) ?? m),
     budget,
   );
   output.system.push(`\n${frontier.block}`);

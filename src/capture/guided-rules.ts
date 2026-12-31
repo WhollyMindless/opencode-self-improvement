@@ -19,12 +19,10 @@
 //   fallback row.
 // - All functions are TOTAL like the rest of capture: junk input yields
 //   []/passthrough, never a throw.
+import { guidedValues, normWs, specEvidence } from "./attest.ts";
 import type { CaptureCandidate } from "./prompt.ts";
 
-/** Same normalisation the runtime quote check uses. */
-export function normWs(s: string): string {
-  return s.replace(/\s+/g, " ").trim();
-}
+export { normWs };
 
 /** Cap mirrors the store's original field; a quote is a substring, so a
  * truncation at a space boundary stays verbatim. */
@@ -142,6 +140,18 @@ export function mergeGuidedCandidates(
     // user's sentence now yields an extra fallback row instead of a merge. The
     // fact survives either way; a merge that quotes the wrong fact does not.
     const match = out.find((c) => {
+      // An unsupported rewrite would lose its grant at attestation.
+      // Leave the quote available for the verbatim fallback instead.
+      // A verbatim incomplete spec loses its comparison fields, so a
+      // stray claim cannot require a second copy of the same sentence.
+      // Check this sentence alone here. A later correction vetoes the
+      // earlier spec at write time and must not revive it as a fallback.
+      const spec = specEvidence(c, quote, quote);
+      if (
+        spec === "unsupported" ||
+        (spec !== "verbatim" && guidedValues(c, quote) === "unsupported")
+      )
+        return false;
       if (c.original !== undefined) return normWs(c.original) === quote;
       if (normWs(c.content) === quote) return true;
       return (
