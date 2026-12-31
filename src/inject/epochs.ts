@@ -162,19 +162,15 @@ function foreignWrites(
             .map((m) => m.ts),
         )
       : new Set<string>();
-  // Foreign PURE additions: foreign rows that are not the active successor of
-  // any row present at the freeze. A foreign row that continues a pre-freeze
-  // supersession chain is a correction — corrections stay visible and bust on
-  // purpose — so it is not a pure addition, no matter how many hops the chain
-  // runs (blue -> green -> silver). Only pure additions are held out when an
-  // unrelated change forces a rebuild (a block, a retirement), so blocking one
-  // row cannot smuggle a withheld foreign write into the delivered bytes.
+  // Follow corrections from rows known at the freeze, admitted later, or
+  // written by this session. A sibling may correct our save before the next
+  // rebuild. Keep unrelated additions out even when a rebuild is forced.
   const foreignPureAdds = new Set<string>();
   const admitted = new Set(knownRows);
   if (boundary !== undefined && foreignAdds.size) {
     const byTs = new Map(store.map((r) => [r.ts, r]));
     for (const a of store) {
-      if (a.ts > boundary && !knownRows?.has(a.ts)) continue;
+      if (a.ts > boundary && !knownRows?.has(a.ts) && !mine.has(a.ts)) continue;
       let cur: Memory | undefined = a;
       const seen = new Set<string>();
       while (cur?.superseded_by && !seen.has(cur.ts)) {
@@ -445,6 +441,7 @@ export function createInjectionEpochs({
       count: lane.facts.size,
     };
   };
+  const relevanceLimit = 5;
   // Render the complete memory section for one request: the standing digest
   // (static line + frontier + convergence — prompt-independent by
   // construction) and this epoch's relevance block (prompt-dependent by
@@ -469,7 +466,7 @@ export function createInjectionEpochs({
     factCount: number;
     prefix: string;
     rode: Memory[];
-    hasCandidates: boolean;
+    candidateCount: number;
     refs: MemoryRefs;
     /** Guided rows the selector put in the block (pre-budget), by ts. */
     guidedIds: string[];
@@ -494,7 +491,7 @@ export function createInjectionEpochs({
     const reader = readerFromSid(sid);
     const sel = await selectRelevant(
       prompt,
-      5,
+      relevanceLimit,
       mems,
       // Selection does not read the use ledger: injected prefix bytes are a
       // pure function of the store rows and the prompt.
@@ -560,7 +557,7 @@ export function createInjectionEpochs({
       factCount: facts.count,
       prefix,
       rode,
-      hasCandidates: sel.selected.length > 0,
+      candidateCount: sel.selected.length,
       refs: deriveMemoryRefs(rode.map((m) => sel.rendered.get(m) ?? m)),
       guidedIds,
       guidedRodeIds,
@@ -672,28 +669,23 @@ export function createInjectionEpochs({
       : mems;
     const built = await buildMemorySection(sid, eligible, prompt, disputedRefs);
     if (obsolete()) return;
-    // When the core and relevance block both match, adopt the latest
-    // fingerprint and prompt while keeping the delivered bytes.
-    if (
-      cached &&
-      cached.prefix === built.prefix &&
-      cached.block === built.block
-    ) {
-      epoch.set(sid, {
-        ...cached,
-        admitted,
-        version,
-        prompt,
-        ridingRows: new Set(built.rode.map((m) => m.ts)),
-        corrections: new Map(),
-        holdsCorrection: false,
-        coreBlock: built.coreBlock,
-        statusBlock: built.statusBlock,
-        factsGen: built.factsGen,
-        factCount: built.factCount,
-      });
-      return;
+    const sameBytes =
+      cached && cached.prefix === built.prefix && cached.block === built.block;
+    const extra = new Set<string>();
+    if (cached && mine.size) {
+      for (const row of eligible)
+        if (mine.has(row.ts) && !cached.ownRows.has(row.ts)) extra.add(row.ts);
     }
+    // Even an unselected save can change term weights. When the selection
+    // limit or budget can hide a match, check the ranking without those saves
+    // before accepting identical bytes on a new prompt.
+    const checkRanking =
+      cached &&
+      prompt !== cached.prompt &&
+      extra.size > 0 &&
+      (built.candidateCount >= relevanceLimit ||
+        built.candidateCount > built.rode.length);
+
     // Riding bytes: a pure addition this session wrote itself is
     // information it already has — the model produced it, it is in the
     // transcript. Re-render the section with every row authored SINCE these
@@ -702,12 +694,7 @@ export function createInjectionEpochs({
     // the frozen bytes keep riding. For a verified update, also restore the
     // predecessor the model already saw. Other changes remain visible to the
     // comparison and can still change the bytes.
-    if (cached && !revoked) {
-      const extra = new Set(
-        mems
-          .filter((m) => mine.has(m.ts) && !cached.ownRows.has(m.ts))
-          .map((m) => m.ts),
-      );
+    if (cached && !revoked && (!sameBytes || checkRanking)) {
       // Rows THIS session retired after the freeze that were ACTIVE in the
       // frozen bytes: the row existed when these bytes froze (row.ts <=
       // cached.at) and the supersession chain from it is the session's own —
@@ -864,7 +851,7 @@ export function createInjectionEpochs({
           // Filtering cannot create a match if eligible rows had no
           // candidates before budgeting. A budget miss can still hide a hit.
           const rescore =
-            changedPrompt && (messageDelivery || built.hasCandidates);
+            changedPrompt && (messageDelivery || built.candidateCount > 0);
           const candidate =
             rescore && extra.size
               ? await buildMemorySection(
@@ -889,7 +876,7 @@ export function createInjectionEpochs({
             ...cached,
             admitted,
             version,
-            ...(pivot
+            ...(pivot || (sameBytes && candidate.coreBlock === cached.coreBlock)
               ? {
                   prompt,
                   ridingRows: new Set(next.rode.map((row) => row.ts)),
@@ -912,6 +899,24 @@ export function createInjectionEpochs({
       }
     }
     if (obsolete()) return;
+    // When the core and relevance block both match, adopt the latest
+    // fingerprint and prompt while keeping the delivered bytes.
+    if (sameBytes) {
+      epoch.set(sid, {
+        ...cached,
+        admitted,
+        version,
+        prompt,
+        ridingRows: new Set(built.rode.map((m) => m.ts)),
+        corrections: new Map(),
+        holdsCorrection: false,
+        coreBlock: built.coreBlock,
+        statusBlock: built.statusBlock,
+        factsGen: built.factsGen,
+        factCount: built.factCount,
+      });
+      return;
+    }
     const at = new Date().toISOString();
     // Include blocked IDs so restoring a pre-existing row cannot make
     // it look like a new addition. Removing rows never lowers the boundary.
