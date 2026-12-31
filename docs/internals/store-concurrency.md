@@ -58,6 +58,25 @@ alarms. Older rows can contain raw Windows paths inside quotes, and older
 writers can append fields after `esc=1`. Both forms can load correctly and
 change spelling when formatted again.
 
+### Inspect a private copy offline
+
+From a source checkout, run `bun scripts/inspect-snapshot.ts FILE [EXPECTED_SHA256]`
+on a stationary, private copy of one daily memory file or undo snapshot.
+The script reads a regular file of up to 64 MiB, with a 1 MiB limit per
+physical line. It takes no locks and never modifies the store or restores data.
+Keep the file and any reference digest private.
+
+The JSON result reports the first problem and its one-based line when known.
+Exit 0 means the nonblank rows passed the UTF-8, token, required field and
+timestamp checks. Exit 1 indicates a finding, including a digest mismatch
+or a warning for an empty copy or a missing final newline. Exit 2 means
+inspection was unavailable, for example because a limit was exceeded.
+
+Use a digest recorded independently for **that exact version**. A mismatch
+means the bytes differ, even if only line endings changed. Without a reference,
+integrity stays `unverified`. Removing whole rows can leave a well-formed
+file. Even a match cannot establish correctness or authorize a restore.
+
 ### Proposed safeguards for [#587](https://github.com/abogartz/opencode-self-improvement/issues/587)
 
 Start with a read-only diagnostic during the existing startup read. Check
