@@ -1833,6 +1833,7 @@ describe("epoch freeze (cache-safe injection)", () => {
     "opt-out",
     "redacted successor",
     "frontier",
+    "reopened frontier",
     "budget",
   ] as const)(
     "%s correction still refreshes the next request",
@@ -1862,6 +1863,7 @@ describe("epoch freeze (cache-safe injection)", () => {
         mode === "foreign" ? "ses-other-writer" : sid,
         originalTs,
         correction,
+        mode === "reopened frontier" ? "open" : undefined,
       );
       if (mode === "redacted successor") rewriteContent(successor, redacted);
       const after = await deliveredSystem(loaded, sid);
@@ -1885,6 +1887,8 @@ describe("epoch freeze (cache-safe injection)", () => {
     ["message", "rephrase"],
     ["system", "frontier update"],
     ["message", "frontier update"],
+    ["system", "verified update"],
+    ["message", "verified update"],
   ])(
     "%s delivery holds a later save after a %s with a retired match",
     async (channel, mode) => {
@@ -1894,7 +1898,7 @@ describe("epoch freeze (cache-safe injection)", () => {
       seed("pattern", "build", "Build with make all.", {
         ts: "2026-10-01T09:00:00.000Z",
       });
-      const open = mode === "frontier update";
+      const open = mode === "frontier update" || mode === "verified update";
       const retired = seed("pattern", "deploy", "Signed charts require helm.", {
         ts: "2026-10-01T09:00:01.000Z",
         status: open ? "open" : "settled",
@@ -1931,6 +1935,23 @@ describe("epoch freeze (cache-safe injection)", () => {
       const invalidations = async () =>
         (await sessions.buildPayload(sid))?.stats?.invalidations;
       expect(await invalidations()).toBe(repeat ? 0 : 1);
+      if (mode === "verified update") {
+        const next = await updateDeployment(
+          loaded,
+          sid,
+          widget,
+          "Widget deployment uses the green lane.",
+          "settled",
+        );
+        const rows = await loadAll();
+        const previous = rows.find((row) => row.ts === widget);
+        const successor = rows.find((row) => row.ts === next);
+        if (!previous || !successor) throw new Error("Missing update chain");
+        sessions.noteCorrection(sid, previous, successor);
+        expect(await request()).toBe(before);
+        expect(credits).toBe(2);
+        expect(await invalidations()).toBe(1);
+      }
       await rememberAs(
         sid,
         "context",

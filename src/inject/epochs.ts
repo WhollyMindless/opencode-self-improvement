@@ -762,26 +762,21 @@ export function createInjectionEpochs({
       // A topic switch scores active rows while keeping the original frontier.
       // Restore earlier retirements for that frontier only. Later retirements
       // still belong in the comparison against the selected topic.
-      const compare = (rows: Memory[], text: string) => {
+      const compare = (rows: Memory[], text: string, digestRows = rows) => {
         const ignored = cached.retiredAtSelection;
         const ranking = ignored?.size
           ? rows.filter(
               (row) => !ignored.has(row.ts) || !sessionSuperseded.has(row.ts),
             )
           : rows;
-        return buildMemorySection(sid, ranking, text, disputedRefs, rows);
+        return buildMemorySection(sid, ranking, text, disputedRefs, digestRows);
       };
       if (restored?.tips.size) {
         const currentRiding = new Set(
           built.rode.map((m) => restored.tips.get(m.ts) ?? m.ts),
         );
-        // Frontier and convergence are part of the same prefix. Also check
-        // that the replacement did not evict a riding row from the budget.
-        if (
-          built.parts.length === cached.parts.length &&
-          built.parts.every((part, i) => part === cached.parts[i]) &&
-          [...cached.ridingRows].every((id) => currentRiding.has(id))
-        ) {
+        // A replacement that evicts a riding row from the budget ends the hold.
+        if ([...cached.ridingRows].every((id) => currentRiding.has(id))) {
           const remaining = new Set(
             eligible.filter(
               (m) =>
@@ -796,14 +791,23 @@ export function createInjectionEpochs({
           // counted), so a mixed curation — a verified riding correction
           // plus a retired open row — still reproduces the frozen bytes.
           const counterfactual: Memory[] = [];
+          // Rank the verified predecessor, but render the frontier with its
+          // live replacement. A correction that changes an open thread must
+          // refresh the prefix. Unrelated held saves and retirements must not.
+          const digestRows: Memory[] = [];
           for (const row of store) {
             const predecessor = restored.predecessors.get(row.ts);
             if (predecessor) counterfactual.push(predecessor);
-            else if (sessionSuperseded.has(row.ts))
-              counterfactual.push({ ...row, superseded_by: undefined });
-            else if (remaining.has(row)) counterfactual.push(row);
+            else if (restored.tips.has(row.ts)) digestRows.push(row);
+            else if (sessionSuperseded.has(row.ts) || remaining.has(row)) {
+              const frozen = sessionSuperseded.has(row.ts)
+                ? { ...row, superseded_by: undefined }
+                : row;
+              counterfactual.push(frozen);
+              digestRows.push(frozen);
+            }
           }
-          const back = await compare(counterfactual, prompt);
+          const back = await compare(counterfactual, prompt, digestRows);
           if (obsolete()) return;
           // The held comparison matches the SELECTION bytes. When a volatile
           // fact joined or left the map since these bytes froze, the
