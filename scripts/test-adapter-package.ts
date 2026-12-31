@@ -10,6 +10,7 @@ import {
   readdirSync,
   readFileSync,
   realpathSync,
+  renameSync,
   rmSync,
   symlinkSync,
   unlinkSync,
@@ -36,30 +37,50 @@ env.OPENCODE_MEMORY_DIR = join(work, "memory");
 env.OPENCODE_COMMANDS_DIR = join(work, "commands");
 
 async function run(label: string, args: string[], cwd = consumer) {
-  const process = Bun.spawn(args, { cwd, env, stdout: "pipe", stderr: "pipe" });
+  const process = Bun.spawn(args, {
+    cwd,
+    env,
+    stdout: "pipe",
+    stderr: "pipe",
+    timeout: 300_000,
+    killSignal: "SIGKILL",
+  });
   const [code, stdout, stderr] = await Promise.all([
     process.exited,
     new Response(process.stdout).text(),
     new Response(process.stderr).text(),
   ]);
-  assert.equal(code, 0, `${label}\n${stdout}\n${stderr}`);
+  assert.equal(
+    code,
+    0,
+    `${label} (${process.signalCode ?? code})\n${stdout}\n${stderr}`,
+  );
   console.log(`${label}: passed`);
+  return stdout;
 }
 
 // Pack from separate clean trees so a stale build cannot hide a skipped hook.
 async function pack(tool: "bun" | "npm") {
   const stage = join(work, tool);
   mkdirSync(stage);
-  for (const file of ["package.json", ...manifest.files]) {
-    if (!file.startsWith("dist/"))
+  for (const file of ["package.json", ".gitignore", ...manifest.files]) {
+    if (!/^dist(?:[\\/]|$)/.test(file))
       cpSync(join(root, file), join(stage, file), { recursive: true });
   }
+  assert(!existsSync(join(stage, "dist")));
   const path = join(stage, `${manifest.name}-${manifest.version}.tgz`);
-  await run(
+  const output = await run(
     `Pack with ${tool}`,
-    tool === "bun" ? [process.execPath, "pm", "pack"] : ["npm", "pack"],
+    tool === "bun"
+      ? [process.execPath, "pm", "pack"]
+      : ["npm", "pack", "--json"],
     stage,
   );
+  if (tool === "npm")
+    assert.equal(
+      JSON.parse(output)[0].filename,
+      `${manifest.name}-${manifest.version}.tgz`,
+    );
   const files = await new Bun.Archive(
     await Bun.file(path).arrayBuffer(),
   ).files();
@@ -68,10 +89,12 @@ async function pack(tool: "bun" | "npm") {
   const pkg = await metadata.json();
   assert.deepEqual(pkg.exports, manifest.exports);
   const shipped = new Map<string, string>();
+  const built = new Bun.Glob("dist/**/*").scanSync({
+    cwd: stage,
+    onlyFiles: true,
+  });
   for (const name of [
-    "dist/host/index.js",
-    "dist/status/index.js",
-    "dist/shared/index.js",
+    ...Array.from(built, (path) => path.replaceAll("\\", "/")),
     "command/repo-init.md",
     "command/memory-report.md",
   ]) {
@@ -282,6 +305,19 @@ try {
     process.execPath,
     "reject-version.ts",
   ]);
+  // Move the original output aside before rebuilding, preserving cache hardlinks.
+  renameSync(join(installed, "dist"), join(work, "original-dist"));
+  await run(
+    "Rebuild incompatible Node entries",
+    [process.execPath, "run", "prepack"],
+    installed,
+  );
+  await run("Reject incompatible engine in Node", [
+    "node",
+    "node-consumer.mjs",
+    "reject",
+  ]);
+  assert(!existsSync(env.OPENCODE_MEMORY_DIR));
 } finally {
   assert.equal(dirname(realpathSync(work)), parent);
   assert.equal(realpathSync(work), work);

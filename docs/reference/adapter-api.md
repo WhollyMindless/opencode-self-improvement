@@ -92,6 +92,8 @@ and git. Public-entry consumers can typecheck with Node-only declarations;
 they do not need Bun typings or a Bun process bridge. Node can import the
 published `/host` and `/status` directly as ES modules without a TypeScript
 loader. Bun and TypeScript resolve the original sources.
+Node 22 may print an experimental warning for its built-in `node:sqlite` module.
+The store lock uses this module without a runtime flag.
 
 Both `npm pack` and `bun pm pack` run `prepack` with Bun to build the two Node
 entries together. Keep scripts enabled when packing. Installing the tarball
@@ -226,8 +228,9 @@ fallback to a bundled adapter cannot make this test pass. No checkout aliases or
 linked source trees are available to the consumer.
 
 Finally, the test changes only the installed fixture engine's advertised API
-version to `0.2.0` and starts a fresh process. The extracted adapter must
-reject it before touching native host ports or creating a store. This is a
+version to `0.2.0`. The extracted adapter must reject it before touching
+native host ports or creating a store. The test rebuilds the Node entries
+from that same source and verifies rejection in a fresh Node process. This is a
 fault-injection check, not a claim that an API `0.2.0` implementation exists.
 
 ## Maintained adapters exercise the public API

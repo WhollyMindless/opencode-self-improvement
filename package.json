@@ -77,7 +77,7 @@
     "typescript": "^7.0.2"
   },
   "scripts": {
-    "prepack": "bun build src/host/index.ts src/status/index.ts --target=node --packages=external --splitting --outdir=dist --chunk-naming=shared/[name].js",
+    "prepack": "bun build src/host/index.ts src/status/index.ts --target=node --packages=external --splitting --outdir=dist --chunk-naming=\"shared/[name].js\" 1>&2",
     "test:adapter-package": "bun scripts/test-adapter-package.ts",
     "test": "bun test ./test/ --parallel=4 --timeout=20000",
     "test:performance": "bun bench/performance/run.ts",
