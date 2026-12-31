@@ -175,10 +175,11 @@ function replacementTips(
   known: (ts: string) => boolean,
 ): Set<string> {
   const tips = new Set<string>();
-  const byTs = new Map(store.map((row) => [row.ts, row]));
+  let byTs: Map<string, Memory> | undefined;
   const seen = new Set<string>();
   for (const row of store) {
     if (!row.superseded_by || !known(row.ts)) continue;
+    byTs ??= new Map(store.map((item) => [item.ts, item]));
     let current: Memory | undefined = row;
     while (current?.superseded_by && !seen.has(current.ts)) {
       seen.add(current.ts);
@@ -187,6 +188,23 @@ function replacementTips(
     if (current && additions.has(current.ts)) tips.add(current.ts);
   }
   return tips;
+}
+
+// An observed successor stays eligible even if a block later removes its
+// predecessor from the store. Eligibility never overrides current visibility.
+function knownToSession(
+  epoch: {
+    admitted: ReadonlySet<string>;
+    ownRows: ReadonlySet<string>;
+    frozenStoreAt: string;
+  },
+  mine: ReadonlySet<string>,
+  ts: string,
+): boolean {
+  return (
+    epoch.admitted.has(ts) ||
+    (mine.has(ts) ? epoch.ownRows.has(ts) : ts <= epoch.frozenStoreAt)
+  );
 }
 
 function foreignWrites(
@@ -325,7 +343,7 @@ export function createInjectionEpochs({
       frozenStoreAt: string;
       // IDs admitted above the freeze line can anchor later corrections,
       // even when a blocked predecessor has disappeared from the store.
-      admitted: ReadonlySet<string>;
+      admitted: Set<string>;
       reason: "first" | "store_changed" | "prompt_reveal";
       refs: MemoryRefs;
     }
@@ -722,29 +740,30 @@ export function createInjectionEpochs({
       for (const row of mems)
         if (mine.has(row.ts) && !cached.ownRows.has(row.ts)) extra.add(row.ts);
     }
-    // Use the same candidates to check a correction and to deliver a new
-    // topic when the correction stops riding. Otherwise a held save can
-    // crowd out the new match as soon as the topic changes.
     const tips = restored?.tips;
-    // An update outside the current relevance block has no verified tip.
-    // Keep its replacement available when the next prompt changes topics.
     const wasEligible = (ts: string) =>
-      !!cached &&
-      (mine.has(ts)
-        ? cached.ownRows.has(ts)
-        : ts <= cached.frozenStoreAt || cached.admitted.has(ts));
-    const replacements =
-      tips?.size && extra.size
-        ? replacementTips(store, extra, wasEligible)
-        : undefined;
+      !!cached && knownToSession(cached, mine, ts);
+    // Reconstruct updates not seen through noteCorrection, including chains.
+    // Only active, visible additions are considered for delivery.
+    const replacements = extra.size
+      ? replacementTips(store, extra, wasEligible)
+      : new Set<string>();
+    for (const ts of extra) {
+      if (admitted.has(ts)) replacements.add(ts);
+      else if (replacements.has(ts)) admitted.add(ts);
+    }
+    // A correction outside the current selection can compete for a new
+    // topic, but must not evict a held match on an unchanged prompt.
+    const changedPrompt = prompt !== cached?.prompt;
+    const reveal = changedPrompt && replacements.size > 0;
     const eligible =
-      foreignPureAdds.size || tips?.size
+      foreignPureAdds.size || tips?.size || reveal
         ? mems.filter((row) => {
             if (foreignPureAdds.has(row.ts)) return false;
-            if (!tips?.size || !extra.has(row.ts)) return true;
+            if ((!tips?.size && !reveal) || !extra.has(row.ts)) return true;
             return (
-              tips.has(row.ts) ||
-              replacements?.has(row.ts) ||
+              tips?.has(row.ts) ||
+              (reveal && replacements.has(row.ts)) ||
               row.tags?.includes("import")
             );
           })
@@ -864,7 +883,7 @@ export function createInjectionEpochs({
           // When replaying the old selection, count the predecessor only.
           // The live replacement is still available for a new selection.
           const remaining = new Set(
-            eligible.filter((row) => !replacements?.has(row.ts)),
+            eligible.filter((row) => !replacements.has(row.ts)),
           );
           // Restore at the original store position so tie-breaking sees the
           // same order it would have seen without the update. Rows this
@@ -940,8 +959,10 @@ export function createInjectionEpochs({
         }
         const back = await compare(counterfactual, cached.prompt);
         if (obsolete()) return;
-        const changedPrompt = prompt !== cached.prompt;
+        // If the new topic selected a replacement, adopt the filtered
+        // build below. Dropping all new IDs would also drop that correction.
         if (
+          !(reveal && built.rode.some((row) => replacements.has(row.ts))) &&
           back.prefix === cached.prefix &&
           back.coreBlock === cached.coreBlock
         ) {
@@ -1483,7 +1504,10 @@ export function createInjectionEpochs({
     },
     refresh: refreshEpoch,
     noteCorrection(sid: string, previous: Memory, next: Memory): void {
-      const cached = epoch.get(sid) ?? postCompact.get(sid)?.hold;
+      const active = epoch.get(sid);
+      if (active && knownToSession(active, authoredFor(sid), previous.ts))
+        active.admitted.add(next.ts);
+      const cached = active ?? postCompact.get(sid)?.hold;
       if (
         cached &&
         (cached.ridingRows.has(previous.ts) ||

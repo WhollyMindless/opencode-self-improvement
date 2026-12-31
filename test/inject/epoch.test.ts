@@ -1803,10 +1803,22 @@ describe("epoch freeze (cache-safe injection)", () => {
     ["message", "before", "port correction"],
     ["system", "none", "port correction"],
     ["message", "none", "port correction"],
+    ["system", "none", "withdraw original"],
+    ["message", "none", "withdraw original"],
+    ["system", "none", "withdraw intermediate"],
+    ["message", "none", "withdraw intermediate"],
+    ["system", "before", "withdraw Widget"],
+    ["message", "before", "withdraw Widget"],
+    ["system", "none", "overlapping terms"],
+    ["message", "none", "overlapping terms"],
+    ["system", "none", "port only"],
+    ["message", "none", "port only"],
+    ["system", "before", "port only"],
+    ["message", "before", "port only"],
     ["system", "before", "chained port correction"],
     ["message", "before", "chained port correction"],
   ])(
-    "%s switches topics after a verified correction (save timing %s, %s)",
+    "%s switches topics after a correction (save timing %s, %s)",
     async (channel, order, scenario) => {
       const sid = "ses-correct-then-pivot";
       const loaded = await loadPlugin(liveRoot);
@@ -1822,8 +1834,18 @@ describe("epoch freeze (cache-safe injection)", () => {
       let port = seed("pattern", "deploy", "Walrus staging uses port 8443.", {
         ts: "2026-10-01T09:00:02.000Z",
       });
-      const chained = scenario === "chained port correction";
-      const corrected = chained || scenario === "port correction";
+      const chained =
+        scenario === "chained port correction" ||
+        scenario === "withdraw intermediate";
+      const overlap = scenario === "overlapping terms";
+      const revokeWidget = scenario === "withdraw Widget";
+      const portOnly = scenario === "port only";
+      const corrected =
+        portOnly ||
+        chained ||
+        overlap ||
+        scenario.startsWith("withdraw ") ||
+        scenario === "port correction";
       const helm =
         scenario === "no retirement" || corrected
           ? undefined
@@ -1836,7 +1858,11 @@ describe("epoch freeze (cache-safe injection)", () => {
         credits.push(rows.map((row) => row.ts));
       }, 275);
       const request = epochRequests(sessions, sid, channel);
-      const first = await request("widget deployment");
+      const first = await request(
+        overlap
+          ? "Which widget deployment lane is used for staging?"
+          : "widget deployment",
+      );
       expect(first).toContain("blue lane");
       const replaceThread = scenario === "open replacement";
       if (helm && !replaceThread) {
@@ -1849,7 +1875,9 @@ describe("epoch freeze (cache-safe injection)", () => {
         );
         expect(await request()).toBe(first);
       }
-      const next = await correctWidget(loaded, sessions, sid, widget);
+      const next = portOnly
+        ? widget
+        : await correctWidget(loaded, sessions, sid, widget);
       expect(await request()).toBe(first);
       if (helm && replaceThread) {
         await updateDeployment(
@@ -1869,12 +1897,15 @@ describe("epoch freeze (cache-safe injection)", () => {
           "settled",
         );
       }
+      const previousPort = port;
       if (corrected) {
         port = await updateDeployment(
           loaded,
           sid,
           port,
-          "Walrus staging uses port 9443.",
+          overlap
+            ? "The Walrus staging port is 9443. Widget deployment lane checks use the widget deployment staging dashboard to show which staging deployment lane is in use."
+            : "Walrus staging uses port 9443.",
           "settled",
         );
         expect(await request()).toBe(first);
@@ -1894,8 +1925,16 @@ describe("epoch freeze (cache-safe injection)", () => {
         await save();
         expect(await request()).toBe(first);
       }
+      if (revokeWidget) await addBlock(widget, "withdraw the original lane");
+      if (
+        scenario === "withdraw original" ||
+        scenario === "withdraw intermediate"
+      )
+        await addBlock(previousPort, "withdraw an old port");
       const pivot = await request("What port number does Walrus staging use?");
-      expect(pivot).toContain(corrected ? "port 9443" : "port 8443");
+      expect(pivot).toContain(
+        overlap ? "port is 9443" : corrected ? "port 9443" : "port 8443",
+      );
       if (corrected) expect(pivot).not.toContain("8443");
       if (replaceThread) {
         expect(pivot).toContain("violet beacon");
@@ -1907,8 +1946,46 @@ describe("epoch freeze (cache-safe injection)", () => {
       expect(await request("Walrus staging port number")).toBe(pivot);
       expect(credits).toEqual([[widget], [port]]);
       expect((await sessions.buildPayload(sid))?.stats?.invalidations).toBe(1);
-      expect(await request("widget deployment")).toContain("green lane");
-      expect(credits).toEqual([[widget], [port], [next]]);
+      if (!overlap) {
+        expect(await request("widget deployment")).toContain(
+          portOnly ? "blue lane" : "green lane",
+        );
+        expect(credits).toEqual([[widget], [port], [next]]);
+      }
+      await loaded.cleanup();
+    },
+  );
+
+  test.each(["old", "current"])(
+    "blocking the %s version before the next request respects the active correction",
+    async (version) => {
+      const sid = "ses-update-before-block";
+      const loaded = await loadPlugin(liveRoot);
+      seed("pattern", "deploy", "Widget deployment uses the blue lane.", {
+        ts: "2026-10-01T09:00:01.000Z",
+      });
+      const old = seed("pattern", "deploy", "Walrus staging uses port 8443.", {
+        ts: "2026-10-01T09:00:02.000Z",
+      });
+      expect(await deliveredBlock(loaded, sid, "widget deployment")).toContain(
+        "blue lane",
+      );
+      const current = await updateDeployment(
+        loaded,
+        sid,
+        old,
+        "Walrus staging uses port 9443.",
+        "settled",
+      );
+      await addBlock(version === "old" ? old : current, "withdraw one version");
+      const result = await deliveredBlock(
+        loaded,
+        sid,
+        "Walrus staging port number",
+      );
+      expect(result).not.toContain("8443");
+      if (version === "old") expect(result).toContain("9443");
+      else expect(result).not.toContain("9443");
       await loaded.cleanup();
     },
   );
