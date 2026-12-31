@@ -22,7 +22,11 @@ import { writeStatus } from "../status/write.ts";
 import { loadWithBlocks } from "../store/files/load.ts";
 import type { Memory } from "../store/model/memory.ts";
 import { isInjectable } from "../store/model/predicates.ts";
-import { isVisibleTo, readerFromSid } from "../store/model/visibility.ts";
+import {
+  isVisibleTo,
+  type Reader,
+  readerFromSid,
+} from "../store/model/visibility.ts";
 import { flattenMemoryText } from "../store/sanitize.ts";
 import { currentHarness } from "../telemetry/harness.ts";
 import { readLedger } from "../telemetry/ledger.ts";
@@ -41,6 +45,34 @@ import {
 import { frontierRows, systemDigest } from "./digest.ts";
 import { formatMemory } from "./format.ts";
 import { storeVersion } from "./version.ts";
+
+export function filterInjectionRows(store: Memory[], reader: Reader): Memory[] {
+  // Only non-local paths need filesystem resolution. Keep both keys and
+  // discard the decisions after this synchronous pass: aliases can move.
+  const byRepo = new Map<string, Map<string, boolean>>();
+  return store.filter((m) => {
+    if (!isInjectable(m)) return false;
+    const { repo, repoPath } = m;
+    if (
+      reader.kind !== "repo" ||
+      !repo ||
+      repo === "global" ||
+      !repoPath ||
+      repoPath === reader.scope.path
+    )
+      return isVisibleTo(m, reader);
+    let paths = byRepo.get(repo);
+    if (!paths) {
+      paths = new Map();
+      byRepo.set(repo, paths);
+    }
+    const known = paths.get(repoPath);
+    if (known !== undefined) return known;
+    const visible = isVisibleTo(m, reader);
+    paths.set(repoPath, visible);
+    return visible;
+  });
+}
 
 interface InjectionEpochOptions {
   budget: number;
@@ -415,7 +447,7 @@ export function createInjectionEpochs({
   const loadInjectionRows = async (sid?: string) => {
     const reader = readerFromSid(sid);
     const { rows: store, blocked } = await loadWithBlocks();
-    const mems = store.filter((m) => isInjectable(m) && isVisibleTo(m, reader));
+    const mems = filterInjectionRows(store, reader);
     return { mems, store, reader, blocked };
   };
   // The volatile facts section, rendered byte-deterministically from
