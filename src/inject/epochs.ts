@@ -651,7 +651,23 @@ export function createInjectionEpochs({
         : undefined,
       store,
     );
-    let built = await buildMemorySection(sid, mems, prompt, disputedRefs);
+    // Withheld additions must not compete for a held correction's budget
+    // or make an unchanged delivery look new. Keep their authority above.
+    const mine = authoredFor(sid);
+    const { foreignAdds, foreignPureAdds } = foreignWrites(
+      mems,
+      store,
+      mine,
+      cached?.frozenStoreAt,
+    );
+    const built = await buildMemorySection(
+      sid,
+      foreignPureAdds.size
+        ? mems.filter((m) => !foreignPureAdds.has(m.ts))
+        : mems,
+      prompt,
+      disputedRefs,
+    );
     if (obsolete()) return;
     // When the core and relevance block both match, adopt the latest
     // fingerprint and prompt while keeping the delivered bytes.
@@ -682,21 +698,12 @@ export function createInjectionEpochs({
     // the frozen bytes keep riding. For a verified update, also restore the
     // predecessor the model already saw. Other changes remain visible to the
     // comparison and can still change the bytes.
-    // mine and foreignAdds are needed both inside the block below and at the
-    // fall-through freeze, so they live at function scope. Foreign rows are held
-    // out of the delivered bytes: a foreign write reaches this session by pull
-    // (memory_recall reads the live store), not by moving the prefix. The
+    // Other sessions' additions reach this session through memory_recall,
+    // which reads the live store. They stay out of the frozen prefix. The
     // boundary is the store high-water at the freeze (`frozenStoreAt`), not
     // wall-clock `at`: the store appends monotonically, so a foreign write after
     // the freeze is always strictly past it, even in the same millisecond the
     // bytes froze — a wall-clock tie would let the row slip through and bust.
-    const mine = authoredFor(sid);
-    const { foreignAdds, foreignPureAdds } = foreignWrites(
-      mems,
-      store,
-      mine,
-      cached?.frozenStoreAt,
-    );
     if (cached && !revoked) {
       const extra = new Set(
         mems
@@ -892,17 +899,6 @@ export function createInjectionEpochs({
           return;
         }
       }
-    }
-    // A real change forced this rebuild. If foreign PURE additions are in the
-    // store they still do not ride: freeze the isolated bytes, so withholding
-    // them survives the rebuild. Corrections (not pure additions) stay in.
-    if (foreignPureAdds.size) {
-      built = await buildMemorySection(
-        sid,
-        mems.filter((m) => !foreignPureAdds.has(m.ts)),
-        prompt,
-        disputedRefs,
-      );
     }
     if (obsolete()) return;
     const at = new Date().toISOString();

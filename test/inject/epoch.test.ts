@@ -45,6 +45,7 @@ import * as storeFiles from "../../src/store/files/load.ts";
 import { loadAll } from "../../src/store/files/load.ts";
 import { snapshotFiles } from "../../src/store/files/snapshots.ts";
 import { markSuperseded } from "../../src/store/files/supersede.ts";
+import { readLedger } from "../../src/telemetry/ledger.ts";
 import { editMemory } from "../../src/viewer/mutate.ts";
 import { loadPlugin } from "../harness.ts";
 import { readEvidenceLog as evidence } from "../helpers/logfmt.ts";
@@ -90,11 +91,15 @@ function seed(
 }
 
 function rewriteContent(ts: string, content: string): void {
+  rewriteFields(ts, { content });
+}
+
+function rewriteFields(ts: string, changes: Fields): void {
   const file = join(memoryRoot(), `${ts.split("T")[0]}.logfmt`);
   const lines = readFileSync(file, "utf8").trimEnd().split("\n");
   const rewritten = lines.map((line) => {
     const fields = parseLine(line);
-    return fields?.ts === ts ? formatLine({ ...fields, content }) : line;
+    return fields?.ts === ts ? formatLine({ ...fields, ...changes }) : line;
   });
   writeFileSync(file, `${rewritten.join("\n")}\n`);
 }
@@ -1174,6 +1179,74 @@ describe("epoch freeze (cache-safe injection)", () => {
     expect(after).toBe(before);
     expect(after).not.toContain("make release");
     expect(epochRecomputes(sid).map((e) => e.reason)).toEqual(["first"]);
+  });
+
+  test("a withheld alias cannot evict a held correction from a one-row budget", async () => {
+    process.env.OPENCODE_MEMORY_INJECT_BUDGET = "180";
+    const sid = "ses-held-alias";
+    const old = "The widget deployment uses the blue release lane for staging.";
+    const id = seed("pattern", "deploy", old, {
+      ts: "2026-10-01T09:00:00.000Z",
+    });
+    const loaded = await loadPlugin(liveRoot);
+    const prompt = "widget deployment zephyrlane marigold violet quartz";
+    const before = await deliveredBlock(loaded, sid, prompt);
+    expect(before).toContain(old);
+    const tip = await updateDeployment(
+      loaded,
+      sid,
+      id,
+      old.replace("blue", "green"),
+    );
+    expect(await deliveredContextBlock(loaded, sid)).toBe(before);
+    const sibling = await rememberAs(
+      "ses-sibling",
+      "pattern",
+      "api",
+      "The staging API rate limit is 120 requests per minute per key.",
+    );
+    expect(await deliveredContextBlock(loaded, sid)).toBe(before);
+    rewriteFields(sibling, { kw: "zephyrlane,marigold,violet,quartz" });
+    expect(await deliveredContextBlock(loaded, sid)).toBe(before);
+    expect(epochRecomputes(sid)).toHaveLength(1);
+    expect((await readLedger()).byRow.has(tip)).toBe(false);
+    const fresh = await deliveredBlock(loaded, "ses-fresh-alias", prompt);
+    expect(fresh).toContain("The staging API rate limit");
+    expect(fresh).not.toContain("green release lane");
+  });
+
+  test("a withheld alias cannot credit a byte-identical sibling correction twice", async () => {
+    const sid = "ses-identical-alias";
+    const content =
+      "The widget deployment uses the blue release lane for staging.";
+    const id = seed("pattern", "deploy", content, {
+      ts: "2026-10-01T09:00:00.000Z",
+    });
+    const loaded = await loadPlugin(liveRoot);
+    const before = await deliveredBlock(
+      loaded,
+      sid,
+      "widget deployment zephyrlane marigold",
+    );
+    expect(before).toContain(content);
+    const next = seed("pattern", "deploy", content, {
+      ts: "2026-10-01T09:00:01.000Z",
+    });
+    await markSuperseded(id, { superseded_by: next, reason: "update" });
+    expect(await deliveredContextBlock(loaded, sid)).toBe(before);
+    const sibling = seed(
+      "pattern",
+      "api",
+      "The staging API limit is 120 requests per minute.",
+      { ts: "2026-10-01T09:00:02.000Z" },
+    );
+    expect(await deliveredContextBlock(loaded, sid)).toBe(before);
+    rewriteFields(sibling, { kw: "zephyrlane,marigold" });
+    expect(await deliveredContextBlock(loaded, sid)).toBe(before);
+    const ledger = await readLedger();
+    expect(ledger.byRow.get(id)?.count).toBe(1);
+    expect(ledger.byRow.has(next)).toBe(false);
+    expect(epochRecomputes(sid)).toHaveLength(1);
   });
 
   test("a held correction does not admit a sibling's unrelated write", async () => {
