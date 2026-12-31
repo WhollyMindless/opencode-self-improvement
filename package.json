@@ -5,8 +5,18 @@
   "main": "index.ts",
   "exports": {
     ".": "./index.ts",
-    "./host": "./src/host/index.ts",
-    "./status": "./src/status/index.ts",
+    "./host": {
+      "types": "./src/host/index.ts",
+      "bun": "./src/host/index.ts",
+      "node": "./dist/host/index.js",
+      "default": "./src/host/index.ts"
+    },
+    "./status": {
+      "types": "./src/status/index.ts",
+      "bun": "./src/status/index.ts",
+      "node": "./dist/status/index.js",
+      "default": "./src/status/index.ts"
+    },
     "./tui": "./tui.ts"
   },
   "module": "index.ts",
@@ -37,6 +47,9 @@
     "tui.ts",
     "tsconfig.json",
     "src",
+    "dist/host/index.js",
+    "dist/status/index.js",
+    "dist/shared/index.js",
     "command",
     "vendor",
     "docs",
@@ -64,6 +77,7 @@
     "typescript": "^7.0.2"
   },
   "scripts": {
+    "prepack": "bun build src/host/index.ts src/status/index.ts --target=node --packages=external --splitting --outdir=dist --chunk-naming=shared/[name].js",
     "test:adapter-package": "bun scripts/test-adapter-package.ts",
     "test": "bun test ./test/ --parallel=4 --timeout=20000",
     "test:performance": "bun bench/performance/run.ts",

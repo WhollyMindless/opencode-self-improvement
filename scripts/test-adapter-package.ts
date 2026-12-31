@@ -2,10 +2,12 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import {
   copyFileSync,
+  cpSync,
   existsSync,
   linkSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   realpathSync,
   rmSync,
@@ -27,7 +29,8 @@ const consumer = join(work, "consumer");
 const manifest = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
 const env = { ...process.env };
 for (const key of Object.keys(env)) {
-  if (/^(GIT_|OPENCODE_|NODE_PATH$|BUN_OPTIONS$)/.test(key)) delete env[key];
+  if (/^(GIT_|OPENCODE_|NODE_PATH$|NODE_OPTIONS$|BUN_OPTIONS$)/.test(key))
+    delete env[key];
 }
 env.OPENCODE_MEMORY_DIR = join(work, "memory");
 env.OPENCODE_COMMANDS_DIR = join(work, "commands");
@@ -43,15 +46,52 @@ async function run(label: string, args: string[], cwd = consumer) {
   console.log(`${label}: passed`);
 }
 
+// Pack from separate clean trees so a stale build cannot hide a skipped hook.
+async function pack(tool: "bun" | "npm") {
+  const stage = join(work, tool);
+  mkdirSync(stage);
+  for (const file of ["package.json", ...manifest.files]) {
+    if (!file.startsWith("dist/"))
+      cpSync(join(root, file), join(stage, file), { recursive: true });
+  }
+  const path = join(stage, `${manifest.name}-${manifest.version}.tgz`);
+  await run(
+    `Pack with ${tool}`,
+    tool === "bun" ? [process.execPath, "pm", "pack"] : ["npm", "pack"],
+    stage,
+  );
+  const files = await new Bun.Archive(
+    await Bun.file(path).arrayBuffer(),
+  ).files();
+  const metadata = files.get("package/package.json");
+  assert(metadata, `${tool} omitted package.json`);
+  const pkg = await metadata.json();
+  assert.deepEqual(pkg.exports, manifest.exports);
+  const shipped = new Map<string, string>();
+  for (const name of [
+    "dist/host/index.js",
+    "dist/status/index.js",
+    "dist/shared/index.js",
+    "command/repo-init.md",
+    "command/memory-report.md",
+  ]) {
+    const file = files.get(`package/${name}`);
+    assert(file?.size, `${tool} omitted ${name}`);
+    shipped.set(
+      name,
+      createHash("sha256")
+        .update(await file.bytes())
+        .digest("hex"),
+    );
+  }
+  return { path, shipped };
+}
+
 try {
   mkdirSync(consumer);
   for (const project of ["project", "other"]) mkdirSync(join(work, project));
-  const tarball = join(work, "memory.tgz");
-  await run(
-    "Pack",
-    [process.execPath, "pm", "pack", "--filename", tarball],
-    root,
-  );
+  const { path: tarball, shipped } = await pack("npm");
+  assert.deepEqual((await pack("bun")).shipped, shipped);
   writeFileSync(
     join(consumer, "package.json"),
     JSON.stringify({
@@ -62,7 +102,6 @@ try {
       devDependencies: {
         typescript: manifest.devDependencies.typescript,
         "@types/node": "24.10.1",
-        tsx: "4.21.0",
       },
     }),
   );
@@ -109,8 +148,8 @@ try {
   ]);
   const installed = join(consumer, "node_modules/opencode-self-improvement");
   assert.equal(realpathSync(installed), installed);
-  for (const sdk of ["@opencode/plugin"])
-    assert.equal(existsSync(join(consumer, "node_modules", sdk)), false, sdk);
+  for (const name of ["@opencode/plugin", "tsx"])
+    assert.equal(existsSync(join(consumer, "node_modules", name)), false, name);
   await run("Typecheck public API with Node-only types", [
     process.execPath,
     join(consumer, "node_modules/typescript/bin/tsc"),
@@ -133,11 +172,19 @@ try {
         join(work, mode === "foreign" ? "other" : "project"),
       ]);
     }
+    const evidence = join(env.OPENCODE_MEMORY_DIR, "evidence");
+    const loads = readdirSync(evidence)
+      .filter((file) => file.endsWith(".logfmt"))
+      .flatMap((file) => readFileSync(join(evidence, file), "utf8").split("\n"))
+      .filter((line) => line.startsWith("ev=plugin_load "));
+    assert.equal(loads.length, 3);
+    for (const line of loads)
+      assert(line.includes(` version=${manifest.version} `));
   }
   // Separate smoke stores cannot catch runtimes that disagree on file names.
   env.OPENCODE_MEMORY_DIR = join(work, "shared-memory");
   const bun = [process.execPath, "shared-store.ts"];
-  const node = ["node", "--import", "tsx", "shared-store.ts"];
+  const node = ["node", "shared-store.ts"];
   await run("Bun writes project and global memories", [...bun, "write", work]);
   await run("Node reads both and writes its own pair", [
     ...node,
