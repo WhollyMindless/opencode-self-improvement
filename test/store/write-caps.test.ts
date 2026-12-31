@@ -178,6 +178,26 @@ describe("write-side size + type floors", () => {
     expect(evidence).not.toContain(secret);
   });
 
+  test("the gate and store reject credential markers spanning separate tags", async () => {
+    const candidate = {
+      type: "learning",
+      scope: "credentials",
+      content: "Deployment uses managed keys.",
+      tags: [
+        "-----BEGIN PRIVATE KEY-----",
+        "fixture",
+        "-----END PRIVATE KEY-----",
+      ],
+    };
+    await expect(appendMemory(candidate)).rejects.toThrow(
+      /credential-shaped value in: tags/,
+    );
+    const out = await runWriteGate(candidate, gateCtx());
+    expect(out.action).toBe("blocked");
+    expect(out.reason).toBe("credential_in_metadata");
+    expect(await loadAll()).toHaveLength(0);
+  });
+
   test("conflict metadata cannot persist credentials or leak them into evidence", async () => {
     const secret = "AKIA" + "ABCD0123456789EF";
     for (const field of ["ref", "claim"] as const) {
