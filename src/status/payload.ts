@@ -18,12 +18,7 @@ import { readFile } from "node:fs/promises";
 import { writePrivateBytes } from "../core/runtime/fs.ts";
 import type { Attribution } from "../inject/attribution.ts";
 import type { DroppedEvidenceWrites } from "../telemetry/record.ts";
-import {
-  captureLag,
-  type CaptureCost,
-  ledgerIsYoung,
-  rowsPerDay,
-} from "./metrics.ts";
+import type { CaptureCost } from "./metrics.ts";
 
 export interface StoreCounts {
   active: number;
