@@ -29,6 +29,7 @@ import {
 import { getCurrent, noteAuthored } from "../core/state.ts";
 import {
   AUTO_CAPTURE_TAG,
+  CODE_CHECKED_TAG,
   USER_GUIDED_TAG,
   USER_STATED_TAG,
 } from "../core/tags.ts";
@@ -151,6 +152,9 @@ export interface GateContext {
   // excludes it from rivalry: the update IS the sanctioned supersession, so it
   // must never be blocked as a conflict with the row it is about to supersede.
   supersedesTs?: string;
+  // memory_update compares the original tags for dedup, but a replacement
+  // cannot inherit the original certificate or its verdict.
+  dropCodeCheckOnAppend?: boolean;
   // Init can reuse a previous repair only when its metadata survived.
   isRetagTwin?: (row: Memory) => boolean;
   // Optional caller-owned ledger: GATE-2's drift/canonical
@@ -835,8 +839,8 @@ export async function runWriteGate(
   const conflictProne =
     candidate.type === "decision" || candidate.type === "preference";
   const active = scopeMems.filter((m) => !m.superseded_by);
-  // Exact duplicates are detected against the full scope (a drift-superseded
-  // twin still collapses), but overlap/merge only considers live entries.
+  // Exact matching also sees drift-retired rows, but only a live match
+  // can absorb a duplicate. Overlap/merge only considers live entries.
   // A partial copy with identical prose is neither a completed repair nor
   // a competing rewording. Keep it visible to all other gate checks.
   const comparable = (m: Memory) =>
@@ -878,6 +882,20 @@ export async function runWriteGate(
       (m) => (m.repo ?? "global") === destination && exactPred(m),
     );
     if (own) exact = own;
+  }
+  // An exact restatement of a checked row must keep its own certificate.
+  // An earlier twin in the same destination may be retired or unchecked.
+  if (ctx.supersedesTs && exact && exact.ts !== ctx.supersedesTs) {
+    const named = exactPoll.find(
+      (m) =>
+        m.ts === ctx.supersedesTs &&
+        !m.superseded_by &&
+        // Viewer restore retains the certificate but omits the display tag.
+        (m.verify !== undefined || m.tags?.includes(CODE_CHECKED_TAG)) &&
+        (m.repo ?? "global") === destination &&
+        exactPred(m),
+    );
+    if (named) exact = named;
   }
   // Same-type live rows that could compete with the incoming statement; the
   // row an update replaces is never a contender.
@@ -1330,8 +1348,11 @@ export async function runWriteGate(
     candidate.repo === undefined && writeAt.ok
       ? { repo: writeAt.scope?.key ?? "global", repoPath: writeAt.scope?.path }
       : {};
+  const tags = ctx.dropCodeCheckOnAppend
+    ? candidate.tags?.filter((tag) => tag !== CODE_CHECKED_TAG)
+    : candidate.tags;
   const { ts, line } = await appendMemory(
-    { ...candidate, ...owner, sessionID: ctx.sessionID },
+    { ...candidate, ...owner, tags, sessionID: ctx.sessionID },
     { receipt: true },
   );
   // remember who made this row, so the writing session is not billed a

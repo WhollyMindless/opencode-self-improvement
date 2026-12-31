@@ -3,7 +3,7 @@
 import { join } from "node:path";
 import { memoryRoot } from "../core/config/paths.ts";
 import { nonCaptureTags } from "../core/guidance.ts";
-import { USER_STATED_TAG } from "../core/tags.ts";
+import { CODE_CHECKED_TAG, USER_STATED_TAG } from "../core/tags.ts";
 import { parseLine } from "../core/logfmt/format.ts";
 import { record } from "../telemetry/record.ts";
 import { auditCaveat, runWriteGate, sameStrList } from "../gate/gate.ts";
@@ -45,7 +45,12 @@ function survivorDifferences(
     differs.push(
       `files [${(requested.files ?? []).join(", ") || "-"}] vs [${(survivor.files ?? []).join(", ") || "-"}]`,
     );
-  if (!sameStrList(requested.tags, survivor.tags))
+  // A retry may find a replacement appended without the original code
+  // check, or a pre-existing survivor with its own check.
+  const tags = survivor.tags?.includes(CODE_CHECKED_TAG)
+    ? requested.tags
+    : requested.tags?.filter((tag) => tag !== CODE_CHECKED_TAG);
+  if (!sameStrList(tags, survivor.tags))
     differs.push(
       `tags [${(requested.tags ?? []).join(", ") || "-"}] vs [${(survivor.tags ?? []).join(", ") || "-"}]`,
     );
@@ -271,6 +276,7 @@ export const register: ToolRegister = (editor, deps) => {
                   ...updateGate,
                   reader,
                   supersedesTs: target.ts,
+                  dropCodeCheckOnAppend: true,
                   durable: gateDurable,
                 },
               );
