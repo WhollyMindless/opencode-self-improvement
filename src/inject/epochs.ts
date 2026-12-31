@@ -465,6 +465,7 @@ export function createInjectionEpochs({
     factCount: number;
     prefix: string;
     rode: Memory[];
+    hasCandidates: boolean;
     refs: MemoryRefs;
     /** Guided rows the selector put in the block (pre-budget), by ts. */
     guidedIds: string[];
@@ -555,6 +556,7 @@ export function createInjectionEpochs({
       factCount: facts.count,
       prefix,
       rode,
+      hasCandidates: sel.selected.length > 0,
       refs: deriveMemoryRefs(rode.map((m) => sel.rendered.get(m) ?? m)),
       guidedIds,
       guidedRodeIds,
@@ -826,8 +828,8 @@ export function createInjectionEpochs({
       } else if (extra.size || foreignAdds.size) {
         // Counterfactual = the injectable set as it stood at the freeze: drop
         // the post-freeze additions (the session's own in `extra`, foreign ones
-        // in `foreignAdds`), restore the rows it superseded (its own curation is
-        // information it already has), keep everything else. A pure-addition
+        // in `foreignPureAdds`), keep active corrections, and restore the rows
+        // this session superseded for comparison only. A pure-addition
         // diff reproduces the frozen bytes exactly — whether the additions were
         // the session's own or a foreign session's — so the prefix does not move
         // for either. Pre-freeze rows that changed (redaction, blocklist,
@@ -836,7 +838,7 @@ export function createInjectionEpochs({
         // so this rebuilds from `store`, not by filtering `mems`.
         const counterfactual: Memory[] = [];
         for (const row of store) {
-          if (extra.has(row.ts) || foreignAdds.has(row.ts)) continue;
+          if (extra.has(row.ts) || foreignPureAdds.has(row.ts)) continue;
           if (sessionSuperseded.has(row.ts))
             counterfactual.push({ ...row, superseded_by: undefined });
           else if (isInjectable(row) && isVisibleTo(row, reader))
@@ -852,12 +854,15 @@ export function createInjectionEpochs({
         const changedPrompt = prompt !== cached.prompt;
         if (
           back.prefix === cached.prefix &&
-          back.coreBlock === cached.coreBlock &&
-          (!changedPrompt || foreignAdds.size === foreignPureAdds.size)
+          back.coreBlock === cached.coreBlock
         ) {
           // Score a new topic without advancing the frontier's freeze line.
           // A retired row restored for comparison cannot become a new hit.
-          const candidate = changedPrompt
+          // Filtering cannot create a match if the full store had no
+          // candidates before budgeting. A budget miss can still hide a hit.
+          const rescore =
+            changedPrompt && (messageDelivery || built.hasCandidates);
+          const candidate = rescore
             ? await buildMemorySection(
                 sid,
                 counterfactual.filter((row) => !sessionSuperseded.has(row.ts)),
@@ -870,7 +875,7 @@ export function createInjectionEpochs({
           // keep it stable unless the new topic brings in a previously
           // unshown row. Messages can always carry the current selection.
           const pivot =
-            changedPrompt &&
+            rescore &&
             (messageDelivery ||
               candidate.rode.some((row) => !cached.ridingRows.has(row.ts)));
           const next = pivot ? candidate : back;
@@ -923,8 +928,10 @@ export function createInjectionEpochs({
     // read as a new foreign write and freeze the restored row out. And the max
     // with the previous line stops the boundary regressing when the store shrinks.
     const storeHighWater = newestRowId(store, blocked);
+    // Advancing past a withheld addition would admit it on the next prompt.
     const frozenStoreAt =
-      cached && cached.frozenStoreAt > storeHighWater
+      cached &&
+      (foreignPureAdds.size > 0 || cached.frozenStoreAt > storeHighWater)
         ? cached.frozenStoreAt
         : storeHighWater;
     // Which input moved decides the reason: the store outranks the prompt, so

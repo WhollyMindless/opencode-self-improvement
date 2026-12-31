@@ -435,6 +435,7 @@ describe("freshly reconstructed OpenCode requests", () => {
     expect(
       await markSuperseded(old, { superseded_by: next, reason: "update" }),
     ).toBe(true);
+    appendPainting(2);
     const topic = "helm deploy charts";
     const b = await admit(loaded, sid, topic);
     const after = await context(loaded, sid, [
@@ -444,6 +445,14 @@ describe("freshly reconstructed OpenCode requests", () => {
     ]);
     expect(textOf(after.messages[2])).toContain(corrected);
     expect(textOf(after.messages[2])).not.toContain(ROW_B);
+    const painting = "clean paintbrush after applying pigment";
+    const c = await admit(loaded, sid, painting);
+    const later = await context(loaded, sid, [
+      ...after.messages,
+      reply("answer"),
+      userMessage(painting, c.metadata),
+    ]);
+    expect(later.messages.map(textOf).join("")).not.toContain("ochre");
     await loaded.cleanup();
   });
 

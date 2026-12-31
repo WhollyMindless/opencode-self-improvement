@@ -1238,6 +1238,10 @@ describe("epoch freeze (cache-safe injection)", () => {
     const after = await deliveredContextBlock(loaded, sid);
     expect(after).not.toContain(deployment);
     expect(after).not.toContain(approval);
+    // A rebuild must not make the withheld addition eligible on the next turn.
+    expect(
+      await deliveredBlock(loaded, sid, "staging approval sign-off"),
+    ).not.toContain(approval);
   });
 
   test("a chained sibling correction delivers the active successor", async () => {
@@ -1301,6 +1305,56 @@ describe("epoch freeze (cache-safe injection)", () => {
     const after = await deliveredContextBlock(loaded, sid);
     expect(after).not.toContain(approval);
   });
+
+  test.each(["rephrase", "miss", "correction"])(
+    "a sibling correction keeps a separate addition isolated after a %s",
+    async (mode) => {
+      const build = "Run the build with make all from the repo root.";
+      const old = "The helm deployment uses blue charts for staging.";
+      const corrected = "The helm deployment uses silver charts for staging.";
+      const added = "The build uses the quartz renderer for diagrams.";
+      seed("pattern", "build", build, { ts: "2026-10-01T09:00:00.000Z" });
+      const id = seed("pattern", "deploy", old, {
+        ts: "2026-10-01T09:00:01.000Z",
+      });
+      const loaded = await loadPlugin(liveRoot);
+      const sid = "ses-sibling-isolation";
+      const first = await deliveredBlock(
+        loaded,
+        sid,
+        "run the build with make",
+      );
+      expect(first).toContain(build);
+      expect(first).not.toContain(old);
+      await updateDeployment(loaded, "sibling", id, corrected);
+      await rememberAs("sibling", "pattern", "build", added);
+
+      const next = await deliveredBlock(
+        loaded,
+        sid,
+        mode === "rephrase"
+          ? "make build from repo root with quartz renderer"
+          : mode === "miss"
+            ? "unrelated penguin migration"
+            : "helm deployment charts",
+      );
+      if (mode !== "correction") {
+        expect(next).toBe(first);
+      } else {
+        expect(next).toContain(corrected);
+        expect(next).not.toContain(old);
+      }
+      const later = await deliveredBlock(
+        loaded,
+        sid,
+        "quartz renderer diagrams",
+      );
+      expect(later).not.toContain(added);
+      expect(epochRecomputes(sid).map((e) => e.reason)).toEqual(
+        mode === "correction" ? ["first", "prompt_reveal"] : ["first"],
+      );
+    },
+  );
 
   test("a new topic reveals an earlier match without admitting a sibling's addition", async () => {
     const build = "Run the build with make all from the repo root.";
