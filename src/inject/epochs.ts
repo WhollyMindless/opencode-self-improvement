@@ -752,8 +752,8 @@ export function createInjectionEpochs({
       if (admitted.has(ts)) replacements.add(ts);
       else if (replacements.has(ts)) admitted.add(ts);
     }
-    // A correction outside the current selection can compete for a new
-    // topic, but must not evict a held match on an unchanged prompt.
+    // A forced rebuild needs all live corrections, even on the same prompt.
+    // Only the comparison with the held selection can omit a replacement.
     const changedPrompt = prompt !== cached?.prompt;
     const reveal = changedPrompt && replacements.size > 0;
     const eligible =
@@ -763,7 +763,7 @@ export function createInjectionEpochs({
             if ((!tips?.size && !reveal) || !extra.has(row.ts)) return true;
             return (
               tips?.has(row.ts) ||
-              (reveal && replacements.has(row.ts)) ||
+              replacements.has(row.ts) ||
               row.tags?.includes("import")
             );
           })
@@ -784,6 +784,12 @@ export function createInjectionEpochs({
         built.candidateCount > built.rode.length ||
         store.some((row) => row.superseded_by && mine.has(row.superseded_by)));
 
+    // Never hold back a newly selected correction to another memory. A
+    // correction to the row already shown can still ride on a rephrasing.
+    const otherCorrection = (row: Memory) =>
+      replacements.has(row.ts) && !tips?.has(row.ts);
+    const newCorrection = reveal && built.rode.some(otherCorrection);
+
     // Riding bytes: a pure addition this session wrote itself is
     // information it already has — the model produced it, it is in the
     // transcript. Re-render the section with every row authored SINCE these
@@ -795,7 +801,12 @@ export function createInjectionEpochs({
     // A withdrawn frontier candidate may have been omitted by the budget.
     // Rebuild from visible rows and compare the rendered bytes before
     // releasing held saves. A failed correction chain cannot be restored.
-    if (cached && !correctionRevoked && (!sameBytes || checkRanking)) {
+    if (
+      cached &&
+      !correctionRevoked &&
+      !newCorrection &&
+      (!sameBytes || checkRanking)
+    ) {
       // Rows THIS session retired after the freeze that were ACTIVE in the
       // frozen bytes: the row existed when these bytes froze (row.ts <=
       // cached.at) and the supersession chain from it is the session's own —
@@ -876,8 +887,21 @@ export function createInjectionEpochs({
         return buildMemorySection(sid, ranking, text, disputedRefs, digestRows);
       };
       if (restored?.tips.size) {
+        // On a repeated prompt, a different correction must not consume
+        // the held match's budget. Keep the full build for actual delivery
+        // if an open thread changed or the previous bytes are no longer valid.
+        const selection =
+          !changedPrompt && eligible.some(otherCorrection)
+            ? await buildMemorySection(
+                sid,
+                eligible.filter((row) => !otherCorrection(row)),
+                prompt,
+                disputedRefs,
+              )
+            : built;
+        if (obsolete()) return;
         const currentRiding = new Set(
-          built.rode.map((row) => restored.tips.get(row.ts) ?? row.ts),
+          selection.rode.map((row) => restored.tips.get(row.ts) ?? row.ts),
         );
         if ([...cached.ridingRows].every((id) => currentRiding.has(id))) {
           // When replaying the old selection, count the predecessor only.
@@ -959,10 +983,7 @@ export function createInjectionEpochs({
         }
         const back = await compare(counterfactual, cached.prompt);
         if (obsolete()) return;
-        // If the new topic selected a replacement, adopt the filtered
-        // build below. Dropping all new IDs would also drop that correction.
         if (
-          !(reveal && built.rode.some((row) => replacements.has(row.ts))) &&
           back.prefix === cached.prefix &&
           back.coreBlock === cached.coreBlock
         ) {

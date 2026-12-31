@@ -1956,6 +1956,171 @@ describe("epoch freeze (cache-safe injection)", () => {
     },
   );
 
+  test.each([
+    ["system", "combined question"],
+    ["message", "combined question"],
+    ["system", "combined question after block"],
+    ["message", "combined question after block"],
+    ["system", "rebuild then block"],
+    ["message", "rebuild then block"],
+  ])("%s keeps a corrected port after a %s", async (channel, scenario) => {
+    const sid = "ses-multiple-corrections";
+    const rebuild = scenario === "rebuild then block";
+    const loaded = await loadPlugin(liveRoot);
+    rememberSessionDir(sid, liveRoot);
+    const widget = seed(
+      "pattern",
+      "deploy",
+      "Widget deployment uses the blue lane.",
+      { ts: "2026-10-01T09:00:01.000Z" },
+    );
+    const port = seed("pattern", "deploy", "Walrus staging uses port 8443.", {
+      ts: "2026-10-01T09:00:02.000Z",
+    });
+    const helm = seed("pattern", "deploy", "Signed charts require helm.", {
+      ts: "2026-10-01T09:00:03.000Z",
+      status: rebuild ? "open" : "settled",
+    });
+    const credits: string[][] = [];
+    const sessions = testEpochs(async (_sid, rows) => {
+      credits.push(rows.map((row) => row.ts));
+    });
+    const request = epochRequests(sessions, sid, channel);
+    const changePort = () =>
+      updateDeployment(
+        loaded,
+        sid,
+        port,
+        "Walrus staging uses port 9443.",
+        "settled",
+      );
+    let currentPort = port;
+    const portFirst = scenario === "combined question";
+    if (portFirst) {
+      const before = await request("signed charts helm");
+      expect(before).toContain("Signed charts");
+      currentPort = await changePort();
+      expect(await request()).toBe(before);
+    }
+    const lane = await request("widget deployment lane");
+    expect(lane).toContain("blue lane");
+    const currentWidget = await correctWidget(loaded, sessions, sid, widget);
+    expect(await request()).toBe(lane);
+    if (!portFirst) {
+      currentPort = await changePort();
+      expect(await request()).toBe(lane);
+    }
+    if (rebuild) {
+      rememberSessionDir("sibling", liveRoot);
+      await updateDeployment(
+        loaded,
+        "sibling",
+        helm,
+        "Signed charts need the violet helm beacon.",
+        "open",
+      );
+      expect(await request()).toContain("violet helm beacon");
+    }
+    if (!portFirst) await addBlock(port, "withdraw the former port");
+    const count = credits.length;
+    const moves = (await sessions.buildPayload(sid))?.stats?.invalidations ?? 0;
+    const answer = await request(
+      rebuild
+        ? "What port number does Walrus staging use?"
+        : "Which widget deployment lane is used and what port number does Walrus staging use?",
+    );
+    expect(answer).toContain("9443");
+    expect(answer).not.toContain("8443");
+    expect(answer).not.toContain("blue lane");
+    if (!rebuild) expect(answer).toContain("green lane");
+    expect(await request()).toBe(answer);
+    expect(
+      await request(
+        rebuild
+          ? "Walrus staging port number"
+          : "widget deployment lane and Walrus staging port number",
+      ),
+    ).toBe(answer);
+    expect((await sessions.buildPayload(sid))?.stats?.invalidations).toBe(
+      moves + 1,
+    );
+    const expected = rebuild ? [currentPort] : [currentWidget, currentPort];
+    expect(credits.slice(count).map((ids) => ids.toSorted())).toEqual([
+      expected.toSorted(),
+    ]);
+    await loaded.cleanup();
+  });
+
+  test.each(["predecessor block", "other thread block", "no-cache-freeze"])(
+    "a rebuild after %s delivers the current open thread before the topic changes",
+    async (trigger) => {
+      const sid = "ses-open-replacement";
+      const loaded = await loadPlugin(liveRoot);
+      rememberSessionDir(sid, liveRoot);
+      const widget = seed(
+        "pattern",
+        "deploy",
+        "Widget deployment uses the blue lane.",
+        {
+          ts: "2026-10-01T09:00:01.000Z",
+        },
+      );
+      const port = seed("pattern", "deploy", "Walrus staging uses port 8443.", {
+        ts: "2026-10-01T09:00:02.000Z",
+        status: "open",
+        ...(trigger === "no-cache-freeze" ? { tags: "no-cache-freeze" } : {}),
+      });
+      const torch = seed("pattern", "deploy", "Rotate the torch beacon.", {
+        ts: "2026-10-01T09:00:03.000Z",
+        status: "open",
+      });
+      await deliveredBlock(loaded, sid, "widget deployment");
+      const before = await deliveredSystem(loaded, sid);
+      expect(before).toContain("blue lane");
+      expect(before).toContain("8443");
+      expect(before).toContain("torch");
+      await updateDeployment(
+        loaded,
+        sid,
+        widget,
+        "Widget deployment uses the green lane.",
+        "settled",
+      );
+      expect(await deliveredSystem(loaded, sid)).toBe(before);
+      await updateDeployment(
+        loaded,
+        sid,
+        port,
+        "Walrus staging uses port 9443.",
+        "open",
+      );
+      if (trigger !== "no-cache-freeze") {
+        expect(await deliveredSystem(loaded, sid)).toBe(before);
+        await addBlock(
+          trigger === "predecessor block" ? port : torch,
+          "withdraw an open thread",
+        );
+      }
+      const rebuilt = await deliveredSystem(loaded, sid);
+      expect(rebuilt).toContain("green lane");
+      expect(rebuilt).toContain("9443");
+      expect(rebuilt).not.toContain("8443");
+      if (trigger === "other thread block")
+        expect(rebuilt).not.toContain("torch");
+      expect(await deliveredSystem(loaded, sid)).toBe(rebuilt);
+      const next = await deliveredBlock(
+        loaded,
+        sid,
+        "What port number does Walrus staging use?",
+      );
+      expect(next).toContain("9443");
+      expect(
+        await deliveredBlock(loaded, sid, "Walrus staging port number"),
+      ).toBe(next);
+      await loaded.cleanup();
+    },
+  );
+
   test.each(["old", "current"])(
     "blocking the %s version before the next request respects the active correction",
     async (version) => {
