@@ -64,12 +64,16 @@ From a source checkout, run `bun scripts/inspect-snapshot.ts FILE [EXPECTED_SHA2
 on a stationary, private copy of one daily memory file or undo snapshot.
 The script reads a regular file of up to 64 MiB, with a 1 MiB limit per
 physical line. It takes no locks and never modifies the store or restores data.
-Keep the file and any reference digest private.
+Keep the file and any reference digest private. Arguments can appear in
+shell history and process listings.
 
-The JSON result reports the first problem and its one-based line when known.
+The JSON result reports one finding and its one-based line when known.
 Exit 0 means the nonblank rows passed the UTF-8, token, required field and
 timestamp checks. Exit 1 indicates a finding, including a digest mismatch
-or a warning for an empty copy or a missing final newline. Exit 2 means
+or a warning for an empty copy or a missing final newline. Blank type,
+scope or content values and embedded NUL bytes can come from the writer.
+They produce warnings unless inspection finds a stronger problem. A missing
+field or an unsupported escape marker fails the structural check. Exit 2 means
 inspection was unavailable, for example because a limit was exceeded.
 
 Use a digest recorded independently for **that exact version**. A mismatch

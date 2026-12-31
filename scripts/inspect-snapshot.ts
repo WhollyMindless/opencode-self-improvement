@@ -17,10 +17,13 @@ function rowProblem(line: string) {
     const match = token.exec(line);
     if (!match) return "malformed_record";
     if (keys.has(match[1])) return "duplicate_field";
+    if (match[1] === "esc" && match[0].trimEnd() !== "esc=1")
+      return "invalid_escape_marker";
     keys.add(match[1]);
   }
   const row = parseLine(line);
-  if (!row?.ts || !row.type || !row.scope) return "missing_identity";
+  if (!row?.ts || typeof row.type !== "string" || typeof row.scope !== "string")
+    return "missing_identity";
   if (
     typeof row.ts !== "string" ||
     !ISO_TS_RE.test(row.ts) ||
@@ -28,8 +31,11 @@ function rowProblem(line: string) {
     new Date(row.ts).toISOString().slice(0, 10) !== row.ts.slice(0, 10)
   )
     return "invalid_timestamp";
-  if (typeof row.content !== "string" || !row.content.trim())
-    return "missing_content";
+  if (typeof row.content !== "string") return "missing_content";
+  // The store can write these values. Keep scanning for stronger evidence.
+  if (line.includes("\0")) return "nul_byte";
+  if (!row.type.trim() || !row.scope.trim() || !row.content.trim())
+    return "blank_field";
   return undefined;
 }
 
@@ -47,6 +53,7 @@ export function inspectBytes(bytes: Uint8Array, expectedSha256?: string) {
         : "mismatch";
   const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
   let rows = 0;
+  let warning: { reason: "nul_byte" | "blank_field"; line: number } | undefined;
   let line = 0;
   let start = 0;
   while (start < bytes.length) {
@@ -73,7 +80,7 @@ export function inspectBytes(bytes: Uint8Array, expectedSha256?: string) {
     }
     start = end + 1;
     if (lf >= 0 && text.endsWith("\r")) text = text.slice(0, -1);
-    if (/[\0\r]/.test(text))
+    if (text.includes("\r"))
       return {
         status: "invalid",
         reason: "malformed_record",
@@ -83,11 +90,15 @@ export function inspectBytes(bytes: Uint8Array, expectedSha256?: string) {
     text = text.trim();
     if (!text) continue;
     const reason = rowProblem(text);
-    if (reason) return { status: "invalid", reason, line, integrity } as const;
+    if (reason === "nul_byte" || reason === "blank_field")
+      warning ??= { reason, line };
+    else if (reason)
+      return { status: "invalid", reason, line, integrity } as const;
     rows++;
   }
   if (integrity === "mismatch")
     return { status: "invalid", reason: "digest_mismatch", integrity } as const;
+  if (warning) return { status: "warning", ...warning, integrity } as const;
   if (!rows) return { status: "warning", reason: "empty", integrity } as const;
   if (bytes.at(-1) !== 10)
     return {

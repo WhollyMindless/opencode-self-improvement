@@ -51,12 +51,12 @@ test("checks original bytes and reports physical line numbers without exposing r
     [header + " content=example repo=", "malformed_record"],
     [header + " content=example broken", "malformed_record"],
     [header + " content=example repo=a repo=b", "duplicate_field"],
-    [header + ' content=""', "missing_content"],
+    [header + ' content="a\\nb" esc=2', "invalid_escape_marker"],
+    [header + ' content="a\\nb" esc="1"', "invalid_escape_marker"],
     [header, "missing_content"],
     ["scope=demo type=context content=example", "missing_identity"],
     [first.replace("2026-", "broken-"), "invalid_timestamp"],
     [first.replace("12-01", "02-30"), "invalid_timestamp"],
-    [header + " content=private\0data", "malformed_record"],
     [header + " content=private\rdata", "malformed_record"],
   ] as const) {
     expect(inspect(first + "\n" + bad + "\n" + second)).toEqual({
@@ -68,7 +68,45 @@ test("checks original bytes and reports physical line numbers without exposing r
   }
 });
 
+test("writer-compatible oddities warn without hiding later damage", () => {
+  for (const extra of [
+    { content: "" },
+    { content: "  " },
+    { scope: "" },
+    { type: " " },
+    { content: "a b\0c" },
+  ]) {
+    const row =
+      formatLine({
+        ts: "2026-12-01T02:03:04Z",
+        type: "learning",
+        scope: "demo",
+        content: "ordinary",
+        ...extra,
+      }) + "\n";
+    expect(inspect(row)).toEqual({
+      status: "warning",
+      reason: row.includes("\0") ? "nul_byte" : "blank_field",
+      line: 1,
+      integrity: "unverified",
+    });
+    expect(inspect(row + header)).toMatchObject({
+      status: "invalid",
+      reason: "missing_content",
+      line: 2,
+    });
+    expect(inspect(row, digest(row + first))).toMatchObject({
+      status: "invalid",
+      reason: "digest_mismatch",
+    });
+  }
+});
+
 test("oversized records stop inspection without a damage verdict", () => {
+  expect(inspectBytes(new Uint8Array(64 * 1024 * 1024 + 1))).toEqual({
+    status: "unavailable",
+    reason: "size_limit",
+  });
   expect(inspect(first + "x".repeat(1024 * 1024 + 1))).toMatchObject({
     status: "unavailable",
     reason: "line_limit",
