@@ -347,7 +347,11 @@ describe("dedupeWindowGrouped", () => {
       2,
       DEFAULT_THRESHOLD,
       true,
-      new Map([[base, 3]]),
+      // Both identify the requested file. Recency breaks the tie.
+      new Map([
+        [base, 3],
+        [correction, 3],
+      ]),
     );
     expect(out.rows).toEqual([correction, other]);
     expect(out.groups).toEqual([]);

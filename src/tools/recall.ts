@@ -5,7 +5,7 @@ import { ambiguousLine } from "../recall/ambiguous.ts";
 import { isDisputedSpec } from "../recall/conflicts.ts";
 import { dedupeThreshold, dedupeWindowGrouped } from "../recall/dedupe.ts";
 import {
-  copyPriority,
+  copyPriorities,
   fileMatch,
   fileQuery,
   matchOrder,
@@ -67,23 +67,23 @@ export const register: ToolRegister = (editor, deps) => {
         if (args.scope)
           results = results.filter((m) => m.scope.includes(args.scope!));
         if (args.type) results = results.filter((m) => m.type === args.type);
-        const filePriority = new Map<Memory, number>();
+        let filePriority: ReadonlyMap<Memory, number> | undefined;
         if (args.query) {
           const gate = gateEnabled();
           const files = fileQuery(args.query, results);
-          const bare =
-            !files.whole.includes("/") &&
-            files.paths.get(files.whole)?.has(files.whole);
+          const references = new Set<string>();
           const allowFile = !gate || !QUERY_STOPWORDS.has(files.whole);
           const concepts = gate ? queryConcepts(args.query) : [];
           const rankingQuery = gate ? proseQuery(args.query) : args.query;
           const aliases = exactAliasMatches(args.query, concepts, results);
           const hits = results
             .map((m) => {
-              const hit = fileMatch(files, allowFile ? m.files : undefined);
+              const hit = fileMatch(
+                files,
+                allowFile ? m.files : undefined,
+                references,
+              );
               const { rank, names, exactName, absolute } = hit;
-              if (rank)
-                filePriority.set(m, copyPriority(hit, m.content, !!bare));
               return {
                 m,
                 rank,
@@ -107,6 +107,7 @@ export const register: ToolRegister = (editor, deps) => {
             );
           hits.sort(matchOrder(files, hits));
           if (allowFile) preferExactNames(hits, fileContext(args.query).long);
+          filePriority = copyPriorities(references, hits);
           results = hits.map((x) => x.m);
         }
         // the default window was 20. A live audit joined 1,090 recall

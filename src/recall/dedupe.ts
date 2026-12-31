@@ -261,15 +261,9 @@ export function dedupeWindowGrouped(
     return p;
   };
   const compare = (a: Memory, b: Memory) => {
-    const left = filePriority?.get(a);
-    const right = filePriority?.get(b);
-    // An unkeyed correction may still apply. A row keyed only to another
-    // file cannot take the matching row's slot on recency alone.
-    if (left && !right && b.files?.length) return 1;
-    if (right && !left && a.files?.length) return -1;
-    if (left && right && (left === 1 || right === 1) && left !== right)
-      return left - right;
-    return cmpTs(a.ts, b.ts);
+    const left = filePriority?.get(a) ?? 0;
+    const right = filePriority?.get(b) ?? 0;
+    return left - right || cmpTs(a.ts, b.ts);
   };
   const kept: number[] = [];
   let next = 0;

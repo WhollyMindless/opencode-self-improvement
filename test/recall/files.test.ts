@@ -195,6 +195,10 @@ describe("file-keyed surfacing", () => {
   });
 
   test.each([
+    "C:\\Users\\RUNNER~1\\AppData\\Local\\Temp\\repo\\src\\pricing.ts",
+    "C:\\Users\\Alice\\my,proj\\repo\\src\\pricing.ts",
+    "C:\\Users\\Alice\\app!\\repo\\src\\pricing.ts",
+    "C:\\Users\\Alice\\100%\\repo\\src\\pricing.ts",
     "C:\\Users\\Alice Smith\\repo\\src\\pricing.ts",
     "C:\\Users\\Alice\\Work Projects\\repo\\src\\pricing.ts",
     "C:\\Users\\Alice\\OneDrive - Company\\repo\\src\\pricing.ts",
@@ -203,6 +207,14 @@ describe("file-keyed surfacing", () => {
       const row = fileRow([key]);
       expect(scoreMemories(argText({ filePath }), [row], 3)).toEqual([row]);
     }
+  });
+
+  test("a basename fallback cannot swallow a quoted command's path", () => {
+    const row = fileRow(["src/pricing.ts"]);
+    const fallback = fileRow(["pricing.ts"]);
+    expect(scoreMemories("`cat src/pricing.ts`", [fallback, row], 1)).toEqual([
+      row,
+    ]);
   });
 
   test("path evidence counts once and leaves dotted prose available", () => {

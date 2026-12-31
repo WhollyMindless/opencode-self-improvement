@@ -149,6 +149,106 @@ test.each([
   },
 );
 
+test.each([
+  ["src/pricing.ts", "src/pricing.ts", "src/money.ts"],
+  ["C:/repo/src/pricing.ts", "src/pricing.ts", "pricing.ts"],
+  [
+    "C:\\Users\\Alice Smith\\repo\\src\\pricing.ts",
+    "C:\\Users\\Alice Smith\\repo\\src\\pricing.ts",
+    "pricing.ts",
+  ],
+])(
+  "a correction naming %s survives a different file key",
+  async (query, path, key) => {
+    const stem =
+      path +
+      " computes currency values using the standard rounding helper named";
+    for (const limit of [1, 5]) {
+      const result = await recallRows(
+        [
+          { files: ["src/pricing.ts"], content: stem + " legacyround" },
+          { files: [key], content: stem + " centsround" },
+        ],
+        query,
+        true,
+        limit,
+      );
+      expect(result).toContain("centsround");
+      expect(result).not.toContain("legacyround");
+    }
+  },
+);
+
+test("an unkeyed near-copy cannot let a sibling replace the requested path", async () => {
+  const stem =
+    "database migration timeout retry uses advisory locks during overnight maintenance";
+  const exact = { files: ["src/a/index.ts"], content: stem + " port3000" };
+  const plain = { content: stem + " port3500" };
+  const sibling = { files: ["src/b/index.ts"], content: stem + " port4000" };
+  for (const rows of [
+    [exact, plain, sibling],
+    [exact, sibling, plain],
+    [plain, exact, sibling],
+    [plain, sibling, exact],
+    [sibling, plain, exact],
+    [sibling, exact, plain],
+  ])
+    for (const limit of [1, 5]) {
+      const result = await recallRows(
+        rows,
+        "database retry src/a/index.ts",
+        true,
+        limit,
+      );
+      expect(result).toContain("port3000");
+      expect(result).not.toContain("port4000");
+    }
+});
+
+test("a correction can identify a bare file in prose without file keys", async () => {
+  const stem =
+    "index.ts computes currency values using the standard rounding helper named";
+  const rows = [
+    { files: ["index.ts"], content: stem + " legacyround" },
+    { content: stem + " centsround" },
+  ];
+  expect(await recallRows(rows, "fix index.ts", true, 1)).toContain(
+    "centsround",
+  );
+});
+
+test("deduplication preserves the literal slot in a short filename query", async () => {
+  const stem =
+    "database migration timeout retry uses advisory locks during overnight maintenance";
+  for (const limit of [1, 5]) {
+    const fillers = ["alpha", "bravo", "charlie", "delta"].slice(0, limit - 1);
+    const result = await recallRows(
+      [
+        { files: ["index.ts"], content: stem + " port3000" },
+        ...fillers.map((content) => ({ files: ["index.ts"], content })),
+        { files: ["apps/web/index.ts"], content: stem + " port4000" },
+      ],
+      "fix index.ts",
+      true,
+      limit,
+    );
+    expect(result).toContain("port3000");
+    expect(result).not.toContain("port4000");
+    for (const word of fillers) expect(result).toContain(word);
+  }
+});
+
+test("a quoted command retains the qualified file alongside a basename", async () => {
+  const rows = [
+    { files: ["pricing.ts"], content: "fallback note" },
+    { files: ["src/pricing.ts"], content },
+  ];
+  for (const limit of [1, 5])
+    expect(
+      await recallRows(rows, "`cat src/pricing.ts`", true, limit),
+    ).toContain(content);
+});
+
 test("five absolute suffixes cannot crowd a literal filename out of the window", async () => {
   const rows = ["server", "email", "notify", "manage", "data"].map((dir) => ({
     files: ["C:/repo/apps/" + dir + "/index.ts"],

@@ -25,6 +25,10 @@ function basename(path: string) {
   return path.slice(path.lastIndexOf("/") + 1);
 }
 
+function rooted(path: string) {
+  return /^(?:[a-z]:)?\//.test(path);
+}
+
 export function fileQuery(query: string, rows: readonly Memory[]) {
   const trimmed = query.trim();
   let whole = normalize(trimmed);
@@ -40,11 +44,10 @@ export function fileQuery(query: string, rows: readonly Memory[]) {
   }
   // Keep stored keys intact before interpreting quotes as shell commands,
   // parentheses as diagnostics, or a leading @ as a file mention.
-  // Read tools pass a single unquoted Windows path. A known suffix lets
-  // us keep spaced directories with the path instead of scoring them as prose.
+  // Read tools pass a single Windows path, including any spaces or
+  // punctuation in the checkout prefix. Don't score those as prose.
   const windowsPath =
     /^(?:[a-z]:[\\/]|\\\\)[^:*\r\n"<>|?]+$/i.test(trimmed) &&
-    /\s/.test(trimmed) &&
     [...literal].some((key) => whole.endsWith("/" + key));
   if (literal.has(whole) || windowsPath) {
     add(whole, trimmed);
@@ -52,15 +55,17 @@ export function fileQuery(query: string, rows: readonly Memory[]) {
     for (const part of trimmed.matchAll(PATH)) {
       const [match, , quoted] = part;
       const raw = quoted ?? match;
-      // Quotes also wrap commands. Keep a spaced path intact only when
-      // the stored key agrees across a complete directory boundary.
+      // A basename at the end of a quoted command is not evidence that
+      // the command itself is a path. Preserve spaces within a known key.
       const normalized = normalize(raw);
       const spaced =
         quoted &&
         /\s/.test(raw) &&
         [...literal].some(
           (key) =>
-            normalized.endsWith("/" + key) || key.endsWith("/" + normalized),
+            ((/\s/.test(key) || /^[a-z]:\//.test(normalized)) &&
+              normalized.endsWith("/" + key)) ||
+            key.endsWith("/" + normalized),
         );
       const tokens =
         spaced || literal.has(normalized)
@@ -94,6 +99,7 @@ export function fileQuery(query: string, rows: readonly Memory[]) {
 export function fileMatch(
   query: ReturnType<typeof fileQuery>,
   files?: string[],
+  references?: Set<string>,
 ) {
   let rank = 0;
   let token = "";
@@ -106,7 +112,8 @@ export function fileMatch(
   for (const file of files ?? []) {
     const key = normalize(file);
     if (key.length < 3) continue;
-    if (key === query.whole)
+    if (key === query.whole) {
+      references?.add(key);
       return {
         rank: 4,
         token: query.trimmed,
@@ -116,10 +123,14 @@ export function fileMatch(
         multiple: false,
         exactName: false,
       };
+    }
     for (const [path, raw] of query.paths.get(basename(key)) ?? []) {
       const [short, long] =
         key.length < path.length ? [key, path] : [path, key];
       if (key !== path && !long.endsWith(`/${short}`)) continue;
+      // Only a real matched key can shorten a rooted reference in prose.
+      references?.add(path);
+      if (references && rooted(path) && key.includes("/")) references.add(key);
       tokens.push(raw);
       const strength = !short.includes("/") ? 1 : key === path ? 3 : 2;
       if (strength === 3) {
@@ -136,7 +147,7 @@ export function fileMatch(
         names.length = 0;
       }
       if (strength === 1 && literalName === exactName) {
-        absolute ||= /^(?:[a-z]:)?\//.test(key);
+        absolute ||= rooted(key);
         names.push(raw);
       }
     }
@@ -144,20 +155,49 @@ export function fileMatch(
   return { rank, token, tokens, names, multiple, exactName, absolute };
 }
 
-// A basename alone is ambiguous, but a correction can identify the full
-// queried path in its text. Compare complete tokens so a sibling won't count.
-export function copyPriority(
-  hit: ReturnType<typeof fileMatch>,
-  content: string,
-  bare: boolean,
+// Resolve the identity of a near-copy once, before comparing timestamps.
+// A correction may identify the requested file in prose even if its keys
+// describe another file. A basename in prose alone cannot override a
+// different qualified key.
+export function copyPriorities(
+  references: Set<string>,
+  hits: { m: Memory; rank: number; exactName: boolean; absolute: boolean }[],
 ) {
-  if (hit.rank !== 1) return hit.rank;
-  if (bare && hit.absolute) return 4;
-  const qualified = hit.tokens.filter((t) => /[\\/]/.test(t)).map(normalize);
-  if (qualified.length)
-    for (const [part] of content.matchAll(REFERENCE))
-      if (qualified.includes(normalize(part))) return 3;
-  return 1;
+  const priorities = new Map<Memory, number>();
+  if (!references.size) return priorities;
+  const qualified = [...references].filter((path) => path.includes("/"));
+  const names = [...references].filter((path) => !path.includes("/"));
+  for (const { m, rank, exactName, absolute } of hits) {
+    // Qualified path > literal name (possibly rooted) > suffix > no evidence.
+    let strength = rank;
+    if (rank >= 2) strength = rank === 4 && !qualified.length ? 2 : 3;
+    else if (exactName || absolute) strength = 2;
+    if (strength < 3 && (qualified.length || !m.files?.length)) {
+      const text = normalize(m.content);
+      if (qualified.some((path) => mentionsPath(text, path))) strength = 3;
+      else if (
+        !m.files?.length &&
+        names.some((path) => mentionsPath(text, path))
+      )
+        strength = 2;
+    }
+    if (strength) priorities.set(m, strength);
+  }
+  return priorities;
+}
+
+function mentionsPath(text: string, path: string) {
+  for (let i = text.indexOf(path); i >= 0; i = text.indexOf(path, i + 1)) {
+    const end = i + path.length;
+    if (
+      (i === 0 || /[\s"'(=:<\x60]/.test(text[i - 1]!)) &&
+      (end === text.length ||
+        /[\s"'),;:!?>\x60]/.test(text[end]!) ||
+        (text[end] === "." && /\s/.test(text[end + 1] ?? "")))
+    )
+      return true;
+  }
+  return false;
 }
 
 // Only exchange slots for the same filename. A global boost would move
