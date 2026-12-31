@@ -222,15 +222,39 @@ async function updateDeployment(
 }
 
 function testEpochs(
-  noteHits: () => Promise<void> = async () => {},
+  noteHits: Parameters<
+    typeof createInjectionEpochs
+  >[0]["noteHits"] = async () => {},
   budget = 1200,
+  frontierBudget = 3600,
 ) {
   return createInjectionEpochs({
     budget,
-    frontierBudget: 3600,
+    frontierBudget,
     measuredTurns: new Map(),
     noteHits,
   });
+}
+
+async function correctWidget(
+  loaded: Loaded,
+  sessions: ReturnType<typeof testEpochs>,
+  sid: string,
+  widget: string,
+) {
+  const next = await updateDeployment(
+    loaded,
+    sid,
+    widget,
+    "Widget deployment uses the green lane.",
+    "settled",
+  );
+  const rows = await loadAll();
+  const previous = rows.find((row) => row.ts === widget);
+  const successor = rows.find((row) => row.ts === next);
+  if (!previous || !successor) throw new Error("Missing update chain");
+  sessions.noteCorrection(sid, previous, successor);
+  return next;
 }
 
 function epochRequests(
@@ -1466,6 +1490,59 @@ describe("epoch freeze (cache-safe injection)", () => {
     });
   });
 
+  test.each(["system", "message"])(
+    "%s keeps a withheld sibling thread out of the comparison after the reader retires it",
+    async (channel) => {
+      const sid = "ses-retire-withheld";
+      const loaded = await loadPlugin(liveRoot);
+      rememberSessionDir(sid, liveRoot);
+      const widget = seed(
+        "pattern",
+        "deploy",
+        "Widget deployment uses the blue lane.",
+        {
+          ts: "2026-10-01T09:00:01.000Z",
+        },
+      );
+      let credits = 0;
+      const sessions = testEpochs(async () => {
+        credits++;
+      });
+      const request = epochRequests(sessions, sid, channel);
+      expect(await request("widget deployment")).toContain("blue lane");
+      const sibling = await rememberAs(
+        "sibling",
+        "pattern",
+        "deploy",
+        "Rotate the amber beacon weekly.",
+        "open",
+      );
+      rewriteContent(widget, "Widget deployment uses the teal lane.");
+      const before = await request();
+      expect(before).toContain("teal lane");
+      expect(before).not.toContain("amber beacon");
+      await updateDeployment(
+        loaded,
+        sid,
+        sibling,
+        "Rotate the violet beacon monthly.",
+        "settled",
+      );
+      expect(await request()).toBe(before);
+      await rememberAs(
+        sid,
+        "context",
+        "paint",
+        "Mix ochre pigment with water before painting.",
+        "open",
+      );
+      expect(await request()).toBe(before);
+      expect(credits).toBe(2);
+      expect((await sessions.buildPayload(sid))?.stats?.invalidations).toBe(1);
+      await loaded.cleanup();
+    },
+  );
+
   test("a row admitted during a rebuild can be corrected without exposing sibling additions", async () => {
     const original = "The helm deployment uses blue charts for staging.";
     const corrected = "The helm deployment uses silver charts for staging.";
@@ -1711,6 +1788,58 @@ describe("epoch freeze (cache-safe injection)", () => {
     },
   );
 
+  test.each(["system", "message"])(
+    "%s switches topics after a verified correction without admitting a competing save",
+    async (channel) => {
+      const sid = "ses-correct-then-pivot";
+      const loaded = await loadPlugin(liveRoot);
+      rememberSessionDir(sid, liveRoot);
+      const widget = seed(
+        "pattern",
+        "deploy",
+        "Widget deployment uses the blue lane.",
+        {
+          ts: "2026-10-01T09:00:01.000Z",
+        },
+      );
+      const port = seed(
+        "pattern",
+        "network",
+        "Walrus staging uses port 8443.",
+        {
+          ts: "2026-10-01T09:00:02.000Z",
+        },
+      );
+      const credits: string[][] = [];
+      const sessions = testEpochs(async (_sid, rows) => {
+        credits.push(rows.map((row) => row.ts));
+      }, 275);
+      const request = epochRequests(sessions, sid, channel);
+      const first = await request("widget deployment");
+      expect(first).toContain("blue lane");
+      const next = await correctWidget(loaded, sessions, sid, widget);
+      expect(await request()).toBe(first);
+      await rememberAs(
+        sid,
+        "context",
+        "paint",
+        "For the Walrus staging port number stencil, mix ochre pigment with water and use the dry brush only on the sample paint panel.",
+        "settled",
+      );
+      expect(await request()).toBe(first);
+      const pivot = await request("What port number does Walrus staging use?");
+      expect(pivot).toContain("port 8443");
+      expect(pivot).not.toContain("ochre pigment");
+      expect(await request()).toBe(pivot);
+      expect(await request("Walrus staging port number")).toBe(pivot);
+      expect(credits).toEqual([[widget], [port]]);
+      expect((await sessions.buildPayload(sid))?.stats?.invalidations).toBe(1);
+      expect(await request("widget deployment")).toContain("green lane");
+      expect(credits).toEqual([[widget], [port], [next]]);
+      await loaded.cleanup();
+    },
+  );
+
   test("a held correction survives a rephrasing and ends when another row enters the block", async () => {
     const old = "The widget deployment uses the blue release lane for staging.";
     const corrected =
@@ -1900,6 +2029,10 @@ describe("epoch freeze (cache-safe injection)", () => {
     ["message", "verified update", "block frontier"],
     ["system", "verified update", "redact frontier"],
     ["message", "verified update", "redact frontier"],
+    ["system", "frontier update", "block omitted thread"],
+    ["message", "frontier update", "block omitted thread"],
+    ["system", "verified update", "block omitted thread"],
+    ["message", "verified update", "block omitted thread"],
   ])(
     "%s delivery after a %s with a retired match, then %s",
     async (channel, mode, action) => {
@@ -1923,12 +2056,28 @@ describe("epoch freeze (cache-safe injection)", () => {
         },
       );
       let credits = 0;
-      const competing = action === "competing save";
+      const omitted = action === "block omitted thread";
+      if (omitted) {
+        for (const second of [0, 3, 4]) {
+          seed(
+            "pattern",
+            "orchard",
+            `Inspect orchard row ${second} for signs of winter frost.`,
+            {
+              ts: `2026-10-01T09:00:0${second}.500Z`,
+              status: "open",
+            },
+          );
+        }
+      }
+      const competing =
+        action === "competing save" || (omitted && mode === "verified update");
       const sessions = testEpochs(
         async () => {
           credits++;
         },
         competing ? 275 : 1200,
+        omitted ? 230 : 3600,
       );
       const request = epochRequests(sessions, sid, channel);
       const repeat = mode === "rephrase";
@@ -1945,24 +2094,17 @@ describe("epoch freeze (cache-safe injection)", () => {
       const before = await request("signed charts widget deployment");
       expect(before).toContain("blue lane");
       expect(sessions.relevance(sid)).not.toContain("Signed charts");
-      expect(before.includes("Signed charts")).toBe(open);
+      expect(before.includes("Signed charts")).toBe(open && !omitted);
+      if (omitted) {
+        expect(before).toContain("Inspect orchard row 4");
+        expect(before).toContain("+ 2 open threads omitted");
+      }
       expect(credits).toBe(repeat ? 1 : 2);
       const invalidations = async () =>
         (await sessions.buildPayload(sid))?.stats?.invalidations;
       expect(await invalidations()).toBe(repeat ? 0 : 1);
       if (mode === "verified update") {
-        const next = await updateDeployment(
-          loaded,
-          sid,
-          widget,
-          "Widget deployment uses the green lane.",
-          "settled",
-        );
-        const rows = await loadAll();
-        const previous = rows.find((row) => row.ts === widget);
-        const successor = rows.find((row) => row.ts === next);
-        if (!previous || !successor) throw new Error("Missing update chain");
-        sessions.noteCorrection(sid, previous, successor);
+        await correctWidget(loaded, sessions, sid, widget);
         expect(await request()).toBe(before);
         expect(credits).toBe(2);
         expect(await invalidations()).toBe(1);
@@ -1997,6 +2139,12 @@ describe("epoch freeze (cache-safe injection)", () => {
       expect(after).toBe(before);
       expect(credits).toBe(repeat ? 1 : 2);
       expect(await invalidations()).toBe(repeat ? 0 : 1);
+      if (omitted) {
+        await addBlock(retired, "withdraw omitted Helm");
+        expect(await request()).toBe(before);
+        expect(credits).toBe(2);
+        expect(await invalidations()).toBe(1);
+      }
       await addBlock(widget, "withdraw deployment instructions");
       expect(await request()).not.toContain("blue lane");
       await loaded.cleanup();

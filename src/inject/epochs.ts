@@ -470,47 +470,6 @@ export function createInjectionEpochs({
     };
   };
   const relevanceLimit = 5;
-  const selectRows = (
-    sid: string | undefined,
-    mems: Memory[],
-    prompt: string,
-    disputedRefs: ReadonlySet<string>,
-  ) => {
-    // Widen the candidate pool, then cap: the budget decides what rides.
-    // The guided cap rides user-stated rows ahead of the lexical picks;
-    // the char budget below still bounds the whole block. The conflict check
-    // reads the session's OWN repo directory (its reader's scope) — never an
-    // ambient one.
-    const reader = readerFromSid(sid);
-    return selectRelevant(
-      prompt,
-      relevanceLimit,
-      mems,
-      // Selection does not read the use ledger: injected prefix bytes are a
-      // pure function of the store rows and the prompt.
-      undefined,
-      undefined,
-      {
-        guidedCap: 3,
-        // The caller's OWN reader, threaded so the shared visibility filter
-        // never resolves the ambient current (a concurrent session in another
-        // repo would otherwise filter out these already-scoped rows).
-        reader,
-        // budget the RIDING set by priority here, before the block is
-        // rendered in canonical order. Capping the rendered string (the old
-        // path) made recency decide who got dropped, because the newest row is
-        // now always first.
-        budget,
-        ...(contradictionSurface
-          ? {
-              conflictCheck: true,
-              disputedRefs,
-              ...(reader.kind === "repo" ? { repoDir: reader.scope.path } : {}),
-            }
-          : {}),
-      },
-    );
-  };
   // Render the complete memory section for one request: the standing digest
   // (static line + frontier + convergence — prompt-independent by
   // construction) and this epoch's relevance block (prompt-dependent by
@@ -553,7 +512,40 @@ export function createInjectionEpochs({
       { system: parts },
       { rows: digestRows, frontierBudget: openBudget, disputedRefs },
     );
-    const sel = await selectRows(sid, mems, prompt, disputedRefs);
+    // Widen the candidate pool, then cap: the budget decides what rides.
+    // The guided cap rides user-stated rows ahead of the lexical picks;
+    // the char budget below still bounds the whole block. The conflict check
+    // reads the session's OWN repo directory (its reader's scope) — never an
+    // ambient one.
+    const reader = readerFromSid(sid);
+    const sel = await selectRelevant(
+      prompt,
+      relevanceLimit,
+      mems,
+      // Selection does not read the use ledger: injected prefix bytes are a
+      // pure function of the store rows and the prompt.
+      undefined,
+      undefined,
+      {
+        guidedCap: 3,
+        // The caller's OWN reader, threaded so the shared visibility filter
+        // never resolves the ambient current (a concurrent session in another
+        // repo would otherwise filter out these already-scoped rows).
+        reader,
+        // budget the RIDING set by priority here, before the block is
+        // rendered in canonical order. Capping the rendered string (the old
+        // path) made recency decide who got dropped, because the newest row is
+        // now always first.
+        budget,
+        ...(contradictionSurface
+          ? {
+              conflictCheck: true,
+              disputedRefs,
+              ...(reader.kind === "repo" ? { repoDir: reader.scope.path } : {}),
+            }
+          : {}),
+      },
+    );
     const { block: coreBlock, shown: rode } = sel;
     // Facts ride the tail of the delivered block, below the selected rows and
     // clearly framed as the author's session-only statements. They are part
@@ -667,8 +659,9 @@ export function createInjectionEpochs({
       : null;
     // A held predecessor can be blocked or edited while already superseded.
     // Those changes are invisible to the active-row fingerprint.
+    const correctionRevoked = cached?.holdsCorrection && !restored;
     const revoked =
-      (cached?.holdsCorrection && !restored) ||
+      correctionRevoked ||
       !frontierIntact(cached?.retiredFrontier, store, reader);
     // Cheap pre-check: no injectable row moved AND the frozen bytes were
     // already scored against THIS prompt AND no volatile fact has entered or
@@ -707,18 +700,27 @@ export function createInjectionEpochs({
       cached?.frozenStoreAt,
       cached?.admitted,
     );
-    const eligible = foreignPureAdds.size
-      ? mems.filter((row) => !foreignPureAdds.has(row.ts))
-      : mems;
+    const extra = new Set<string>();
+    if (cached && mine.size) {
+      for (const row of mems)
+        if (mine.has(row.ts) && !cached.ownRows.has(row.ts)) extra.add(row.ts);
+    }
+    // Use the same candidates to check a correction and to deliver a new
+    // topic when the correction stops riding. Otherwise a held save can
+    // crowd out the new match as soon as the topic changes.
+    const tips = restored?.tips;
+    const eligible =
+      foreignPureAdds.size || tips?.size
+        ? mems.filter((row) => {
+            if (foreignPureAdds.has(row.ts)) return false;
+            if (!tips?.size || !extra.has(row.ts)) return true;
+            return tips.has(row.ts) || row.tags?.includes("import");
+          })
+        : mems;
     const built = await buildMemorySection(sid, eligible, prompt, disputedRefs);
     if (obsolete()) return;
     const sameBytes =
       cached && cached.prefix === built.prefix && cached.block === built.block;
-    const extra = new Set<string>();
-    if (cached && mine.size) {
-      for (const row of eligible)
-        if (mine.has(row.ts) && !cached.ownRows.has(row.ts)) extra.add(row.ts);
-    }
     // Even an unselected save can change term weights. When the selection
     // limit or budget can hide a match, check the ranking without those saves
     // before accepting identical bytes on a new prompt.
@@ -739,7 +741,10 @@ export function createInjectionEpochs({
     // the frozen bytes keep riding. For a verified update, also restore the
     // predecessor the model already saw. Other changes remain visible to the
     // comparison and can still change the bytes.
-    if (cached && !revoked && (!sameBytes || checkRanking)) {
+    // A withdrawn frontier candidate may have been omitted by the budget.
+    // Rebuild from visible rows and compare the rendered bytes before
+    // releasing held saves. A failed correction chain cannot be restored.
+    if (cached && !correctionRevoked && (!sameBytes || checkRanking)) {
       // Rows THIS session retired after the freeze that were ACTIVE in the
       // frozen bytes: the row existed when these bytes froze (row.ts <=
       // cached.at) and the supersession chain from it is the session's own —
@@ -788,6 +793,10 @@ export function createInjectionEpochs({
           succ &&
           ownChainEnds(succ) &&
           row.ts <= cached.at &&
+          // A rebuild may be newer than a save that was still withheld.
+          (mine.has(row.ts)
+            ? cached.ownRows.has(row.ts)
+            : row.ts <= cached.frozenStoreAt || cached.admitted.has(row.ts)) &&
           !cached.ridingRows.has(row.ts) &&
           isVisibleTo(row, reader) &&
           stillUsable(row)
@@ -818,24 +827,11 @@ export function createInjectionEpochs({
         return buildMemorySection(sid, ranking, text, disputedRefs, digestRows);
       };
       if (restored?.tips.size) {
-        // Check that the replacements still fit before restoring predecessors.
-        // A held save must not consume budget or change the term weights here.
-        const candidates = eligible.filter(
-          (row) =>
-            restored.tips.has(row.ts) ||
-            !extra.has(row.ts) ||
-            row.tags?.includes("import"),
-        );
-        const shown =
-          candidates.length === eligible.length
-            ? built.rode
-            : (await selectRows(sid, candidates, prompt, disputedRefs)).shown;
-        if (obsolete()) return;
         const currentRiding = new Set(
-          shown.map((row) => restored.tips.get(row.ts) ?? row.ts),
+          built.rode.map((row) => restored.tips.get(row.ts) ?? row.ts),
         );
         if ([...cached.ridingRows].every((id) => currentRiding.has(id))) {
-          const remaining = new Set(candidates);
+          const remaining = new Set(eligible);
           // Restore at the original store position so tie-breaking sees the
           // same order it would have seen without the update. Rows this
           // session retired outside the riding set are restored too (the
@@ -1032,9 +1028,7 @@ export function createInjectionEpochs({
       factsGen: built.factsGen,
       factCount: built.factCount,
       prefix: built.prefix,
-      ownRows: new Set(
-        mems.filter((m) => authoredFor(sid).has(m.ts)).map((m) => m.ts),
-      ),
+      ownRows: new Set(eligible.filter((m) => mine.has(m.ts)).map((m) => m.ts)),
       ridingRows: new Set(built.rode.map((m) => m.ts)),
       corrections: new Map(),
       holdsCorrection: false,
