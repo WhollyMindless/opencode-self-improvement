@@ -15,7 +15,11 @@ import { memoryRoot } from "../../src/core/config/paths.ts";
 import { resetState } from "../../src/core/state.ts";
 import { appendMemory } from "../../src/store/files/append.ts";
 import { loadAll, memoryFiles } from "../../src/store/files/load.ts";
-import { recordHits, resetHitThrottle } from "../../src/telemetry/ledger.ts";
+import {
+  readReads,
+  recordHits,
+  resetHitThrottle,
+} from "../../src/telemetry/ledger.ts";
 import { loadPlugin } from "../harness.ts";
 import { removeStore } from "../helpers/remove-store.ts";
 
@@ -200,6 +204,8 @@ describe("memory_consolidate tool", () => {
     "full sibling",
     "full Windows",
     "full drive",
+    "full private",
+    "private",
     "full route",
     "full space",
     "brackets",
@@ -226,6 +232,8 @@ describe("memory_consolidate tool", () => {
           ["full camelCase", "src/buildBox.ts"],
           ["full Windows", "src\\hematite.ts"],
           ["full drive", "C:\\src\\hematite.ts"],
+          ["full private", "C:\\Example Folder\\src\\hematite.ts"],
+          ["private", "/Example Folder/src/hematite.ts"],
           ["full route", "app/(group)/page.tsx"],
           ["full space", "work tree/hematite.ts"],
           ["brackets", "pages/[id].tsx"],
@@ -247,7 +255,8 @@ describe("memory_consolidate tool", () => {
         const survivor = await append(
           A + suffix,
           Array.from({ length: full ? 8 : 7 }, (_, i) =>
-            scenario === "full sibling" && i === 0
+            (scenario === "full sibling" || scenario === "full private") &&
+            i === 0
               ? "test/hematite.ts"
               : `src/slot${i}.ts`,
           ),
@@ -263,24 +272,29 @@ describe("memory_consolidate tool", () => {
           ],
         );
         expect(await recall(path)).toContain(B);
+        if (scenario.endsWith("private")) {
+          const [read] = await readReads();
+          expect(read?.terms).toContain("hematite.ts");
+          expect(read?.terms.join(" ")).not.toMatch(
+            /example|folder|src|[\\/]/i,
+          );
+        }
         setSystemTime(now + 2000);
         expect(await recall("alabaster")).toContain(A);
         const report = await run("memory_consolidate", {});
         const [command] = resolveCommands(report);
+        if (full) {
+          expect(report).toContain("no cluster proved it could hold its reads");
+          expect(command).toBeUndefined();
+          expect(await recall(path)).toContain(B);
+          return;
+        }
         expect(command).toMatchObject({ loser, survivor });
         if (scenario !== "stale") {
           expect(await run("memory_merge_review", command!)).toContain(
             "Resolved merge:",
           );
           const found = await recall(path);
-          if (full) {
-            expect(found).not.toContain(A);
-            expect(found).not.toContain(B);
-            expect(report).toMatch(
-              /reads  2 logged .*best member alone 1 .*merged 1/,
-            );
-            return;
-          }
           expect(found).toContain(A);
           expect(await recall("alabaster")).toContain(A);
           expect(report).toMatch(/reads  2 logged .*merged 2/);

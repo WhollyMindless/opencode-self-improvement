@@ -200,6 +200,27 @@ describe("the ledger line", () => {
     }
   });
 
+  test.each([
+    "/Example Folder/src/pricing.ts",
+    "C:\\Example Folder\\src\\pricing.ts",
+    "\\\\Example Folder\\src\\pricing.ts",
+    "~/Example Folder/src/pricing.ts",
+    "$HOME/Example Folder/src/pricing.ts",
+  ])(
+    "a private lookup shares no directories across credited rows: %s",
+    (path) => {
+      const m = { ...row("a"), content: "fix example folder home src" };
+      for (const query of [path, 'fix "' + path + '"']) {
+        const terms = [path, "src/pricing.ts", "other.ts"].flatMap((key) =>
+          sharedTerms(query, { ...m, files: [key] }),
+        );
+        expect(terms).toContain("pricing.ts");
+        expect(terms.join(" ")).not.toMatch(/example|folder|home|src|[\\/]/i);
+        if (query !== path) expect(terms).toContain("fix");
+      }
+    },
+  );
+
   test("terms can only ever be words the row itself contains", () => {
     // The privacy guarantee: the ledger stores no prompt text. What it
     // stores is the INTERSECTION of query words and the row's own vocabulary,

@@ -211,6 +211,24 @@ describe("the acceptance rule: reads must survive", () => {
     expect(plan.reasons).toEqual([]);
   });
 
+  test("a termless receipt protects only the credited row's file keys", () => {
+    const a = mem({ content: A, files: ["private/form.ts"] });
+    const b = mem({
+      content: B,
+      files: Array.from({ length: 8 }, (_, i) => "slot" + i + "/form.ts"),
+    });
+    const use = new Map([[b.ts, { count: 1, last: b.ts, terms: [] }]]);
+    const store = [a, b];
+    const read = { terms: ["flimflam"], rows: [b.ts] };
+    expect(proposeCluster(store, store, use, [read]).accepted).toBe(true);
+    const plan = proposeCluster(store, store, use, [
+      read,
+      { terms: [], rows: [a.ts], explicit: true },
+    ]);
+    expect(plan.accepted).toBe(false);
+    expect(plan.reasons.join(" ")).toContain("file budget");
+  });
+
   test("an UNMEASURED cluster is never proposed — no reads, no merge", () => {
     const a = mem({ content: A });
     const b = mem({ content: B });
