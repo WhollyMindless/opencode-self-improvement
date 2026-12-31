@@ -1788,9 +1788,26 @@ describe("epoch freeze (cache-safe injection)", () => {
     },
   );
 
-  test.each(["system", "message"])(
-    "%s switches topics after a verified correction without admitting a competing save",
-    async (channel) => {
+  test.each([
+    ["system", "before", "no retirement"],
+    ["message", "before", "no retirement"],
+    ["system", "before", "retirement"],
+    ["message", "before", "retirement"],
+    ["system", "after", "retirement"],
+    ["message", "after", "retirement"],
+    ["system", "after", "retirement and open save"],
+    ["message", "after", "retirement and open save"],
+    ["system", "before", "open replacement"],
+    ["message", "before", "open replacement"],
+    ["system", "before", "port correction"],
+    ["message", "before", "port correction"],
+    ["system", "none", "port correction"],
+    ["message", "none", "port correction"],
+    ["system", "before", "chained port correction"],
+    ["message", "before", "chained port correction"],
+  ])(
+    "%s switches topics after a verified correction (save timing %s, %s)",
+    async (channel, order, scenario) => {
       const sid = "ses-correct-then-pivot";
       const loaded = await loadPlugin(liveRoot);
       rememberSessionDir(sid, liveRoot);
@@ -1802,14 +1819,18 @@ describe("epoch freeze (cache-safe injection)", () => {
           ts: "2026-10-01T09:00:01.000Z",
         },
       );
-      const port = seed(
-        "pattern",
-        "network",
-        "Walrus staging uses port 8443.",
-        {
-          ts: "2026-10-01T09:00:02.000Z",
-        },
-      );
+      let port = seed("pattern", "deploy", "Walrus staging uses port 8443.", {
+        ts: "2026-10-01T09:00:02.000Z",
+      });
+      const chained = scenario === "chained port correction";
+      const corrected = chained || scenario === "port correction";
+      const helm =
+        scenario === "no retirement" || corrected
+          ? undefined
+          : seed("pattern", "deploy", "Signed charts require helm.", {
+              ts: "2026-10-01T09:00:03.000Z",
+              status: "open",
+            });
       const credits: string[][] = [];
       const sessions = testEpochs(async (_sid, rows) => {
         credits.push(rows.map((row) => row.ts));
@@ -1817,19 +1838,71 @@ describe("epoch freeze (cache-safe injection)", () => {
       const request = epochRequests(sessions, sid, channel);
       const first = await request("widget deployment");
       expect(first).toContain("blue lane");
+      const replaceThread = scenario === "open replacement";
+      if (helm && !replaceThread) {
+        await updateDeployment(
+          loaded,
+          sid,
+          helm,
+          "Signed packages now require helm.",
+          "settled",
+        );
+        expect(await request()).toBe(first);
+      }
       const next = await correctWidget(loaded, sessions, sid, widget);
       expect(await request()).toBe(first);
-      await rememberAs(
-        sid,
-        "context",
-        "paint",
-        "For the Walrus staging port number stencil, mix ochre pigment with water and use the dry brush only on the sample paint panel.",
-        "settled",
-      );
-      expect(await request()).toBe(first);
+      if (helm && replaceThread) {
+        await updateDeployment(
+          loaded,
+          sid,
+          helm,
+          "Rotate the violet beacon monthly.",
+          "open",
+        );
+      }
+      if (chained) {
+        port = await updateDeployment(
+          loaded,
+          sid,
+          port,
+          "Walrus staging uses port 8444.",
+          "settled",
+        );
+      }
+      if (corrected) {
+        port = await updateDeployment(
+          loaded,
+          sid,
+          port,
+          "Walrus staging uses port 9443.",
+          "settled",
+        );
+        expect(await request()).toBe(first);
+      }
+      const open = scenario === "retirement and open save";
+      const save = () =>
+        rememberAs(
+          sid,
+          "context",
+          "paint",
+          open
+            ? "Mix ochre pigment with water before painting."
+            : "For the Walrus staging port number stencil, mix ochre pigment with water and use the dry brush only on the sample paint panel.",
+          open ? "open" : "settled",
+        );
+      if (order === "before") {
+        await save();
+        expect(await request()).toBe(first);
+      }
       const pivot = await request("What port number does Walrus staging use?");
-      expect(pivot).toContain("port 8443");
+      expect(pivot).toContain(corrected ? "port 9443" : "port 8443");
+      if (corrected) expect(pivot).not.toContain("8443");
+      if (replaceThread) {
+        expect(pivot).toContain("violet beacon");
+        expect(pivot).not.toContain("Signed charts");
+      }
       expect(pivot).not.toContain("ochre pigment");
+      if (order === "after") await save();
       expect(await request()).toBe(pivot);
       expect(await request("Walrus staging port number")).toBe(pivot);
       expect(credits).toEqual([[widget], [port]]);

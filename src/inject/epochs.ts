@@ -167,6 +167,28 @@ function newestRowId(store: Memory[], blocked: ReadonlySet<string>): string {
   return newest;
 }
 
+// A new row may replace a memory the session already knew. Follow chains
+// through retired intermediate versions, stopping at missing links or cycles.
+function replacementTips(
+  store: Memory[],
+  additions: ReadonlySet<string>,
+  known: (ts: string) => boolean,
+): Set<string> {
+  const tips = new Set<string>();
+  const byTs = new Map(store.map((row) => [row.ts, row]));
+  const seen = new Set<string>();
+  for (const row of store) {
+    if (!row.superseded_by || !known(row.ts)) continue;
+    let current: Memory | undefined = row;
+    while (current?.superseded_by && !seen.has(current.ts)) {
+      seen.add(current.ts);
+      current = byTs.get(current.superseded_by);
+    }
+    if (current && additions.has(current.ts)) tips.add(current.ts);
+  }
+  return tips;
+}
+
 function foreignWrites(
   mems: Memory[],
   store: Memory[],
@@ -191,17 +213,12 @@ function foreignWrites(
   const foreignPureAdds = new Set<string>();
   const admitted = new Set(knownRows);
   if (boundary !== undefined && foreignAdds.size) {
-    const byTs = new Map(store.map((r) => [r.ts, r]));
-    for (const a of store) {
-      if (a.ts > boundary && !knownRows?.has(a.ts) && !mine.has(a.ts)) continue;
-      let cur: Memory | undefined = a;
-      const seen = new Set<string>();
-      while (cur?.superseded_by && !seen.has(cur.ts)) {
-        seen.add(cur.ts);
-        cur = byTs.get(cur.superseded_by);
-      }
-      if (cur && foreignAdds.has(cur.ts)) admitted.add(cur.ts);
-    }
+    const corrections = replacementTips(
+      store,
+      foreignAdds,
+      (ts) => ts <= boundary || !!knownRows?.has(ts) || mine.has(ts),
+    );
+    for (const ts of corrections) admitted.add(ts);
     for (const ts of foreignAdds) {
       if (!admitted.has(ts)) {
         foreignPureAdds.add(ts);
@@ -709,12 +726,27 @@ export function createInjectionEpochs({
     // topic when the correction stops riding. Otherwise a held save can
     // crowd out the new match as soon as the topic changes.
     const tips = restored?.tips;
+    // An update outside the current relevance block has no verified tip.
+    // Keep its replacement available when the next prompt changes topics.
+    const wasEligible = (ts: string) =>
+      !!cached &&
+      (mine.has(ts)
+        ? cached.ownRows.has(ts)
+        : ts <= cached.frozenStoreAt || cached.admitted.has(ts));
+    const replacements =
+      tips?.size && extra.size
+        ? replacementTips(store, extra, wasEligible)
+        : undefined;
     const eligible =
       foreignPureAdds.size || tips?.size
         ? mems.filter((row) => {
             if (foreignPureAdds.has(row.ts)) return false;
             if (!tips?.size || !extra.has(row.ts)) return true;
-            return tips.has(row.ts) || row.tags?.includes("import");
+            return (
+              tips.has(row.ts) ||
+              replacements?.has(row.ts) ||
+              row.tags?.includes("import")
+            );
           })
         : mems;
     const built = await buildMemorySection(sid, eligible, prompt, disputedRefs);
@@ -794,9 +826,7 @@ export function createInjectionEpochs({
           ownChainEnds(succ) &&
           row.ts <= cached.at &&
           // A rebuild may be newer than a save that was still withheld.
-          (mine.has(row.ts)
-            ? cached.ownRows.has(row.ts)
-            : row.ts <= cached.frozenStoreAt || cached.admitted.has(row.ts)) &&
+          wasEligible(row.ts) &&
           !cached.ridingRows.has(row.ts) &&
           isVisibleTo(row, reader) &&
           stillUsable(row)
@@ -831,7 +861,11 @@ export function createInjectionEpochs({
           built.rode.map((row) => restored.tips.get(row.ts) ?? row.ts),
         );
         if ([...cached.ridingRows].every((id) => currentRiding.has(id))) {
-          const remaining = new Set(eligible);
+          // When replaying the old selection, count the predecessor only.
+          // The live replacement is still available for a new selection.
+          const remaining = new Set(
+            eligible.filter((row) => !replacements?.has(row.ts)),
+          );
           // Restore at the original store position so tie-breaking sees the
           // same order it would have seen without the update. Rows this
           // session retired outside the riding set are restored too (the
