@@ -2,6 +2,7 @@
 // tool results, never by a model decision. Nothing here injects into chat.
 import { existsSync } from "node:fs";
 import { join } from "node:path";
+import { sessionMarker } from "./session-facts.ts";
 import { gateFamilies } from "./gate-command.ts";
 import { listGlob } from "../core/runtime/glob.ts";
 import { recordBestEffort } from "../telemetry/record.ts";
@@ -141,6 +142,17 @@ function trackPending(s: SessionState, rec: ToolResult): void {
 // Recent engagement + latest gate check + FAIL/fix/PASS + tool FAIL/PASS.
 export const MAX_WRITE_EVIDENCE_REFS = RECENT_EVIDENCE_CALLS + 1 + 3 + 2;
 
+// A queued prompt can arrive before the previous turn starts or finishes
+// a tool. Neither hook identifies the originating user message. Once a
+// marker is observed, keep this ledger for diagnostics and explicit writes
+// but never mine its tool results or assistant replies for automatic capture.
+const markedLedgers = new WeakSet<SessionState>();
+
+export function observeSessionMarker(s: SessionState, markerVisible: boolean) {
+  if (markerVisible) markedLedgers.add(s);
+  return markedLedgers.has(s);
+}
+
 function trackCall(s: SessionState, rec: ToolResult): void {
   s.calls.push(rec);
   s.callsTotal++;
@@ -184,12 +196,14 @@ function pathLike(arg: string): boolean {
   if (containsSecret(arg) || flattenMemoryText(arg) !== arg) return false;
   return /[\\/]/.test(arg) || /\.[A-Za-z][A-Za-z0-9]{0,4}$/.test(arg);
 }
-export function touchedFiles(sid: string): string[] {
-  const s = session(sid);
+export function touchedFiles(
+  sid: string,
+  calls = session(sid).calls,
+): string[] {
   const writes: string[] = [];
   const reads: string[] = [];
-  for (let i = s.calls.length - 1; i >= 0; i--) {
-    const rec = s.calls[i]!;
+  for (let i = calls.length - 1; i >= 0; i--) {
+    const rec = calls[i]!;
     if (!FILE_PATH_TOOLS.has(rec.tool)) continue;
     const arg = rec.arg;
     if (!arg || !pathLike(arg)) continue;
@@ -444,9 +458,10 @@ export function hasGateCheck(sid: string): boolean {
 // per-session rollup lands in EVIDENCE (data, never chat — I3), and only a
 // tiny aggregate fact may ride the frontier block in the digest.
 
-export function markTurn(sid: string): void {
+export function markTurn(sid: string, text?: string): void {
   const s = session(sid);
   s.turns++;
+  if (text && sessionMarker.test(text)) markedLedgers.add(s);
   s.turnKey = crypto.randomUUID();
   if (!s.firstActivityTs) s.firstActivityTs = new Date().toISOString();
 }
@@ -518,6 +533,13 @@ export async function recentConvergenceSummary(limit = 6): Promise<string> {
   const rows: { session: string; turn: number | null }[] = [];
   for (const file of files) {
     for (const line of await readLines(file)) {
+      // Event names survive logfmt quoting. Let the parser decide which
+      // field matched and which value wins when a key occurs twice.
+      if (
+        !line.includes("session_convergence") &&
+        !line.includes("frontier_tapped")
+      )
+        continue;
       const p = parseLine(line);
       if (!p) continue;
       if (p.ev === "frontier_tapped" && typeof p.sid === "string") {

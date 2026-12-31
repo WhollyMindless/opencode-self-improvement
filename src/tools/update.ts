@@ -1,9 +1,8 @@
 // memory_update receives its setup dependencies through ToolDeps.
 
-import { join } from "node:path";
 import { memoryRoot } from "../core/config/paths.ts";
 import { nonCaptureTags } from "../core/guidance.ts";
-import { USER_STATED_TAG } from "../core/tags.ts";
+import { CODE_CHECKED_TAG, USER_STATED_TAG } from "../core/tags.ts";
 import { parseLine } from "../core/logfmt/format.ts";
 import { record } from "../telemetry/record.ts";
 import { auditCaveat, runWriteGate, sameStrList } from "../gate/gate.ts";
@@ -45,7 +44,12 @@ function survivorDifferences(
     differs.push(
       `files [${(requested.files ?? []).join(", ") || "-"}] vs [${(survivor.files ?? []).join(", ") || "-"}]`,
     );
-  if (!sameStrList(requested.tags, survivor.tags))
+  // A retry may find a replacement appended without the original code
+  // check, or a pre-existing survivor with its own check.
+  const tags = survivor.tags?.includes(CODE_CHECKED_TAG)
+    ? requested.tags
+    : requested.tags?.filter((tag) => tag !== CODE_CHECKED_TAG);
+  if (!sameStrList(tags, survivor.tags))
     differs.push(
       `tags [${(requested.tags ?? []).join(", ") || "-"}] vs [${(survivor.tags ?? []).join(", ") || "-"}]`,
     );
@@ -78,7 +82,7 @@ export const register: ToolRegister = (editor, deps) => {
     validated(UpdateArgs, {
       name: "memory_update",
       description:
-        "Update an existing memory (gated like remember; the prior entry is superseded, not erased). `query` selects which row to update: its exact id (ts), a clock fragment (e.g. HH:MM:SS.mmm), or a unique substring of its content. Omitting `query` targets the most recent active row of scope+type. An unmatched or ambiguous `query` fails closed and writes nothing. A prose edit carries over everything the call does not name — ordinary tags, issue, keywords, status, and the row's repository. Capture-only guidance provenance is removed from replacements. Naming a row that was already updated to exactly this content (metadata included) reports the duplicate; if its live successor holds the prose and only the metadata you name differs, the successor is updated. On PARTIAL, check what changed before retrying. memory_undo restores file snapshots and can affect other rows.",
+        'Split a displayed type/scope at the first slash. For context/api use type="context", scope="api". Only if the user asked for or approved this memory update, include their exact words in userQuote. A correction alone, a proposal or a hypothetical is not a request to save. Update an existing memory (gated like remember; the prior entry is superseded, not erased). `query` selects which row to update: its exact id (ts), a clock fragment (e.g. HH:MM:SS.mmm), or a unique substring of its content. Omitting `query` targets the most recent active row of scope+type. An unmatched or ambiguous `query` fails closed and writes nothing. A prose edit carries over everything the call does not name — ordinary tags, issue, keywords, status, and the row\'s repository. Capture-only guidance provenance is removed from replacements. Naming a row that was already updated to exactly this content (metadata included) reports the duplicate; if its live successor holds the prose and only the metadata you name differs, the successor is updated. On PARTIAL, check what changed before retrying. memory_undo restores file snapshots and can affect other rows.',
       async execute(args, context): Promise<{ content: string }> {
         const { sid } = toolIds(context);
         await bindSessionIdentity(sid);
@@ -271,6 +275,7 @@ export const register: ToolRegister = (editor, deps) => {
                   ...updateGate,
                   reader,
                   supersedesTs: target.ts,
+                  dropCodeCheckOnAppend: true,
                   durable: gateDurable,
                 },
               );

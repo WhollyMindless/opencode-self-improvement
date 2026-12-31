@@ -1,11 +1,5 @@
-import { join } from "node:path";
 import { cacheRate, estTok, fmtBytes, fmtCount, fmtMs } from "./format.ts";
-import {
-  type CaptureHealth,
-  captureLag,
-  ledgerIsYoung,
-  rowsPerDay,
-} from "./metrics.ts";
+import { type CaptureHealth, ledgerIsYoung } from "./metrics.ts";
 import {
   type BlockedRow,
   type StatusPayload,

@@ -62,9 +62,8 @@ export async function systemDigest(
   // the sid carried on this flow's input — never a global re-read
   // after the loadAll await.
   const reader = readerFromSid(sid);
-  const mems = (opts.rows ?? visibleTo(await loadAll(), reader)).filter(
-    isInjectable,
-  );
+  const store = opts.rows ?? visibleTo(await loadAll(), reader);
+  const mems = store.filter(isInjectable);
   if (!mems.length) return;
   // CACHE-STABLE BY CONSTRUCTION (issue): this line carries no row count
   // and no latest-ts. Both change on every promoted write, and the digest rides
@@ -94,7 +93,7 @@ export async function systemDigest(
   // When the budget cannot hold even the header line, no row can ride the
   // frontier, so skip the certificate pass: verification latency must never
   // ride a prompt build whose rows will all be omitted anyway.
-  const refs = opts.disputedRefs ?? disputedSpecRefs(mems, repoDir);
+  const refs = opts.disputedRefs ?? disputedSpecRefs(mems, repoDir, store);
   const rendered = open.map((m) => clarifySpec(m, refs));
   const verifyRendered =
     budget > FRONTIER_HEADER.length

@@ -13,7 +13,7 @@ upgrading. A matching API version is a necessary check, not evidence that an
 untested engine release works with your adapter.
 
 See [what setup can verify](../internals/host-contract.md#what-setup-can-verify)
-for port and declaration checks, compaction diagnostics and their limits.
+for port and declaration checks, [compaction](../STYLE.md#compaction) diagnostics and their limits.
 
 ## Experimental version policy
 
@@ -89,12 +89,18 @@ their installed packages connect through the dependency and public export.
 
 The engine supports Node.js 22.19+ and Bun 1.4.0+, with local filesystem access
 and git. Public-entry consumers can typecheck with Node-only declarations;
-they do not need Bun typings or a Bun process bridge. The package exports
-TypeScript source, so Node consumers need a TypeScript loader. The package test
-uses `tsx`'s scoped `tsImport`, as the external dsh adapter does; this is a runtime
-dependency for that loading path, not a compiled-JavaScript export. Development
-and the package-boundary test runner use Bun; the host supplies its own SDK and
-model access. See the [runtime decision](../adr/0010-node-store-lock-node-and-bun-runtimes.md)
+they do not need Bun typings or a Bun process bridge. Node can import the
+published `/host` and `/status` directly as ES modules without a TypeScript
+loader. Bun and TypeScript resolve the original sources.
+Node 22 may print an experimental warning for its built-in `node:sqlite` module.
+The store lock uses this module without a runtime flag.
+
+Both `npm pack` and `bun pm pack` run `prepack` with Bun to build the two Node
+entries together. Keep scripts enabled when packing. Installing the tarball
+requires no build step. For a linked checkout, run `bun run prepack` before
+testing with Node and again after changing the engine. Bun development and
+typechecking work without this step.
+See the [runtime decision](../adr/0010-node-store-lock-node-and-bun-runtimes.md)
 for the supported runtime contracts.
 
 ## Setup and types
@@ -188,15 +194,17 @@ native command registration and SDK translation remain adapter-owned.
 
 ## Verify the package boundary
 
-Run `bun run test:adapter-package` in the engine checkout. It packs this revision,
-installs it into an independent temporary consumer with TypeScript and Node
+Run `bun run test:adapter-package` in the engine checkout. It compares the
+Node modules and commands packed by npm and Bun, installs the npm tarball
+into an independent temporary consumer with TypeScript and Node
 declarations, and typechecks the fixed `api-0.1.0` consumer importing only public
 subpaths with `NodeNext` resolution and `types: ["node"]`. Its SHA-256 digest
 (with LF line endings) detects fixture edits. Fresh Bun and Node processes run
 the unchanged consumer: read shipped commands, write a gated memory, recall and
 inject it after restart, verify that another project cannot see it, and check
-status and idempotent cleanup. The Node process uses a scoped `tsx` import and
-asserts that no Bun global exists. This initial stage
+status and idempotent cleanup. The Node process checks both JavaScript export
+paths and runs without `tsx`. Both runtimes report the package version at startup.
+This initial stage
 requires no vendor host SDK, source link or live model.
 
 A separate consumer checks one shared store using the same installed engine.
@@ -220,8 +228,9 @@ fallback to a bundled adapter cannot make this test pass. No checkout aliases or
 linked source trees are available to the consumer.
 
 Finally, the test changes only the installed fixture engine's advertised API
-version to `0.2.0` and starts a fresh process. The extracted adapter must
-reject it before touching native host ports or creating a store. This is a
+version to `0.2.0`. The extracted adapter must reject it before touching
+native host ports or creating a store. The test rebuilds the Node entries
+from that same source and verifies rejection in a fresh Node process. This is a
 fault-injection check, not a claim that an API `0.2.0` implementation exists.
 
 ## Maintained adapters exercise the public API

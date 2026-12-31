@@ -120,7 +120,7 @@ repeats of a frozen block. It cannot confirm provider receipt. Query
   alone cannot establish non-delivery. Other message adapters may omit
   the callback and evidence writes are best-effort.
 - `mode=block` includes facts-only blocks. `empty` means selection produced
-  no block. `digest_only` means no relevance selection rode this request.
+  no block. `digest_only` means this request included no relevance selection.
 - `ids` lists the durable row timestamps that fit the frozen block.
   `sessionFacts` counts volatile facts. `utf8Bytes` measures the whole
   relevance block including facts, excluding message wrappers, replayed

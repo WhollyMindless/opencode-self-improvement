@@ -6,20 +6,136 @@ duplicate, and does it land or come back with a reason. The four gates and the
 undo contract stay in the README. This file is what the audit trail keeps, and
 what an update carries with it.
 
+## Temporary instructions in automatic capture
+
+Use `[session-only] Skip the slow delivery tests.` for an explicit
+[session](../STYLE.md#session) limit. Put the marker first, followed
+by whitespace or the end of the message. Matching ignores case and leading
+whitespace. A colon, quotation marks or Markdown around the marker prevent
+a match. The marker covers the whole user message, including later lines
+and headings.
+
+Capture checks message roles before cropping the transcript. It skips
+model extraction for a marked window, including at
+[compaction](../STYLE.md#compaction). This also protects a late assistant
+reply at the start of the next batch. Look for `auto_capture_skipped`
+with `reason=session_only`.
+
+A user can queue a new request before an earlier reply finishes, even
+between parts of a reply. The host does not identify which request owns
+each part. After a marker, capture therefore omits assistant text while
+the session's in-memory history is retained. This includes unrelated
+replies. Bounded extraction can resume on unmarked user text once the
+marker leaves the last 40 user messages or an independent batch starts
+with `captureDelta`. Short unmarked messages accumulate until the rendered
+batch reaches the usual 200 characters. OpenCode's sampling lock and
+matching capture profiles can send the whole conversation. Those routes stay
+off for the rest of that in-memory history, even if the marker disappears.
+A fresh session starts independently.
+
+For these full-history calls, capture checks the user messages again
+immediately before dispatch and before accepting the result. Changed or
+unreadable history discards the attempt without advancing the cursor
+(`history_changed`). An already dispatched request still counts toward cost.
+OpenCode can restore recent messages from a compaction checkpoint without
+showing them to capture. A checkpoint with retained text or a reply before
+the next user message disables full-history extraction while it remains
+visible (`hidden_history`), even if no marker is visible. Bounded extraction
+omits that reply and can still process subsequent user turns.
+
+A checkpoint rendered as a user message at the next compaction is still
+history. Neither its summary nor retained messages supply guidance.
+Full-history checks compare live user messages with a live snapshot,
+since rendered tool results can also look like user messages. A compaction
+that replaces the live history mid-call can discard a paid result.
+
+OpenCode may render a skill before your message. Capture checks each
+user text part before joining them. A marked part excludes the whole
+message. After a rendered checkpoint, even background notices can look
+like user messages. Capture omits all later assistant replies in that
+rendered batch. A structured transcript can resume at the next user turn.
+When a marker has been observed or the batch contains hidden history,
+capture checks unmarked requests against the live user messages before
+using them. This prevents a background command's output from becoming
+a user rule. Capture ignores generated parts marked as synthetic, even in
+older user messages. A changed or missing message can also be lost. A background
+notice after a checkpoint blocks full-history extraction while the notice
+is present. Bounded extraction can still use the confirmed user messages.
+
+Tool results can arrive after another [prompt](../STYLE.md#prompt) is
+queued. The host does not identify which message started each tool.
+Once capture sees the marker, it stops mining that session's in-memory
+tool history, including later results and file attribution, for as long
+as that history is retained. This can also withhold unrelated failures.
+With `captureOnSignal` enabled, tool calls can no longer trigger capture
+in that history. A guided user statement can still trigger it. Tool logs
+and explicit writes are unchanged. A tool call can still count as
+engagement and its ID can appear in the audit references for an
+independent rule. These checks do not copy the tool's output into it.
+
+Only separate unmarked user messages can supply deterministic guided
+rules when that option is enabled. Put lasting rules in a separate
+message and save them explicitly if they must persist.
+
+The guarantee is exclusion from automatic storage. Volatile recall
+depends on capture running and the usual checks. Capture keeps at most
+`captureMax` recent marked messages and accepts redacted, flattened
+bodies of 20–600 characters. A refusal never falls back to durable storage.
+The host still sees the conversation. Explicit saves, later unmarked
+restatements by the user or assistant, and host summaries that omit the
+marker are outside this boundary.
+
+### Best-effort English detection
+
+“For this [session](../STYLE.md#session) only, skip the slow test” should leave the standing test
+policy intact. Capture asks for a separate row marked `session: true`. A
+recognized temporary instruction can also be identified from the user's
+words when the extractor copies the qualifier but omits the flag.
+
+Only the matching user text can enter the current session's volatile
+context. A flagged candidate without a matching sentence is withheld.
+Neither path creates a durable row. The session fact expires at [compaction](../STYLE.md#compaction),
+eviction or restart. The automatic `session_scoped` receipt omits the text.
+Explicit `memory_remember` session saves still record their text in evidence.
+
+Use a separate sentence for a standing rule and a separate heading for
+a temporary list. A Markdown heading such as `## For this session only`
+covers its section, including subheadings, until a heading of the same
+or higher level. A plain or emphasized label at the start of a block
+covers the next paragraph or list, including indented continuations and
+blank lines between bullets.
+
+A trailing “Just for this session.” in a paragraph applies to the
+preceding instruction. Capture also withholds the next sentence in that
+paragraph from durable storage unless it opens with a standing policy
+marker such as “Always” or “Never”. If a sentence mixes lifetimes, as in
+“Always run unit tests, but just for this session, skip the slow ones,”
+the standing rule may be withheld too.
+
+A limit in an extraction alone cannot create a session fact. Independent
+agent findings and failure lessons can still describe session behavior
+when they have no user quote, guidance flag or session flag and do not
+match a temporary instruction. Their usual evidence checks still apply.
+
+This safeguard recognizes explicit English limits. It can miss paraphrases
+that lose both the flag and the qualifier, and it can mistake a description
+of session behavior for an instruction. It cannot enforce what the assistant
+does during the original turn.
+
 ## Explicit credential-only saves
 
 If redaction leaves only placeholders, optional quotes, credential labels or
 a Bearer prefix, `memory_remember` and `memory_update` refuse the write.
 No session fact or durable row is added, and an update leaves the active row
 unchanged. Look for `credential_only` in `memory_evidence ev=write_blocked`.
-Store an environment variable name instead. Literal placeholders alone do
+Save an environment variable name instead. Literal placeholders alone do
 not trigger refusal. Mixed prose still goes through the usual redaction and gates.
 
 ## When the user asks for a memory
 
 A memory the user asked for is tagged `user-stated`. To earn the tag, `memory_remember` or `memory_update` passes `userQuote`: the user's own words, copied from one message they typed in the current session. "Remember this" is enough, and "this" can refer to an earlier message. The quote must match, ignoring case and spacing. It needs at least 8 characters unless it is the whole message. The quote itself is not stored.
 
-The host supplies the messages, leaving out text the user did not type. In OpenCode that excludes the agent's own text, tool output, injected memories, compaction summaries, files attached with `opencode run --file` and any session an agent started. If the host cannot supply them, or the quote does not match, the memory is not tagged and goes through the ordinary gates. The reply says so.
+The host supplies the messages, leaving out text the user did not type. In OpenCode that excludes the agent's own text, tool output, injected memories, [compaction](../STYLE.md#compaction) summaries, files attached with `opencode run --file` and any session an agent started. If the host cannot supply them, or the quote does not match, the memory is not tagged and goes through the ordinary gates. The reply says so.
 
 The match shows that the user typed those words. It cannot show that they meant them as a request to save this memory.
 
@@ -60,7 +176,7 @@ Naming a row that an earlier update already superseded reports the duplicate whe
 
 Read the `PARTIAL` reply before retrying. If the replacement is on disk and the old row was retired, the correction was saved. A missing `write_promoted` entry can also mean the gate failed while retiring other conflicting rows. Check for stale values even when the named row was retired.
 
-Use `memory_recall` with the same scope and type. Omit the search query to avoid grouping similar results and raise `limit` if needed. Check any other retirements listed in the reply, even if no replacement was written. `memory_evidence` can help trace events, but its history may be incomplete. Recall omits full IDs, retired rows and quarantined rows. To verify a row, check its `ts` and `superseded_by` in the store against the IDs in the reply.
+Use `memory_recall` with the same scope and type. Omit the search query to avoid grouping similar results and raise `limit` if needed. Check any other retirements listed in the reply, even if no replacement was written. `memory_evidence` can help trace events, but its history may be incomplete. Recall omits full IDs, retired rows and quarantined rows. To verify a row, check its `ts` and `superseded_by` in the [store](../STYLE.md#store) against the IDs in the reply.
 
 If you cannot confirm that the original row is still active, stop and check which value is current. If the original is active and you still want the correction, retry with the original ID as `query`. This can finish the retirement. Omitting `query` can select the replacement instead.
 

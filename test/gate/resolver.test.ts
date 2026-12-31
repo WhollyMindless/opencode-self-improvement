@@ -7,7 +7,11 @@ import { describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { extractCallForms, findLiveCall } from "../../src/gate/resolver.ts";
+import {
+  extractCallForms,
+  findLiveCall,
+  gate1,
+} from "../../src/gate/resolver.ts";
 
 describe("extractCallForms — prose and file-reference guards", () => {
   test("file reference followed by parenthetical prose is not a call", () => {
@@ -93,6 +97,24 @@ test("a facade call resolves to the split project source even when a dependency 
     expect(await findLiveCall(form.name, form.fileHint, root)).toEqual({
       file: implementation,
       argsText: "name, options, scene",
+    });
+
+    // Pair the valid prefix with a mismatch. An unresolved call alone also
+    // produces no drift, and the dependency accepts the stale signature.
+    const check = (args: string) =>
+      gate1({
+        content: `MeshBuilder.CreateBox(${args})`,
+        scope: "demo",
+        liveRoot: root,
+        scopeMemories: [],
+      });
+    expect(await check("name, options")).toMatchObject({
+      candidateStale: false,
+      drift: null,
+    });
+    expect(await check("name, size")).toMatchObject({
+      candidateStale: true,
+      drift: { file: implementation, source: "candidate" },
     });
   } finally {
     rmSync(root, { recursive: true, force: true });

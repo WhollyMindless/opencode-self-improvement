@@ -327,6 +327,7 @@ async function setupAttributedMemory(
       instanceDir,
       gateContext,
       guarded,
+      bindSessionFacts: sessions.bindSessionFacts,
       // A guided promotion updates every tracked session's next request.
       onGuidedPromoted: async () => {
         await sessions.refreshAll();

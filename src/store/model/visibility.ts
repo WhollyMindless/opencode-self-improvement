@@ -8,7 +8,6 @@ import {
   repoScopeFor,
   sessionScope,
 } from "../../identity/repokey.ts";
-import { prune } from "../files/prune.ts";
 import type { Memory } from "./memory.ts";
 
 // --- repo visibility ---------------------------------------------------------

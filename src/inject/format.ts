@@ -1,7 +1,6 @@
 import { type Memory } from "../store/model/memory.ts";
 import { provenanceMarker, provenanceOf } from "../store/model/provenance.ts";
 import { flattenMemoryText } from "../store/sanitize.ts";
-import { capToBudget } from "./budget.ts";
 
 function dateOf(ts: string): string {
   return ts.split("T")[0];

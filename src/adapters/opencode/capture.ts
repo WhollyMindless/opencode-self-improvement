@@ -57,7 +57,11 @@ export function createOpenCodeCapture(
   const mixed = !locked && entries.size > 0;
   const bounded = locked ? undefined : ctx.generate;
   const session = locked || mixed ? ctx.session : undefined;
+  const mayUseSessionHistory: NonNullable<
+    MemoryCaptureHost["mayUseSessionHistory"]
+  > = (model) => locked || !!forModel(entries, model);
   return {
+    mayUseSessionHistory,
     subscribedEvents: CAPTURE_EVENT_TYPES,
     captureProfile: (model) => forModel(entries, model),
     capabilityLabels: {
@@ -88,7 +92,7 @@ export function createOpenCodeCapture(
             input.signal.throwIfAborted();
             const options = { signal: input.signal };
             let out: { text?: string } | string;
-            let match = !!forModel(entries, input.model);
+            let match = mayUseSessionHistory(input.model);
             // A model switch before compaction can invalidate the context
             // snapshot. Do not opt a different model into full history.
             if (!locked && match && session?.get) {
@@ -104,12 +108,16 @@ export function createOpenCodeCapture(
               }
               input.signal.throwIfAborted();
             }
-            if (locked || match) {
+            if (match) {
               const generate = session?.generate;
               if (typeof generate !== "function")
                 throw new Error(
                   "session.generate unavailable for capture sampling",
                 );
+              if (input.beforeSessionGenerate) {
+                await input.beforeSessionGenerate();
+                input.signal.throwIfAborted();
+              }
               dispatch.publish(input.signal);
               out = await generate.call(
                 session,
