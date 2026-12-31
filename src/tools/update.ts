@@ -1,6 +1,5 @@
 // memory_update receives its setup dependencies through ToolDeps.
 
-import { join } from "node:path";
 import { memoryRoot } from "../core/config/paths.ts";
 import { nonCaptureTags } from "../core/guidance.ts";
 import { CODE_CHECKED_TAG, USER_STATED_TAG } from "../core/tags.ts";

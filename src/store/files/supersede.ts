@@ -8,7 +8,6 @@ import { fileIdentity, writeAtomic } from "../../core/logfmt/publish.ts";
 import { readLines } from "../../core/logfmt/read.ts";
 import { LOCK_WRITE, withStoreLock } from "../lock.ts";
 import { redactSecrets } from "../secrets.ts";
-import { appendMemory } from "./append.ts";
 import { filesHoldingTs, filesOrderedFor, memoryFiles } from "./load.ts";
 import { snapshotBefore, stampRow } from "./snapshots.ts";
 

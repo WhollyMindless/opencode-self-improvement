@@ -19,7 +19,6 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import {
   type ClaimVerdict,
-  claimVerdict,
   claimVerdictFromContent,
 } from "../../src/capture/checked.ts";
 import { resetCaptureCooldowns, resetSessionModels } from "../../src/index.ts";
@@ -116,7 +115,7 @@ describe("provenance survives injection", () => {
   });
 });
 
-describe("claimVerdict", () => {
+describe("claimVerdictFromContent", () => {
   const fixture = withTempStore({ prefix: "osi-claim-" });
 
   function makeTree(): string {
@@ -130,20 +129,29 @@ describe("claimVerdict", () => {
   }
 
   test("an inferred claim that agrees with the tree is marked, not refused", () => {
-    expect(claimVerdict(makeTree(), "VAT_BPS", "2150")).toBe("agrees");
+    expect(
+      claimVerdictFromContent(makeTree(), "VAT_BPS is 2150 basis points."),
+    ).toEqual({ verdict: "agrees", ref: "VAT_BPS", claim: "2150" });
   });
 
   test("an inferred claim the tree contradicts is the only refusal", () => {
-    expect(claimVerdict(makeTree(), "VAT_BPS", "2475")).toBe("contradicts");
+    expect(
+      claimVerdictFromContent(makeTree(), "VAT_BPS is 2475 basis points."),
+    ).toEqual({ verdict: "contradicts", ref: "VAT_BPS", claim: "2475" });
   });
 
   test("a tree that is silent is undecidable, and that is the transport case", () => {
     // base4 leaves the rate unset on purpose: it is the fact the harness holds
     // and the repository never contains. Refusing here is refusing transport.
-    expect(claimVerdict(makeTree(), "FALLBACK_NOT_DECLARED", "2150")).toBe(
-      "undecidable",
-    );
-    expect(claimVerdict(undefined, "VAT_BPS", "2150")).toBe("undecidable");
+    expect(
+      claimVerdictFromContent(
+        makeTree(),
+        "FALLBACK_NOT_DECLARED is 2150 basis points.",
+      ),
+    ).toEqual({ verdict: "undecidable" });
+    expect(
+      claimVerdictFromContent(undefined, "VAT_BPS is 2150 basis points."),
+    ).toEqual({ verdict: "undecidable" });
   });
 });
 
@@ -351,11 +359,8 @@ describe("capture checks an inferred claim before storing it", () => {
       claimVerdictFromContent(
         dir,
         "The VAT_BPS constant for this site is -2150 basis points.",
-      ).verdict,
-    ).toBe("contradicts");
-    // Structured control from the review: same verdict through the declared-ref
-    // form, proving the loss was specific to the prose extractor.
-    expect(claimVerdict(dir, "VAT_BPS", "-2150")).toBe("contradicts");
+      ),
+    ).toEqual({ verdict: "contradicts", ref: "VAT_BPS", claim: "-2150" });
     // A spaced hyphen is a separator, not a sign.
     expect(
       claimVerdictFromContent(

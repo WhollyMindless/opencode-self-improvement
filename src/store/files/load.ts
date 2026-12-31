@@ -3,7 +3,6 @@
 // vendor/opencode-memory/LICENSE) and extends it with the fields the write-gate
 // needs: supersession markers, snapshots and audited deletion.
 import { existsSync } from "node:fs";
-import { open } from "node:fs/promises";
 import { basename, join } from "node:path";
 import { listGlob } from "../../core/runtime/glob.ts";
 import { readTextFile } from "../../core/runtime/fs.ts";
