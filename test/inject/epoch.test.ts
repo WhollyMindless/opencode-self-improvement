@@ -45,7 +45,7 @@ import * as storeFiles from "../../src/store/files/load.ts";
 import { loadAll } from "../../src/store/files/load.ts";
 import { snapshotFiles } from "../../src/store/files/snapshots.ts";
 import { markSuperseded } from "../../src/store/files/supersede.ts";
-import { readLedger } from "../../src/telemetry/ledger.ts";
+import { readLedger, readRides } from "../../src/telemetry/ledger.ts";
 import { editMemory } from "../../src/viewer/mutate.ts";
 import { loadPlugin } from "../harness.ts";
 import { readEvidenceLog as evidence } from "../helpers/logfmt.ts";
@@ -229,13 +229,60 @@ function testEpochs(
   noteHits: Parameters<
     typeof createInjectionEpochs
   >[0]["noteHits"] = async () => {},
+  budget = 1200,
+  frontierBudget = 3600,
 ) {
   return createInjectionEpochs({
-    budget: 1200,
-    frontierBudget: 3600,
+    budget,
+    frontierBudget,
     measuredTurns: new Map(),
     noteHits,
   });
+}
+
+async function correctWidget(
+  loaded: Loaded,
+  sessions: ReturnType<typeof testEpochs>,
+  sid: string,
+  widget: string,
+) {
+  const next = await updateDeployment(
+    loaded,
+    sid,
+    widget,
+    "Widget deployment uses the green lane.",
+    "settled",
+  );
+  const rows = await loadAll();
+  const previous = rows.find((row) => row.ts === widget);
+  const successor = rows.find((row) => row.ts === next);
+  if (!previous || !successor) throw new Error("Missing update chain");
+  sessions.noteCorrection(sid, previous, successor);
+  return next;
+}
+
+function epochRequests(
+  sessions: ReturnType<typeof testEpochs>,
+  sid: string,
+  channel: string,
+) {
+  return async (text?: string) => {
+    if (text) {
+      await sessions.prompt(
+        sid,
+        text,
+        channel === "message" ? text : undefined,
+      );
+      if (channel === "message") sessions.selectPrompt(sid, text, text);
+    }
+    const parts: string[] = [];
+    const result = await sessions.deliver(
+      sid,
+      (part) => parts.push(part),
+      channel === "system",
+    );
+    return [...parts, result.message?.()?.relevance ?? ""].join("\n");
+  };
 }
 
 describe("epoch freeze (cache-safe injection)", () => {
@@ -631,6 +678,70 @@ describe("epoch freeze (cache-safe injection)", () => {
       expect(await digest()).toContain("New global deployment");
     },
   );
+
+  test.each(["system", "message"])(
+    "%s delivery starts a new freeze when the session changes repositories",
+    async (channel) => {
+      const sid = "ses-repo-pivot";
+      rememberSessionDir(sid, liveRoot);
+      const first = resolveRepo(liveRoot).key;
+      const second = resolveRepo(root).key;
+      expect(first).not.toBe(second);
+      const seedIn = (repo: string, n: number, content: string) =>
+        seed("pattern", "deploy", content, {
+          ts: `2026-10-01T09:00:0${n}.000Z`,
+          repo,
+        });
+      const original = seedIn(
+        first,
+        1,
+        "Widget deployment uses the eastern mirror.",
+      );
+      const sessions = testEpochs();
+      const request = epochRequests(sessions, sid, channel);
+      expect(await request("widget deployment")).toContain("eastern mirror");
+      seedIn(second, 2, "Widget deployment uses the western mirror.");
+      seedIn(first, 3, "Widget deployment uses the sibling mirror.");
+      await addBlock(original, "withdraw first deployment");
+      const withdrawn = await request();
+      expect(withdrawn).not.toContain("eastern mirror");
+      expect(withdrawn).not.toContain("sibling mirror");
+      expect(withdrawn).not.toContain("western mirror");
+
+      rememberSessionDir(sid, root);
+      const switched = await request("widget deployment mirror");
+      expect(switched).toContain("western mirror");
+      expect(switched).not.toContain("sibling mirror");
+      seedIn(second, 4, "Widget deployment uses the northern mirror.");
+      const later = await request("deployment widget northern mirror");
+      expect(later).toContain("western mirror");
+      expect(later).not.toContain("northern mirror");
+    },
+  );
+
+  test("a repository switch with identical bytes resets isolation without credit", async () => {
+    const sid = "ses-global-switch";
+    rememberSessionDir(sid, liveRoot);
+    let credits = 0;
+    const sessions = testEpochs(async () => {
+      credits++;
+    });
+    const request = epochRequests(sessions, sid, "system");
+    seed("pattern", "build", "Build with make all.", {
+      ts: "2026-10-01T09:00:00.000Z",
+    });
+    const first = await request("build make");
+    expect(first).toContain("Build with make");
+    rememberSessionDir(sid, root);
+    expect(await request()).toBe(first);
+    seed("pattern", "build", "Build with make release.", {
+      ts: "2026-10-01T09:00:01.000Z",
+      repo: resolveRepo(root).key,
+    });
+    expect(await request("make release build")).toBe(first);
+    expect(credits).toBe(1);
+    expect((await sessions.buildPayload(sid))?.stats?.invalidations).toBe(0);
+  });
 
   test("a held correction cannot restore a private predecessor after a repository switch", async () => {
     const sid = "ses-private-predecessor";
@@ -1122,7 +1233,7 @@ describe("epoch freeze (cache-safe injection)", () => {
     expect(epochRecomputes(sid).map((e) => e.reason)).toEqual(["first"]);
   });
 
-  test("a topic change plus a self-authored write still costs nothing", async () => {
+  test("a prompt with no new match after an own write keeps the system bytes", async () => {
     seed("pattern", "build", "Run the build with make all from the repo root.");
     const loaded = await loadPlugin(liveRoot);
     const sid = "ses-pivot";
@@ -1139,10 +1250,7 @@ describe("epoch freeze (cache-safe injection)", () => {
       "build",
       "The build runs make release from the repo root.",
     );
-    // The user changes subject. The epoch deliberately does not re-score for a
-    // prompt alone, so the pivot must not be billed as a content change when a
-    // write finally forces the comparison — the counterfactual re-scores with
-    // the prompt the frozen bytes were produced from, not this one.
+    // The new topic matches no earlier row, so there is nothing to add.
     await loaded.sessionHooks["prompt"]!({
       sessionID: sid,
       prompt: { text: "why does the rate limiter reject batch calls" },
@@ -1249,6 +1357,65 @@ describe("epoch freeze (cache-safe injection)", () => {
     expect(epochRecomputes(sid)).toHaveLength(1);
   });
 
+  test("a sibling correction becomes relevant when it gains a matching alias", async () => {
+    const sid = "ses-alias-successor";
+    const id = seed(
+      "pattern",
+      "deploy",
+      "The widget deployment uses the blue release lane.",
+      { status: "settled", ts: "2026-10-01T09:00:00.000Z" },
+    );
+    seed("pattern", "api", "API capacity is 120 items per page.", {
+      status: "settled",
+      ts: "2026-10-01T09:00:01.000Z",
+    });
+    const loaded = await loadPlugin(liveRoot);
+    expect(
+      await deliveredBlock(loaded, sid, "zephyrlane marigold"),
+    ).not.toContain("deployment");
+    const next = seed(
+      "pattern",
+      "deploy",
+      "The widget deployment uses the green release lane.",
+      { status: "settled", ts: "2026-10-01T09:00:02.000Z" },
+    );
+    await markSuperseded(id, { superseded_by: next, reason: "update" });
+    expect(await deliveredContextBlock(loaded, sid)).not.toContain(
+      "green release",
+    );
+    rewriteFields(next, { kw: "zephyrlane,marigold" });
+    expect(await deliveredContextBlock(loaded, sid)).toContain("green release");
+    expect((await readLedger()).byRow.get(next)?.count).toBe(1);
+  });
+
+  test("a second alias edit keeps a sibling addition out after a rebuild", async () => {
+    const sid = "ses-alias-rebuild";
+    const id = seed(
+      "pattern",
+      "deploy",
+      "The widget deployment uses the blue release lane.",
+      { ts: "2026-10-01T09:00:00.000Z" },
+    );
+    const loaded = await loadPlugin(liveRoot);
+    expect(
+      await deliveredBlock(loaded, sid, "zephyrlane marigold"),
+    ).not.toContain("deployment");
+    const sibling = seed(
+      "pattern",
+      "staging",
+      "Confirm zephyrlane marigold approval with the staging team.",
+      { ts: "2026-10-01T10:00:00.000Z" },
+    );
+    expect(await deliveredContextBlock(loaded, sid)).not.toContain("approval");
+    rewriteFields(id, { kw: "zephyrlane,marigold" });
+    const first = await deliveredContextBlock(loaded, sid);
+    expect(first).toContain("deployment");
+    expect(first).not.toContain("approval");
+    rewriteFields(id, { kw: "zephyrlane,marigold,unrelated" });
+    expect(await deliveredContextBlock(loaded, sid)).toBe(first);
+    expect((await readLedger()).byRow.has(sibling)).toBe(false);
+  });
+
   test("a held correction does not admit a sibling's unrelated write", async () => {
     const old = "The widget deployment uses the blue release lane for staging.";
     const corrected =
@@ -1310,7 +1477,12 @@ describe("epoch freeze (cache-safe injection)", () => {
     );
     expect(before).toContain(deployment);
     // A sibling's unrelated row is withheld (a foreign pure addition).
-    await rememberAs("ses-sibling", "pattern", "staging", approval);
+    const sibling = await rememberAs(
+      "ses-sibling",
+      "pattern",
+      "staging",
+      approval,
+    );
     expect(await deliveredContextBlock(loaded, sid)).not.toContain(approval);
     // Block the reader's visible row. This forces a rebuild, but the withheld
     // sibling write must stay out of the delivered bytes.
@@ -1318,6 +1490,39 @@ describe("epoch freeze (cache-safe injection)", () => {
     const after = await deliveredContextBlock(loaded, sid);
     expect(after).not.toContain(deployment);
     expect(after).not.toContain(approval);
+    rewriteFields(sibling, { kw: "unrelated" });
+    expect(await deliveredContextBlock(loaded, sid)).toBe(after);
+    expect((await readLedger()).byRow.has(sibling)).toBe(false);
+    // A rebuild must not make the withheld addition eligible on the next turn.
+    expect(
+      await deliveredBlock(loaded, sid, "staging approval sign-off"),
+    ).not.toContain(approval);
+  });
+
+  test("unblocking a sibling addition after a rebuild keeps it withheld", async () => {
+    const deployment = "The widget deployment uses the blue staging lane.";
+    const added = "Render diagrams with the quartz renderer.";
+    const id = seed("pattern", "deploy", deployment);
+    const loaded = await loadPlugin(liveRoot);
+    const sid = "ses-hidden-during-rebuild";
+    expect(await deliveredBlock(loaded, sid, "widget deployment")).toContain(
+      deployment,
+    );
+    const sibling = await rememberAs("ses-sibling", "pattern", "quartz", added);
+    expect(await deliveredBlock(loaded, sid, "quartz renderer")).not.toContain(
+      added,
+    );
+
+    await addBlock(sibling, "review pending");
+    await addBlock(id, "withdraw original");
+    expect(await deliveredContextBlock(loaded, sid)).not.toContain(deployment);
+    await removeBlock(sibling);
+    expect(
+      await deliveredBlock(loaded, sid, "quartz renderer diagrams"),
+    ).not.toContain(added);
+    expect(
+      await deliveredBlock(loaded, "new-reader", "quartz renderer diagrams"),
+    ).toContain(added);
   });
 
   test("a chained sibling correction delivers the active successor", async () => {
@@ -1382,7 +1587,253 @@ describe("epoch freeze (cache-safe injection)", () => {
     expect(after).not.toContain(approval);
   });
 
-  test("a foreign write does not turn a prompt change into a cache bust", async () => {
+  test("an isolated rebuild with identical system bytes gives no extra credit", async () => {
+    const sid = "ses-isolated-credit";
+    rememberSessionDir(sid, liveRoot);
+    const build = "Run the build with make from the repo root.";
+    seed("pattern", "build", build, { ts: "2026-10-01T09:00:00.000Z" });
+    const old = seed("pattern", "deploy", "Deploy with helm.", {
+      ts: "2026-10-01T09:00:01.000Z",
+    });
+    let credits = 0;
+    const sessions = testEpochs(async () => {
+      credits++;
+    });
+    const request = async (prompt: string) => {
+      await sessions.prompt(sid, prompt);
+      const parts: string[] = [];
+      await sessions.deliver(sid, (text) => parts.push(text));
+      return parts;
+    };
+    const first = await request("build make");
+    expect(first.join()).toContain(build);
+    expect(credits).toBe(1);
+
+    // The correction matches the original prompt. Only the sibling's
+    // separate addition would change what the new prompt delivers.
+    const next = seed("pattern", "deploy", "Deploy after the build.", {
+      ts: "2026-10-01T09:00:02.000Z",
+    });
+    expect(
+      await markSuperseded(old, { superseded_by: next, reason: "update" }),
+    ).toBe(true);
+    seed("pattern", "quartz", "Draw diagrams with the quartz renderer.", {
+      ts: "2026-10-01T09:00:03.000Z",
+    });
+    expect(await request("make repo quartz renderer")).toEqual(first);
+    expect(credits).toBe(1);
+    expect(epochRecomputes(sid).map((e) => e.reason)).toEqual(["first"]);
+    expect((await sessions.buildPayload(sid))?.stats).toMatchObject({
+      invalidations: 0,
+      storeMoves: 0,
+    });
+  });
+
+  test.each(["system", "message"])(
+    "%s keeps a withheld sibling thread out of the comparison after the reader retires it",
+    async (channel) => {
+      const sid = "ses-retire-withheld";
+      const loaded = await loadPlugin(liveRoot);
+      rememberSessionDir(sid, liveRoot);
+      const widget = seed(
+        "pattern",
+        "deploy",
+        "Widget deployment uses the blue lane.",
+        {
+          ts: "2026-10-01T09:00:01.000Z",
+        },
+      );
+      let credits = 0;
+      const sessions = testEpochs(async () => {
+        credits++;
+      });
+      const request = epochRequests(sessions, sid, channel);
+      expect(await request("widget deployment")).toContain("blue lane");
+      const sibling = await rememberAs(
+        "sibling",
+        "pattern",
+        "deploy",
+        "Rotate the amber beacon weekly.",
+        "open",
+      );
+      rewriteContent(widget, "Widget deployment uses the teal lane.");
+      const before = await request();
+      expect(before).toContain("teal lane");
+      expect(before).not.toContain("amber beacon");
+      await updateDeployment(
+        loaded,
+        sid,
+        sibling,
+        "Rotate the violet beacon monthly.",
+        "settled",
+      );
+      expect(await request()).toBe(before);
+      await rememberAs(
+        sid,
+        "context",
+        "paint",
+        "Mix ochre pigment with water before painting.",
+        "open",
+      );
+      expect(await request()).toBe(before);
+      expect(credits).toBe(2);
+      expect((await sessions.buildPayload(sid))?.stats?.invalidations).toBe(1);
+      await loaded.cleanup();
+    },
+  );
+
+  test("a row admitted during a rebuild can be corrected without exposing sibling additions", async () => {
+    const original = "The helm deployment uses blue charts for staging.";
+    const corrected = "The helm deployment uses silver charts for staging.";
+    const own = "The atlas release uses the eastern mirror.";
+    const replacement = "The atlas release uses the western mirror.";
+    const sibling = "Render diagrams using the quartz renderer.";
+    const old = seed("pattern", "deploy", original, {
+      ts: "2026-10-01T09:00:00.000Z",
+    });
+    const loaded = await loadPlugin(liveRoot);
+    const sid = "ses-rebuild-correction";
+    expect(
+      await deliveredBlock(loaded, sid, "helm deployment charts"),
+    ).toContain(original);
+
+    const mine = await rememberAs(sid, "pattern", "deploy", own);
+    await rememberAs("sibling", "pattern", "quartz", sibling);
+    await updateDeployment(loaded, "sibling", old, corrected);
+    const both = await deliveredBlock(
+      loaded,
+      sid,
+      "helm deployment atlas release",
+    );
+    expect(both).toContain(corrected);
+    expect(both).toContain(own);
+    expect(both).not.toContain(sibling);
+
+    await updateDeployment(loaded, "sibling", mine, replacement);
+    for (const prompt of [
+      "atlas release mirror",
+      "atlas release quartz renderer",
+    ]) {
+      const block = await deliveredBlock(loaded, sid, prompt);
+      expect(block).toContain(replacement);
+      expect(block).not.toContain(own);
+      expect(block).not.toContain(sibling);
+    }
+  });
+
+  test("blocking a retired predecessor preserves its visible correction across topics", async () => {
+    const build = "Run the build with make from the repo root.";
+    const corrected = "The helm deployment uses silver charts for staging.";
+    const added = "Draw diagrams with the quartz renderer.";
+    seed("pattern", "build", build, { ts: "2026-10-01T09:00:00.000Z" });
+    const old = seed("pattern", "deploy", "Deploy with blue charts.", {
+      ts: "2026-10-01T09:00:01.000Z",
+    });
+    const loaded = await loadPlugin(liveRoot);
+    const sid = "ses-corrected-topic";
+    const buildPrompt = "run the build with make";
+    const deployPrompt = "helm deployment charts";
+    expect(await deliveredBlock(loaded, sid, buildPrompt)).toContain(build);
+    const successor = await updateDeployment(loaded, "sibling", old, corrected);
+    await rememberAs("sibling", "pattern", "quartz", added);
+    expect(await deliveredBlock(loaded, sid, deployPrompt)).toContain(
+      corrected,
+    );
+
+    await addBlock(old, "withdraw retired version");
+    expect(await deliveredBlock(loaded, sid, buildPrompt)).toContain(build);
+    expect(await deliveredBlock(loaded, sid, deployPrompt)).toContain(
+      corrected,
+    );
+    expect(
+      await deliveredBlock(loaded, sid, "quartz renderer diagrams"),
+    ).not.toContain(added);
+
+    await addBlock(successor, "withdraw correction");
+    expect(await deliveredBlock(loaded, sid, deployPrompt)).not.toContain(
+      corrected,
+    );
+  });
+
+  test.each(["rephrase", "miss", "correction"])(
+    "a sibling correction keeps a separate addition isolated after a %s",
+    async (mode) => {
+      const build = "Run the build with make all from the repo root.";
+      const old = "The helm deployment uses blue charts for staging.";
+      const corrected = "The helm deployment uses silver charts for staging.";
+      const added = "The build uses the quartz renderer for diagrams.";
+      seed("pattern", "build", build, { ts: "2026-10-01T09:00:00.000Z" });
+      const id = seed("pattern", "deploy", old, {
+        ts: "2026-10-01T09:00:01.000Z",
+      });
+      const loaded = await loadPlugin(liveRoot);
+      const sid = "ses-sibling-isolation";
+      const first = await deliveredBlock(
+        loaded,
+        sid,
+        "run the build with make",
+      );
+      expect(first).toContain(build);
+      expect(first).not.toContain(old);
+      await updateDeployment(loaded, "sibling", id, corrected);
+      await rememberAs("sibling", "pattern", "build", added);
+
+      const next = await deliveredBlock(
+        loaded,
+        sid,
+        mode === "rephrase"
+          ? "make build from repo root with quartz renderer"
+          : mode === "miss"
+            ? "unrelated penguin migration"
+            : "helm deployment charts",
+      );
+      if (mode !== "correction") {
+        expect(next).toBe(first);
+      } else {
+        expect(next).toContain(corrected);
+        expect(next).not.toContain(old);
+      }
+      const later = await deliveredBlock(
+        loaded,
+        sid,
+        "quartz renderer diagrams",
+      );
+      expect(later).not.toContain(added);
+      expect(epochRecomputes(sid).map((e) => e.reason)).toEqual(
+        mode === "correction" ? ["first", "prompt_reveal"] : ["first"],
+      );
+    },
+  );
+
+  test("a new topic reveals an earlier match without admitting a sibling's addition", async () => {
+    const build = "Run the build with make all from the repo root.";
+    const deploy = "The helm deployment uses signed charts for staging.";
+    const sibling =
+      "Staging deployment requires approval from the release team.";
+    seed("pattern", "build", build, { ts: "2026-10-01T09:00:00.000Z" });
+    seed("pattern", "deploy", deploy, { ts: "2026-10-01T09:00:01.000Z" });
+    const loaded = await loadPlugin(liveRoot);
+    const sid = "ses-topic-with-sibling";
+    const first = await deliveredBlock(loaded, sid, "run the build with make");
+    expect(first).toContain(build);
+    expect(first).not.toContain(deploy);
+    await rememberAs("ses-sibling", "pattern", "deploy", sibling);
+
+    const topic = "helm deployment charts for staging";
+    const second = await deliveredBlock(loaded, sid, topic);
+    expect(second).toContain(deploy);
+    expect(second).not.toContain(build);
+    expect(second).not.toContain(sibling);
+    const system = await deliveredSystem(loaded, sid);
+    await deliveredBlock(loaded, sid, "signed charts for staging deployment");
+    expect(await deliveredSystem(loaded, sid)).toBe(system);
+    expect(epochRecomputes(sid).map((e) => e.reason)).toEqual([
+      "first",
+      "prompt_reveal",
+    ]);
+  });
+
+  test("a prompt with no new match after a foreign write keeps the system bytes", async () => {
     seed("pattern", "build", "Run the build with make all from the repo root.");
     const loaded = await loadPlugin(liveRoot);
     const sid = "ses-no-bust-pivot";
@@ -1391,6 +1842,7 @@ describe("epoch freeze (cache-safe injection)", () => {
       sid,
       "how do I run the build from the repo root",
     );
+    const system = await deliveredSystem(loaded, sid);
     await rememberAs(
       "ses-sibling",
       "pattern",
@@ -1401,13 +1853,446 @@ describe("epoch freeze (cache-safe injection)", () => {
       sessionID: sid,
       prompt: { text: "a completely different topic" },
     });
-    await deliveredContextBlock(loaded, sid);
-    // The epoch does not re-score for a prompt, and the foreign write is pulled,
-    // so together they cost no bust. This is the deliberate isolation tradeoff:
-    // a topic pivot is picked up by the next store change or by memory_recall,
-    // never by re-billing the prefix on a prompt alone.
+    expect(await deliveredSystem(loaded, sid)).toBe(system);
     expect(epochRecomputes(sid).map((e) => e.reason)).toEqual(["first"]);
   });
+
+  test.each(["widget only", "both topics"])(
+    "a held update respects an eligible sibling correction after showing %s",
+    async (selection) => {
+      const helm = "The helm chart uses blue templates.";
+      const fixedHelm = "The helm chart uses silver templates.";
+      const widget = "The widget deployment uses the eastern lane.";
+      const fixedWidget = "The widget deployment uses the western lane.";
+      const hidden = "Draw diagrams with the quartz renderer.";
+      const helmId = seed("pattern", "deploy", helm, {
+        ts: "2026-10-01T09:00:00.000Z",
+      });
+      const widgetId = seed("pattern", "deploy", widget, {
+        ts: "2026-10-01T09:00:01.000Z",
+      });
+      const sid = "ses-held-mixed";
+      const loaded = await loadPlugin(liveRoot);
+      const helmPrompt = "helm chart templates";
+      const both = "widget deployment lane and helm chart templates";
+      expect(await deliveredBlock(loaded, sid, helmPrompt)).toContain(helm);
+      await updateDeployment(loaded, "sibling", helmId, fixedHelm);
+      await rememberAs("sibling", "pattern", "quartz", hidden);
+      expect(await deliveredBlock(loaded, sid, helmPrompt)).toContain(
+        fixedHelm,
+      );
+
+      const together = selection === "both topics";
+      const before = await deliveredBlock(
+        loaded,
+        sid,
+        together ? both : "widget deployment lane",
+      );
+      expect(before).toContain(widget);
+      expect(before.includes(fixedHelm)).toBe(together);
+      const moves = epochRecomputes(sid).length;
+      const system = await deliveredSystem(loaded, sid);
+      const hits = async () =>
+        (await readRides()).filter(
+          (entry) => entry.sid === sid && entry.src === "inject",
+        );
+      const priorHits = await hits();
+      expect(priorHits.length).toBeGreaterThan(0);
+      const invalidations = (await readStatus(sid))?.stats?.invalidations;
+      await updateDeployment(loaded, sid, widgetId, fixedWidget);
+      expect(await deliveredSystem(loaded, sid)).toBe(system);
+      expect(await hits()).toEqual(priorHits);
+      expect((await readStatus(sid))?.stats?.invalidations).toBe(invalidations);
+      await rememberAs(
+        sid,
+        "pattern",
+        "paint",
+        "Mix ochre pigment with water before painting.",
+      );
+      const after = await deliveredBlock(loaded, sid, both);
+      expect(after).toContain(fixedHelm);
+      if (together) {
+        expect(after).toBe(before);
+        expect(await hits()).toEqual(priorHits);
+        expect(epochRecomputes(sid)).toHaveLength(moves);
+      } else {
+        expect(after).toContain(fixedWidget);
+        expect(after).not.toContain(widget);
+        expect(epochRecomputes(sid)).toHaveLength(moves + 1);
+      }
+      expect(await deliveredContextBlock(loaded, sid)).toBe(after);
+      expect(
+        await deliveredBlock(loaded, sid, "quartz renderer diagrams"),
+      ).not.toContain(hidden);
+    },
+  );
+
+  test.each([
+    ["system", "before", "no retirement"],
+    ["message", "before", "no retirement"],
+    ["system", "before", "retirement"],
+    ["message", "before", "retirement"],
+    ["system", "after", "retirement"],
+    ["message", "after", "retirement"],
+    ["system", "after", "retirement and open save"],
+    ["message", "after", "retirement and open save"],
+    ["system", "before", "open replacement"],
+    ["message", "before", "open replacement"],
+    ["system", "before", "port correction"],
+    ["message", "before", "port correction"],
+    ["system", "none", "port correction"],
+    ["message", "none", "port correction"],
+    ["system", "none", "withdraw original"],
+    ["message", "none", "withdraw original"],
+    ["system", "none", "withdraw intermediate"],
+    ["message", "none", "withdraw intermediate"],
+    ["system", "before", "withdraw Widget"],
+    ["message", "before", "withdraw Widget"],
+    ["system", "none", "overlapping terms"],
+    ["message", "none", "overlapping terms"],
+    ["system", "none", "port only"],
+    ["message", "none", "port only"],
+    ["system", "before", "port only"],
+    ["message", "before", "port only"],
+    ["system", "before", "chained port correction"],
+    ["message", "before", "chained port correction"],
+  ])(
+    "%s switches topics after a correction (save timing %s, %s)",
+    async (channel, order, scenario) => {
+      const sid = "ses-correct-then-pivot";
+      const loaded = await loadPlugin(liveRoot);
+      rememberSessionDir(sid, liveRoot);
+      const widget = seed(
+        "pattern",
+        "deploy",
+        "Widget deployment uses the blue lane.",
+        {
+          ts: "2026-10-01T09:00:01.000Z",
+        },
+      );
+      let port = seed("pattern", "deploy", "Walrus staging uses port 8443.", {
+        ts: "2026-10-01T09:00:02.000Z",
+      });
+      const chained =
+        scenario === "chained port correction" ||
+        scenario === "withdraw intermediate";
+      const overlap = scenario === "overlapping terms";
+      const revokeWidget = scenario === "withdraw Widget";
+      const portOnly = scenario === "port only";
+      const corrected =
+        portOnly ||
+        chained ||
+        overlap ||
+        scenario.startsWith("withdraw ") ||
+        scenario === "port correction";
+      const helm =
+        scenario === "no retirement" || corrected
+          ? undefined
+          : seed("pattern", "deploy", "Signed charts require helm.", {
+              ts: "2026-10-01T09:00:03.000Z",
+              status: "open",
+            });
+      const credits: string[][] = [];
+      const sessions = testEpochs(async (_sid, rows) => {
+        credits.push(rows.map((row) => row.ts));
+      }, 275);
+      const request = epochRequests(sessions, sid, channel);
+      const first = await request(
+        overlap
+          ? "Which widget deployment lane is used for staging?"
+          : "widget deployment",
+      );
+      expect(first).toContain("blue lane");
+      const replaceThread = scenario === "open replacement";
+      if (helm && !replaceThread) {
+        await updateDeployment(
+          loaded,
+          sid,
+          helm,
+          "Signed packages now require helm.",
+          "settled",
+        );
+        expect(await request()).toBe(first);
+      }
+      const next = portOnly
+        ? widget
+        : await correctWidget(loaded, sessions, sid, widget);
+      expect(await request()).toBe(first);
+      if (helm && replaceThread) {
+        await updateDeployment(
+          loaded,
+          sid,
+          helm,
+          "Rotate the violet beacon monthly.",
+          "open",
+        );
+      }
+      if (chained) {
+        port = await updateDeployment(
+          loaded,
+          sid,
+          port,
+          "Walrus staging uses port 8444.",
+          "settled",
+        );
+      }
+      const previousPort = port;
+      if (corrected) {
+        port = await updateDeployment(
+          loaded,
+          sid,
+          port,
+          overlap
+            ? "The Walrus staging port is 9443. Widget deployment lane checks use the widget deployment staging dashboard to show which staging deployment lane is in use."
+            : "Walrus staging uses port 9443.",
+          "settled",
+        );
+        expect(await request()).toBe(first);
+      }
+      const open = scenario === "retirement and open save";
+      const save = () =>
+        rememberAs(
+          sid,
+          "context",
+          "paint",
+          open
+            ? "Mix ochre pigment with water before painting."
+            : "For the Walrus staging port number stencil, mix ochre pigment with water and use the dry brush only on the sample paint panel.",
+          open ? "open" : "settled",
+        );
+      if (order === "before") {
+        await save();
+        expect(await request()).toBe(first);
+      }
+      if (revokeWidget) await addBlock(widget, "withdraw the original lane");
+      if (
+        scenario === "withdraw original" ||
+        scenario === "withdraw intermediate"
+      )
+        await addBlock(previousPort, "withdraw an old port");
+      const pivot = await request("What port number does Walrus staging use?");
+      expect(pivot).toContain(
+        overlap ? "port is 9443" : corrected ? "port 9443" : "port 8443",
+      );
+      if (corrected) expect(pivot).not.toContain("8443");
+      if (replaceThread) {
+        expect(pivot).toContain("violet beacon");
+        expect(pivot).not.toContain("Signed charts");
+      }
+      expect(pivot).not.toContain("ochre pigment");
+      if (order === "after") await save();
+      expect(await request()).toBe(pivot);
+      expect(await request("Walrus staging port number")).toBe(pivot);
+      expect(credits).toEqual([[widget], [port]]);
+      expect((await sessions.buildPayload(sid))?.stats?.invalidations).toBe(1);
+      if (!overlap) {
+        expect(await request("widget deployment")).toContain(
+          portOnly ? "blue lane" : "green lane",
+        );
+        expect(credits).toEqual([[widget], [port], [next]]);
+      }
+      await loaded.cleanup();
+    },
+  );
+
+  test.each([
+    ["system", "combined question"],
+    ["message", "combined question"],
+    ["system", "combined question after block"],
+    ["message", "combined question after block"],
+    ["system", "rebuild then block"],
+    ["message", "rebuild then block"],
+  ])("%s keeps a corrected port after a %s", async (channel, scenario) => {
+    const sid = "ses-multiple-corrections";
+    const rebuild = scenario === "rebuild then block";
+    const loaded = await loadPlugin(liveRoot);
+    rememberSessionDir(sid, liveRoot);
+    const widget = seed(
+      "pattern",
+      "deploy",
+      "Widget deployment uses the blue lane.",
+      { ts: "2026-10-01T09:00:01.000Z" },
+    );
+    const port = seed("pattern", "deploy", "Walrus staging uses port 8443.", {
+      ts: "2026-10-01T09:00:02.000Z",
+    });
+    const helm = seed("pattern", "deploy", "Signed charts require helm.", {
+      ts: "2026-10-01T09:00:03.000Z",
+      status: rebuild ? "open" : "settled",
+    });
+    const credits: string[][] = [];
+    const sessions = testEpochs(async (_sid, rows) => {
+      credits.push(rows.map((row) => row.ts));
+    });
+    const request = epochRequests(sessions, sid, channel);
+    const changePort = () =>
+      updateDeployment(
+        loaded,
+        sid,
+        port,
+        "Walrus staging uses port 9443.",
+        "settled",
+      );
+    let currentPort = port;
+    const portFirst = scenario === "combined question";
+    if (portFirst) {
+      const before = await request("signed charts helm");
+      expect(before).toContain("Signed charts");
+      currentPort = await changePort();
+      expect(await request()).toBe(before);
+    }
+    const lane = await request("widget deployment lane");
+    expect(lane).toContain("blue lane");
+    const currentWidget = await correctWidget(loaded, sessions, sid, widget);
+    expect(await request()).toBe(lane);
+    if (!portFirst) {
+      currentPort = await changePort();
+      expect(await request()).toBe(lane);
+    }
+    if (rebuild) {
+      rememberSessionDir("sibling", liveRoot);
+      await updateDeployment(
+        loaded,
+        "sibling",
+        helm,
+        "Signed charts need the violet helm beacon.",
+        "open",
+      );
+      expect(await request()).toContain("violet helm beacon");
+    }
+    if (!portFirst) await addBlock(port, "withdraw the former port");
+    const count = credits.length;
+    const moves = (await sessions.buildPayload(sid))?.stats?.invalidations ?? 0;
+    const answer = await request(
+      rebuild
+        ? "What port number does Walrus staging use?"
+        : "Which widget deployment lane is used and what port number does Walrus staging use?",
+    );
+    expect(answer).toContain("9443");
+    expect(answer).not.toContain("8443");
+    expect(answer).not.toContain("blue lane");
+    if (!rebuild) expect(answer).toContain("green lane");
+    expect(await request()).toBe(answer);
+    expect(
+      await request(
+        rebuild
+          ? "Walrus staging port number"
+          : "widget deployment lane and Walrus staging port number",
+      ),
+    ).toBe(answer);
+    expect((await sessions.buildPayload(sid))?.stats?.invalidations).toBe(
+      moves + 1,
+    );
+    const expected = rebuild ? [currentPort] : [currentWidget, currentPort];
+    expect(credits.slice(count).map((ids) => ids.toSorted())).toEqual([
+      expected.toSorted(),
+    ]);
+    await loaded.cleanup();
+  });
+
+  test.each(["predecessor block", "other thread block", "no-cache-freeze"])(
+    "a rebuild after %s delivers the current open thread before the topic changes",
+    async (trigger) => {
+      const sid = "ses-open-replacement";
+      const loaded = await loadPlugin(liveRoot);
+      rememberSessionDir(sid, liveRoot);
+      const widget = seed(
+        "pattern",
+        "deploy",
+        "Widget deployment uses the blue lane.",
+        {
+          ts: "2026-10-01T09:00:01.000Z",
+        },
+      );
+      const port = seed("pattern", "deploy", "Walrus staging uses port 8443.", {
+        ts: "2026-10-01T09:00:02.000Z",
+        status: "open",
+        ...(trigger === "no-cache-freeze" ? { tags: "no-cache-freeze" } : {}),
+      });
+      const torch = seed("pattern", "deploy", "Rotate the torch beacon.", {
+        ts: "2026-10-01T09:00:03.000Z",
+        status: "open",
+      });
+      await deliveredBlock(loaded, sid, "widget deployment");
+      const before = await deliveredSystem(loaded, sid);
+      expect(before).toContain("blue lane");
+      expect(before).toContain("8443");
+      expect(before).toContain("torch");
+      await updateDeployment(
+        loaded,
+        sid,
+        widget,
+        "Widget deployment uses the green lane.",
+        "settled",
+      );
+      expect(await deliveredSystem(loaded, sid)).toBe(before);
+      await updateDeployment(
+        loaded,
+        sid,
+        port,
+        "Walrus staging uses port 9443.",
+        "open",
+      );
+      if (trigger !== "no-cache-freeze") {
+        expect(await deliveredSystem(loaded, sid)).toBe(before);
+        await addBlock(
+          trigger === "predecessor block" ? port : torch,
+          "withdraw an open thread",
+        );
+      }
+      const rebuilt = await deliveredSystem(loaded, sid);
+      expect(rebuilt).toContain("green lane");
+      expect(rebuilt).toContain("9443");
+      expect(rebuilt).not.toContain("8443");
+      if (trigger === "other thread block")
+        expect(rebuilt).not.toContain("torch");
+      expect(await deliveredSystem(loaded, sid)).toBe(rebuilt);
+      const next = await deliveredBlock(
+        loaded,
+        sid,
+        "What port number does Walrus staging use?",
+      );
+      expect(next).toContain("9443");
+      expect(
+        await deliveredBlock(loaded, sid, "Walrus staging port number"),
+      ).toBe(next);
+      await loaded.cleanup();
+    },
+  );
+
+  test.each(["old", "current"])(
+    "blocking the %s version before the next request respects the active correction",
+    async (version) => {
+      const sid = "ses-update-before-block";
+      const loaded = await loadPlugin(liveRoot);
+      seed("pattern", "deploy", "Widget deployment uses the blue lane.", {
+        ts: "2026-10-01T09:00:01.000Z",
+      });
+      const old = seed("pattern", "deploy", "Walrus staging uses port 8443.", {
+        ts: "2026-10-01T09:00:02.000Z",
+      });
+      expect(await deliveredBlock(loaded, sid, "widget deployment")).toContain(
+        "blue lane",
+      );
+      const current = await updateDeployment(
+        loaded,
+        sid,
+        old,
+        "Walrus staging uses port 9443.",
+        "settled",
+      );
+      await addBlock(version === "old" ? old : current, "withdraw one version");
+      const result = await deliveredBlock(
+        loaded,
+        sid,
+        "Walrus staging port number",
+      );
+      expect(result).not.toContain("8443");
+      if (version === "old") expect(result).toContain("9443");
+      else expect(result).not.toContain("9443");
+      await loaded.cleanup();
+    },
+  );
 
   test("a held correction survives a rephrasing and ends when another row enters the block", async () => {
     const old = "The widget deployment uses the blue release lane for staging.";
@@ -1534,6 +2419,7 @@ describe("epoch freeze (cache-safe injection)", () => {
     "opt-out",
     "redacted successor",
     "frontier",
+    "reopened frontier",
     "budget",
   ] as const)(
     "%s correction still refreshes the next request",
@@ -1563,6 +2449,7 @@ describe("epoch freeze (cache-safe injection)", () => {
         mode === "foreign" ? "ses-other-writer" : sid,
         originalTs,
         correction,
+        mode === "reopened frontier" ? "open" : undefined,
       );
       if (mode === "redacted successor") rewriteContent(successor, redacted);
       const after = await deliveredSystem(loaded, sid);
@@ -1576,6 +2463,145 @@ describe("epoch freeze (cache-safe injection)", () => {
         "first",
         "store_changed",
       ]);
+    },
+  );
+
+  test.each([
+    ["system", "topic switch", "block widget"],
+    ["message", "topic switch", "block widget"],
+    ["system", "rephrase", "block widget"],
+    ["message", "rephrase", "block widget"],
+    ["system", "frontier update", "block widget"],
+    ["message", "frontier update", "block widget"],
+    ["system", "frontier update", "block frontier"],
+    ["message", "frontier update", "redact frontier"],
+    ["system", "verified update", "block widget"],
+    ["message", "verified update", "block widget"],
+    ["system", "verified update", "competing save"],
+    ["message", "verified update", "competing save"],
+    ["system", "verified update", "block frontier"],
+    ["message", "verified update", "block frontier"],
+    ["system", "verified update", "redact frontier"],
+    ["message", "verified update", "redact frontier"],
+    ["system", "frontier update", "block omitted thread"],
+    ["message", "frontier update", "block omitted thread"],
+    ["system", "verified update", "block omitted thread"],
+    ["message", "verified update", "block omitted thread"],
+  ])(
+    "%s delivery after a %s with a retired match, then %s",
+    async (channel, mode, action) => {
+      const sid = "ses-retired-at-pivot";
+      const loaded = await loadPlugin(liveRoot);
+      rememberSessionDir(sid, liveRoot);
+      seed("pattern", "build", "Build with make all.", {
+        ts: "2026-10-01T09:00:00.000Z",
+      });
+      const open = mode === "frontier update" || mode === "verified update";
+      const retired = seed("pattern", "deploy", "Signed charts require helm.", {
+        ts: "2026-10-01T09:00:01.000Z",
+        status: open ? "open" : "settled",
+      });
+      const widget = seed(
+        "pattern",
+        "deploy",
+        "Widget deployment uses the blue lane.",
+        {
+          ts: "2026-10-01T09:00:02.000Z",
+        },
+      );
+      let credits = 0;
+      const omitted = action === "block omitted thread";
+      if (omitted) {
+        for (const second of [0, 3, 4]) {
+          seed(
+            "pattern",
+            "orchard",
+            `Inspect orchard row ${second} for signs of winter frost.`,
+            {
+              ts: `2026-10-01T09:00:0${second}.500Z`,
+              status: "open",
+            },
+          );
+        }
+      }
+      const competing =
+        action === "competing save" || (omitted && mode === "verified update");
+      const sessions = testEpochs(
+        async () => {
+          credits++;
+        },
+        competing ? 275 : 1200,
+        omitted ? 230 : 3600,
+      );
+      const request = epochRequests(sessions, sid, channel);
+      const repeat = mode === "rephrase";
+      expect(
+        await request(repeat ? "widget deployment" : "build make"),
+      ).toContain(repeat ? "blue lane" : "Build with make");
+      await updateDeployment(
+        loaded,
+        sid,
+        retired,
+        "Signed packages now require helm.",
+        "settled",
+      );
+      const before = await request("signed charts widget deployment");
+      expect(before).toContain("blue lane");
+      expect(sessions.relevance(sid)).not.toContain("Signed charts");
+      expect(before.includes("Signed charts")).toBe(open && !omitted);
+      if (omitted) {
+        expect(before).toContain("Inspect orchard row 4");
+        expect(before).toContain("+ 2 open threads omitted");
+      }
+      expect(credits).toBe(repeat ? 1 : 2);
+      const invalidations = async () =>
+        (await sessions.buildPayload(sid))?.stats?.invalidations;
+      expect(await invalidations()).toBe(repeat ? 0 : 1);
+      if (mode === "verified update") {
+        await correctWidget(loaded, sessions, sid, widget);
+        expect(await request()).toBe(before);
+        expect(credits).toBe(2);
+        expect(await invalidations()).toBe(1);
+      }
+      if (action === "block frontier" || action === "redact frontier") {
+        if (action === "block frontier")
+          await addBlock(retired, "withdraw Helm");
+        else rewriteContent(retired, "Withdrawn.");
+        const fresh = await request();
+        expect(fresh).not.toContain("Signed charts require helm.");
+        expect(fresh).toContain(
+          mode === "verified update" ? "green lane" : "blue lane",
+        );
+        expect(await invalidations()).toBe(2);
+        const afterWithdrawal = credits;
+        expect(await request()).toBe(fresh);
+        expect(credits).toBe(afterWithdrawal);
+        expect(await invalidations()).toBe(2);
+        await loaded.cleanup();
+        return;
+      }
+      await rememberAs(
+        sid,
+        "context",
+        "paint",
+        competing
+          ? "The signed charts for widget deployment specify ochre pigment and a dry brush on the sample paint panel."
+          : "Mix ochre pigment with water before painting.",
+        competing ? "settled" : "open",
+      );
+      const after = await request();
+      expect(after).toBe(before);
+      expect(credits).toBe(repeat ? 1 : 2);
+      expect(await invalidations()).toBe(repeat ? 0 : 1);
+      if (omitted) {
+        await addBlock(retired, "withdraw omitted Helm");
+        expect(await request()).toBe(before);
+        expect(credits).toBe(2);
+        expect(await invalidations()).toBe(1);
+      }
+      await addBlock(widget, "withdraw deployment instructions");
+      expect(await request()).not.toContain("blue lane");
+      await loaded.cleanup();
     },
   );
 

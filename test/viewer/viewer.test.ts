@@ -197,6 +197,37 @@ describe("edit — non-destructive", () => {
     expect(all).toHaveLength(1);
   });
 
+  for (const [shape, tags] of [
+    [
+      "comma-packed",
+      ["-----BEGIN PRIVATE KEY-----,code-checked,-----END PRIVATE KEY-----"],
+    ],
+    [
+      "separate",
+      [
+        "-----BEGIN PRIVATE KEY-----",
+        "code-checked",
+        "-----END PRIVATE KEY-----",
+      ],
+    ],
+  ] as const) {
+    test(`editing rejects credential-shaped metadata across ${shape} tags`, async () => {
+      const ts = seed("learning", "auth", "deployment uses managed keys");
+      const before = await loadAll();
+      await expect(
+        post("/api/edit", {
+          ts,
+          type: "learning",
+          scope: "auth",
+          content: "deployment uses rotated keys",
+          tags,
+          reason: "document rotation",
+        }),
+      ).rejects.toThrow(/credential-shaped value in: tags/);
+      expect(await loadAll()).toEqual(before);
+    });
+  }
+
   test("edit redacts credential-shaped content before appending the replacement", async () => {
     const secret = "sk-" + "abcdef1234567890ABCDEFGH";
     const T1 = seed("learning", "auth", "deployment uses a managed credential");

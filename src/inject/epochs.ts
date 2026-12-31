@@ -22,7 +22,11 @@ import { writeStatus } from "../status/write.ts";
 import { loadWithBlocks } from "../store/files/load.ts";
 import type { Memory } from "../store/model/memory.ts";
 import { isInjectable } from "../store/model/predicates.ts";
-import { isVisibleTo, readerFromSid } from "../store/model/visibility.ts";
+import {
+  isVisibleTo,
+  type Reader,
+  readerFromSid,
+} from "../store/model/visibility.ts";
 import { flattenMemoryText } from "../store/sanitize.ts";
 import { currentHarness } from "../telemetry/harness.ts";
 import { readLedger } from "../telemetry/ledger.ts";
@@ -41,6 +45,34 @@ import {
 import { frontierRows, systemDigest } from "./digest.ts";
 import { formatMemory } from "./format.ts";
 import { storeVersion } from "./version.ts";
+
+export function filterInjectionRows(store: Memory[], reader: Reader): Memory[] {
+  // Only non-local paths need filesystem resolution. Keep both keys and
+  // discard the decisions after this synchronous pass: aliases can move.
+  const byRepo = new Map<string, Map<string, boolean>>();
+  return store.filter((m) => {
+    if (!isInjectable(m)) return false;
+    const { repo, repoPath } = m;
+    if (
+      reader.kind !== "repo" ||
+      !repo ||
+      repo === "global" ||
+      !repoPath ||
+      repoPath === reader.scope.path
+    )
+      return isVisibleTo(m, reader);
+    let paths = byRepo.get(repo);
+    if (!paths) {
+      paths = new Map();
+      byRepo.set(repo, paths);
+    }
+    const known = paths.get(repoPath);
+    if (known !== undefined) return known;
+    const visible = isVisibleTo(m, reader);
+    paths.set(repoPath, visible);
+    return visible;
+  });
+}
 
 interface InjectionEpochOptions {
   budget: number;
@@ -89,6 +121,29 @@ function stillUsable(row: Memory): boolean {
     !row.tags?.includes("no-cache-freeze") &&
     isInjectable({ ...row, superseded_by: undefined })
   );
+}
+
+// Retired open threads can stay in the prefix after a topic switch. Check
+// that each is still present, unambiguous and visible before reusing it.
+function frontierIntact(
+  held: ReadonlyMap<string, Memory> | undefined,
+  store: Memory[],
+  reader: ReturnType<typeof readerFromSid>,
+): boolean {
+  if (!held?.size) return true;
+  const pending = new Set(held.keys());
+  for (const row of store) {
+    const previous = held.get(row.ts);
+    if (!previous) continue;
+    if (
+      !pending.delete(row.ts) ||
+      !isVisibleTo(row, reader) ||
+      row.superseded_by !== previous.superseded_by ||
+      correctionContent(row) !== correctionContent(previous)
+    )
+      return false;
+  }
+  return pending.size === 0;
 }
 
 function restoreCorrections(
@@ -144,11 +199,52 @@ function newestRowId(store: Memory[], blocked: ReadonlySet<string>): string {
   return newest;
 }
 
+// A new row may replace a memory the session already knew. Follow chains
+// through retired intermediate versions, stopping at missing links or cycles.
+function replacementTips(
+  store: Memory[],
+  additions: ReadonlySet<string>,
+  known: (ts: string) => boolean,
+): Set<string> {
+  const tips = new Set<string>();
+  let byTs: Map<string, Memory> | undefined;
+  const seen = new Set<string>();
+  for (const row of store) {
+    if (!row.superseded_by || !known(row.ts)) continue;
+    byTs ??= new Map(store.map((item) => [item.ts, item]));
+    let current: Memory | undefined = row;
+    while (current?.superseded_by && !seen.has(current.ts)) {
+      seen.add(current.ts);
+      current = byTs.get(current.superseded_by);
+    }
+    if (current && additions.has(current.ts)) tips.add(current.ts);
+  }
+  return tips;
+}
+
+// An observed successor stays eligible even if a block later removes its
+// predecessor from the store. Eligibility never overrides current visibility.
+function knownToSession(
+  epoch: {
+    admitted: ReadonlySet<string>;
+    ownRows: ReadonlySet<string>;
+    frozenStoreAt: string;
+  },
+  mine: ReadonlySet<string>,
+  ts: string,
+): boolean {
+  return (
+    epoch.admitted.has(ts) ||
+    (mine.has(ts) ? epoch.ownRows.has(ts) : ts <= epoch.frozenStoreAt)
+  );
+}
+
 function foreignWrites(
   mems: Memory[],
   store: Memory[],
   mine: ReadonlySet<string>,
   boundary?: string,
+  knownRows?: ReadonlySet<string>,
 ) {
   // Foreign rows are isolated even when a held predecessor is revoked (the
   // reader's own hold breaks, but that says nothing about foreign writes):
@@ -161,34 +257,25 @@ function foreignWrites(
             .map((m) => m.ts),
         )
       : new Set<string>();
-  // Foreign PURE additions: foreign rows that are not the active successor of
-  // any row present at the freeze. A foreign row that continues a pre-freeze
-  // supersession chain is a correction — corrections stay visible and bust on
-  // purpose — so it is not a pure addition, no matter how many hops the chain
-  // runs (blue -> green -> silver). Only pure additions are held out when an
-  // unrelated change forces a rebuild (a block, a retirement), so blocking one
-  // row cannot smuggle a withheld foreign write into the delivered bytes.
+  // Follow corrections from rows known at the freeze, admitted later, or
+  // written by this session. A sibling may correct our save before the next
+  // rebuild. Keep unrelated additions out even when a rebuild is forced.
   const foreignPureAdds = new Set<string>();
+  const admitted = new Set(knownRows);
   if (boundary !== undefined && foreignAdds.size) {
-    const byTs = new Map(store.map((r) => [r.ts, r]));
-    const corrections = new Set<string>();
-    for (const a of store) {
-      if (a.ts > boundary) continue;
-      let cur: Memory | undefined = a;
-      const seen = new Set<string>();
-      while (cur?.superseded_by && !seen.has(cur.ts)) {
-        seen.add(cur.ts);
-        cur = byTs.get(cur.superseded_by);
-      }
-      if (cur) corrections.add(cur.ts);
-    }
+    const corrections = replacementTips(
+      store,
+      foreignAdds,
+      (ts) => ts <= boundary || !!knownRows?.has(ts) || mine.has(ts),
+    );
+    for (const ts of corrections) admitted.add(ts);
     for (const ts of foreignAdds) {
-      if (!corrections.has(ts)) {
+      if (!admitted.has(ts)) {
         foreignPureAdds.add(ts);
       }
     }
   }
-  return { foreignAdds, foreignPureAdds };
+  return { foreignAdds, foreignPureAdds, admitted };
 }
 
 export function createInjectionEpochs({
@@ -219,6 +306,7 @@ export function createInjectionEpochs({
     string,
     {
       version: string;
+      repo?: string;
       /** Frozen standing digest + frontier + convergence parts, in push order. */
       parts: string[];
       /**
@@ -258,6 +346,10 @@ export function createInjectionEpochs({
        * the session can keep using its frozen context.
        */
       ownRows: Set<string>;
+      // Retirements already accounted for when the current topic was selected.
+      retiredAtSelection?: ReadonlySet<string>;
+      // Retired rows still shown in the open threads are absent from storeVersion.
+      retiredFrontier?: ReadonlyMap<string, Memory>;
       ridingRows: Set<string>;
       corrections: Map<string, Correction>;
       holdsCorrection: boolean;
@@ -281,6 +373,9 @@ export function createInjectionEpochs({
        * wall-clock and feeds the status payload.
        */
       frozenStoreAt: string;
+      // IDs admitted above the freeze line can anchor later corrections,
+      // even when a blocked predecessor has disappeared from the store.
+      admitted: Set<string>;
       reason: "first" | "store_changed" | "prompt_reveal";
       refs: MemoryRefs;
     }
@@ -415,7 +510,7 @@ export function createInjectionEpochs({
   const loadInjectionRows = async (sid?: string) => {
     const reader = readerFromSid(sid);
     const { rows: store, blocked } = await loadWithBlocks();
-    const mems = store.filter((m) => isInjectable(m) && isVisibleTo(m, reader));
+    const mems = filterInjectionRows(store, reader);
     return { mems, store, reader, blocked };
   };
   // The volatile facts section, rendered byte-deterministically from
@@ -441,6 +536,7 @@ export function createInjectionEpochs({
       count: lane.facts.size,
     };
   };
+  const relevanceLimit = 5;
   // Render the complete memory section for one request: the standing digest
   // (static line + frontier + convergence — prompt-independent by
   // construction) and this epoch's relevance block (prompt-dependent by
@@ -456,6 +552,7 @@ export function createInjectionEpochs({
     mems: Memory[],
     prompt: string,
     disputedRefs: ReadonlySet<string>,
+    digestRows = mems,
   ): Promise<{
     parts: string[];
     block: string;
@@ -465,6 +562,7 @@ export function createInjectionEpochs({
     factCount: number;
     prefix: string;
     rode: Memory[];
+    candidateCount: number;
     refs: MemoryRefs;
     /** Guided rows the selector put in the block (pre-budget), by ts. */
     guidedIds: string[];
@@ -479,7 +577,7 @@ export function createInjectionEpochs({
     await systemDigest(
       { sessionID: sid },
       { system: parts },
-      { rows: mems, frontierBudget: openBudget, disputedRefs },
+      { rows: digestRows, frontierBudget: openBudget, disputedRefs },
     );
     // Widen the candidate pool, then cap: the budget decides what rides.
     // The guided cap rides user-stated rows ahead of the lexical picks;
@@ -489,7 +587,7 @@ export function createInjectionEpochs({
     const reader = readerFromSid(sid);
     const sel = await selectRelevant(
       prompt,
-      5,
+      relevanceLimit,
       mems,
       // Selection does not read the use ledger: injected prefix bytes are a
       // pure function of the store rows and the prompt.
@@ -555,6 +653,7 @@ export function createInjectionEpochs({
       factCount: facts.count,
       prefix,
       rode,
+      candidateCount: sel.selected.length,
       refs: deriveMemoryRefs(rode.map((m) => sel.rendered.get(m) ?? m)),
       guidedIds,
       guidedRodeIds,
@@ -616,14 +715,21 @@ export function createInjectionEpochs({
       contradictionSurface && reader.kind === "repo" ? store : undefined,
     );
     if (obsolete()) return;
-    const cached = epoch.get(sid);
+    // A different repository can make existing rows visible for the first
+    // time. Start its freeze from the rows available on the first request.
+    const repo = reader.kind === "repo" ? reader.scope.path : undefined;
+    const previous = epoch.get(sid);
+    const cached = previous?.repo === repo ? previous : undefined;
     const factsGen = sessionFacts.get(sid)?.gen ?? 0;
     const restored = cached?.corrections.size
       ? restoreCorrections(cached.corrections, cached.ridingRows, store, reader)
       : null;
     // A held predecessor can be blocked or edited while already superseded.
     // Those changes are invisible to the active-row fingerprint.
-    const revoked = cached?.holdsCorrection && !restored;
+    const correctionRevoked = cached?.holdsCorrection && !restored;
+    const revoked =
+      correctionRevoked ||
+      !frontierIntact(cached?.retiredFrontier, store, reader);
     // Cheap pre-check: no injectable row moved AND the frozen bytes were
     // already scored against THIS prompt AND no volatile fact has entered or
     // left since (a fact moves the block with the fingerprint and the prompt
@@ -651,45 +757,71 @@ export function createInjectionEpochs({
         : undefined,
       store,
     );
-    // Withheld additions must not compete for a held correction's budget
-    // or make an unchanged delivery look new. Keep their authority above.
+    // Withhold pure additions before comparing bytes or crediting hits.
+    // Corrections remain eligible even when a sibling added other rows.
     const mine = authoredFor(sid);
-    const { foreignAdds, foreignPureAdds } = foreignWrites(
+    const { foreignAdds, foreignPureAdds, admitted } = foreignWrites(
       mems,
       store,
       mine,
       cached?.frozenStoreAt,
+      cached?.admitted,
     );
-    const built = await buildMemorySection(
-      sid,
-      foreignPureAdds.size
-        ? mems.filter((m) => !foreignPureAdds.has(m.ts))
-        : mems,
-      prompt,
-      disputedRefs,
-    );
-    if (obsolete()) return;
-    // When the core and relevance block both match, adopt the latest
-    // fingerprint and prompt while keeping the delivered bytes.
-    if (
-      cached &&
-      cached.prefix === built.prefix &&
-      cached.block === built.block
-    ) {
-      epoch.set(sid, {
-        ...cached,
-        version,
-        prompt,
-        ridingRows: new Set(built.rode.map((m) => m.ts)),
-        corrections: new Map(),
-        holdsCorrection: false,
-        coreBlock: built.coreBlock,
-        statusBlock: built.statusBlock,
-        factsGen: built.factsGen,
-        factCount: built.factCount,
-      });
-      return;
+    const extra = new Set<string>();
+    if (cached && mine.size) {
+      for (const row of mems)
+        if (mine.has(row.ts) && !cached.ownRows.has(row.ts)) extra.add(row.ts);
     }
+    const tips = restored?.tips;
+    const wasEligible = (ts: string) =>
+      !!cached && knownToSession(cached, mine, ts);
+    // Reconstruct updates not seen through noteCorrection, including chains.
+    // Only active, visible additions are considered for delivery.
+    const replacements = extra.size
+      ? replacementTips(store, extra, wasEligible)
+      : new Set<string>();
+    for (const ts of extra) {
+      if (admitted.has(ts)) replacements.add(ts);
+      else if (replacements.has(ts)) admitted.add(ts);
+    }
+    // A forced rebuild needs all live corrections, even on the same prompt.
+    // Only the comparison with the held selection can omit a replacement.
+    const changedPrompt = prompt !== cached?.prompt;
+    const reveal = changedPrompt && replacements.size > 0;
+    const eligible =
+      foreignPureAdds.size || tips?.size || reveal
+        ? mems.filter((row) => {
+            if (foreignPureAdds.has(row.ts)) return false;
+            if ((!tips?.size && !reveal) || !extra.has(row.ts)) return true;
+            return (
+              tips?.has(row.ts) ||
+              replacements.has(row.ts) ||
+              row.tags?.includes("import")
+            );
+          })
+        : mems;
+    const built = await buildMemorySection(sid, eligible, prompt, disputedRefs);
+    if (obsolete()) return;
+    const sameBytes =
+      cached && cached.prefix === built.prefix && cached.block === built.block;
+    // Even an unselected save can change term weights. When the selection
+    // limit or budget can hide a match, check the ranking without those saves
+    // before accepting identical bytes on a new prompt.
+    // A retired match also changes which rows a later comparison may restore.
+    const checkRanking =
+      sameBytes &&
+      prompt !== cached.prompt &&
+      extra.size > 0 &&
+      (built.candidateCount >= relevanceLimit ||
+        built.candidateCount > built.rode.length ||
+        store.some((row) => row.superseded_by && mine.has(row.superseded_by)));
+
+    // Never hold back a newly selected correction to another memory. A
+    // correction to the row already shown can still ride on a rephrasing.
+    const otherCorrection = (row: Memory) =>
+      replacements.has(row.ts) && !tips?.has(row.ts);
+    const newCorrection = reveal && built.rode.some(otherCorrection);
+
     // Riding bytes: a pure addition this session wrote itself is
     // information it already has — the model produced it, it is in the
     // transcript. Re-render the section with every row authored SINCE these
@@ -698,18 +830,15 @@ export function createInjectionEpochs({
     // the frozen bytes keep riding. For a verified update, also restore the
     // predecessor the model already saw. Other changes remain visible to the
     // comparison and can still change the bytes.
-    // Other sessions' additions reach this session through memory_recall,
-    // which reads the live store. They stay out of the frozen prefix. The
-    // boundary is the store high-water at the freeze (`frozenStoreAt`), not
-    // wall-clock `at`: the store appends monotonically, so a foreign write after
-    // the freeze is always strictly past it, even in the same millisecond the
-    // bytes froze — a wall-clock tie would let the row slip through and bust.
-    if (cached && !revoked) {
-      const extra = new Set(
-        mems
-          .filter((m) => mine.has(m.ts) && !cached.ownRows.has(m.ts))
-          .map((m) => m.ts),
-      );
+    // A withdrawn frontier candidate may have been omitted by the budget.
+    // Rebuild from visible rows and compare the rendered bytes before
+    // releasing held saves. A failed correction chain cannot be restored.
+    if (
+      cached &&
+      !correctionRevoked &&
+      !newCorrection &&
+      (!sameBytes || checkRanking)
+    ) {
       // Rows THIS session retired after the freeze that were ACTIVE in the
       // frozen bytes: the row existed when these bytes froze (row.ts <=
       // cached.at) and the supersession chain from it is the session's own —
@@ -758,30 +887,59 @@ export function createInjectionEpochs({
           succ &&
           ownChainEnds(succ) &&
           row.ts <= cached.at &&
+          // A rebuild may be newer than a save that was still withheld.
+          wasEligible(row.ts) &&
           !cached.ridingRows.has(row.ts) &&
-          stillUsable({ ...row, superseded_by: undefined })
+          isVisibleTo(row, reader) &&
+          stillUsable(row)
         ) {
           sessionSuperseded.add(row.ts);
         }
       }
+      const retiredFrontier = (rows: Memory[]) => {
+        if (!sessionSuperseded.size) return;
+        const held = new Map<string, Memory>();
+        for (const row of frontierRows(rows)) {
+          const original = byTs.get(row.ts);
+          if (original && sessionSuperseded.has(row.ts))
+            held.set(row.ts, original);
+        }
+        return held;
+      };
+      // A topic switch scores active rows while keeping the original frontier.
+      // Restore earlier retirements for that frontier only. Later retirements
+      // still belong in the comparison against the selected topic.
+      const compare = (rows: Memory[], text: string, digestRows = rows) => {
+        const ignored = cached.retiredAtSelection;
+        const ranking = ignored?.size
+          ? rows.filter(
+              (row) => !ignored.has(row.ts) || !sessionSuperseded.has(row.ts),
+            )
+          : rows;
+        return buildMemorySection(sid, ranking, text, disputedRefs, digestRows);
+      };
       if (restored?.tips.size) {
+        // On a repeated prompt, a different correction must not consume
+        // the held match's budget. Keep the full build for actual delivery
+        // if an open thread changed or the previous bytes are no longer valid.
+        const selection =
+          !changedPrompt && eligible.some(otherCorrection)
+            ? await buildMemorySection(
+                sid,
+                eligible.filter((row) => !otherCorrection(row)),
+                prompt,
+                disputedRefs,
+              )
+            : built;
+        if (obsolete()) return;
         const currentRiding = new Set(
-          built.rode.map((m) => restored.tips.get(m.ts) ?? m.ts),
+          selection.rode.map((row) => restored.tips.get(row.ts) ?? row.ts),
         );
-        // Frontier and convergence are part of the same prefix. Also check
-        // that the replacement did not evict a riding row from the budget.
-        if (
-          built.parts.length === cached.parts.length &&
-          built.parts.every((part, i) => part === cached.parts[i]) &&
-          [...cached.ridingRows].every((id) => currentRiding.has(id))
-        ) {
+        if ([...cached.ridingRows].every((id) => currentRiding.has(id))) {
+          // When replaying the old selection, count the predecessor only.
+          // The live replacement is still available for a new selection.
           const remaining = new Set(
-            mems.filter(
-              (m) =>
-                !restored.tips.has(m.ts) &&
-                !foreignAdds.has(m.ts) &&
-                (!extra.has(m.ts) || m.tags?.includes("import")),
-            ),
+            eligible.filter((row) => !replacements.has(row.ts)),
           );
           // Restore at the original store position so tie-breaking sees the
           // same order it would have seen without the update. Rows this
@@ -790,19 +948,23 @@ export function createInjectionEpochs({
           // counted), so a mixed curation — a verified riding correction
           // plus a retired open row — still reproduces the frozen bytes.
           const counterfactual: Memory[] = [];
+          // Rank the verified predecessor, but render the frontier with its
+          // live replacement. A correction that changes an open thread must
+          // refresh the prefix. Unrelated held saves and retirements must not.
+          const digestRows: Memory[] = [];
           for (const row of store) {
             const predecessor = restored.predecessors.get(row.ts);
             if (predecessor) counterfactual.push(predecessor);
-            else if (sessionSuperseded.has(row.ts))
-              counterfactual.push({ ...row, superseded_by: undefined });
-            else if (remaining.has(row)) counterfactual.push(row);
+            else if (restored.tips.has(row.ts)) digestRows.push(row);
+            else if (sessionSuperseded.has(row.ts) || remaining.has(row)) {
+              const frozen = sessionSuperseded.has(row.ts)
+                ? { ...row, superseded_by: undefined }
+                : row;
+              counterfactual.push(frozen);
+              digestRows.push(frozen);
+            }
           }
-          const back = await buildMemorySection(
-            sid,
-            counterfactual,
-            prompt,
-            disputedRefs,
-          );
+          const back = await compare(counterfactual, prompt, digestRows);
           if (obsolete()) return;
           // The held comparison matches the SELECTION bytes. When a volatile
           // fact joined or left the map since these bytes froze, the
@@ -817,9 +979,11 @@ export function createInjectionEpochs({
             const moved = back.block !== cached.block;
             epoch.set(sid, {
               ...cached,
+              admitted,
               version,
               prompt,
               holdsCorrection: true,
+              retiredFrontier: retiredFrontier(digestRows),
               block: back.block,
               coreBlock: back.coreBlock,
               statusBlock: back.statusBlock,
@@ -833,8 +997,8 @@ export function createInjectionEpochs({
       } else if (extra.size || foreignAdds.size) {
         // Counterfactual = the injectable set as it stood at the freeze: drop
         // the post-freeze additions (the session's own in `extra`, foreign ones
-        // in `foreignAdds`), restore the rows it superseded (its own curation is
-        // information it already has), keep everything else. A pure-addition
+        // in `foreignPureAdds`), keep active corrections, and restore the rows
+        // this session superseded for comparison only. A pure-addition
         // diff reproduces the frozen bytes exactly — whether the additions were
         // the session's own or a foreign session's — so the prefix does not move
         // for either. Pre-freeze rows that changed (redaction, blocklist,
@@ -843,44 +1007,53 @@ export function createInjectionEpochs({
         // so this rebuilds from `store`, not by filtering `mems`.
         const counterfactual: Memory[] = [];
         for (const row of store) {
-          if (extra.has(row.ts) || foreignAdds.has(row.ts)) continue;
+          if (extra.has(row.ts) || foreignPureAdds.has(row.ts)) continue;
           if (sessionSuperseded.has(row.ts))
             counterfactual.push({ ...row, superseded_by: undefined });
           else if (isInjectable(row) && isVisibleTo(row, reader))
             counterfactual.push(row);
         }
-        const back = await buildMemorySection(
-          sid,
-          counterfactual,
-          cached.prompt,
-          disputedRefs,
-        );
+        const back = await compare(counterfactual, cached.prompt);
         if (obsolete()) return;
-        const pivot = messageDelivery && prompt !== cached.prompt;
         if (
           back.prefix === cached.prefix &&
-          back.coreBlock === cached.coreBlock &&
-          (!pivot || foreignAdds.size === foreignPureAdds.size)
+          back.coreBlock === cached.coreBlock
         ) {
           // Score a new topic without advancing the frontier's freeze line.
           // A retired row restored for comparison cannot become a new hit.
-          const next = pivot
-            ? await buildMemorySection(
-                sid,
-                counterfactual.filter((row) => !sessionSuperseded.has(row.ts)),
-                prompt,
-                disputedRefs,
-              )
-            : back;
+          // Filtering cannot create a match if eligible rows had no
+          // candidates before budgeting. A budget miss can still hide a hit.
+          const rescore =
+            changedPrompt && (messageDelivery || built.candidateCount > 0);
+          const candidate =
+            rescore && extra.size
+              ? await buildMemorySection(
+                  sid,
+                  eligible.filter((row) => !extra.has(row.ts)),
+                  prompt,
+                  disputedRefs,
+                )
+              : built;
           if (obsolete()) return;
+          // System delivery changes the cached prefix. After an addition,
+          // keep it stable unless the new topic brings in a previously
+          // unshown row. Messages can always carry the current selection.
+          const pivot =
+            rescore &&
+            (messageDelivery ||
+              candidate.rode.some((row) => !cached.ridingRows.has(row.ts)));
+          const next = pivot ? candidate : back;
           const moved = next.block !== cached.block;
           const selected = next.coreBlock !== cached.coreBlock;
           epoch.set(sid, {
             ...cached,
+            admitted,
             version,
-            ...(pivot
+            retiredFrontier: retiredFrontier(counterfactual),
+            ...(pivot || (sameBytes && candidate.coreBlock === cached.coreBlock)
               ? {
                   prompt,
+                  retiredAtSelection: sessionSuperseded,
                   ridingRows: new Set(next.rode.map((row) => row.ts)),
                   refs: next.refs,
                 }
@@ -901,29 +1074,60 @@ export function createInjectionEpochs({
       }
     }
     if (obsolete()) return;
+    // When the core and relevance block both match, adopt the latest
+    // fingerprint and prompt while keeping the delivered bytes.
+    if (sameBytes) {
+      epoch.set(sid, {
+        ...cached,
+        admitted,
+        version,
+        prompt,
+        ridingRows: new Set(built.rode.map((m) => m.ts)),
+        corrections: new Map(),
+        holdsCorrection: false,
+        retiredFrontier: undefined,
+        coreBlock: built.coreBlock,
+        statusBlock: built.statusBlock,
+        factsGen: built.factsGen,
+        factCount: built.factCount,
+      });
+      return;
+    }
     const at = new Date().toISOString();
-    // The freeze line for the foreign-adds check: the newest row that existed at
-    // this freeze, never moving backwards. A later append is bumped past it, so
-    // `> frozenStoreAt` marks exactly the rows written after this freeze. Two
-    // adjustments keep it honest. Blocked rows leave `store` (loadAll filters
-    // them), so the line also takes the newest blocked ts — otherwise a row
-    // blocked at the freeze would sit above the line and its un-blocking would
-    // read as a new foreign write and freeze the restored row out. And the max
-    // with the previous line stops the boundary regressing when the store shrinks.
+    // Include blocked IDs so restoring a pre-existing row cannot make
+    // it look like a new addition. Removing rows never lowers the boundary.
     const storeHighWater = newestRowId(store, blocked);
+    // A sibling addition can be temporarily absent from the visible store.
+    // Advancing past its ID would admit it when the block is lifted.
+    const withheld =
+      cached &&
+      (foreignPureAdds.size > 0 ||
+        [...blocked].some(
+          (ts) =>
+            ts > cached.frozenStoreAt && !admitted.has(ts) && !mine.has(ts),
+        ));
     const frozenStoreAt =
-      cached && cached.frozenStoreAt > storeHighWater
+      cached && (withheld || cached.frozenStoreAt > storeHighWater)
         ? cached.frozenStoreAt
         : storeHighWater;
+    // The timestamp alone cannot distinguish rows accepted by this rebuild
+    // from sibling additions still withheld behind the same boundary.
+    if (withheld) {
+      for (const row of eligible)
+        if (row.ts > frozenStoreAt) admitted.add(row.ts);
+    } else {
+      admitted.clear();
+    }
     // Which input moved decides the reason: the store outranks the prompt, so
     // a turn that did both is accounted as the (cache-critical) store change.
-    const storeMoved = !!cached && cached.version !== version;
-    const reason: "first" | "store_changed" | "prompt_reveal" = cached
-      ? revoked || storeMoved
+    const storeMoved = !!previous && previous.version !== version;
+    const reason: "first" | "store_changed" | "prompt_reveal" = previous
+      ? !cached || revoked || storeMoved
         ? "store_changed"
         : "prompt_reveal"
       : "first";
     epoch.set(sid, {
+      repo,
       version,
       parts: built.parts,
       block: built.block,
@@ -932,18 +1136,21 @@ export function createInjectionEpochs({
       factsGen: built.factsGen,
       factCount: built.factCount,
       prefix: built.prefix,
-      ownRows: new Set(
-        mems.filter((m) => authoredFor(sid).has(m.ts)).map((m) => m.ts),
-      ),
+      ownRows: new Set(eligible.filter((m) => mine.has(m.ts)).map((m) => m.ts)),
       ridingRows: new Set(built.rode.map((m) => m.ts)),
       corrections: new Map(),
       holdsCorrection: false,
       prompt,
       at,
       frozenStoreAt,
+      admitted,
       reason,
       refs: built.refs,
     });
+    // A scope change can keep the same global bytes. Start the new freeze
+    // without claiming another hit or invalidating the prefix in that case.
+    if (previous?.prefix === built.prefix && previous.block === built.block)
+      return;
     // No yield between adopting the checked build and starting its credit.
     // A prompt can interrupt the write, but cannot discard a credited build.
     await noteHits(sid, built.rode, prompt);
@@ -999,12 +1206,14 @@ export function createInjectionEpochs({
     mems: Memory[],
     store: Memory[],
     boundary: string,
+    knownRows?: ReadonlySet<string>,
   ): Memory[] {
     const { foreignPureAdds } = foreignWrites(
       mems,
       store,
       authoredFor(sid),
       boundary,
+      knownRows,
     );
     return mems.filter((m) => !foreignPureAdds.has(m.ts));
   }
@@ -1105,8 +1314,7 @@ export function createInjectionEpochs({
     const channel = includeKnowledge ? "system" : "user";
     const previousChannel = sid ? knowledgeChannels.get(sid) : undefined;
     if (sid) knowledgeChannels.set(sid, channel);
-    const boundary =
-      sid === undefined ? undefined : epoch.get(sid)?.frozenStoreAt;
+    const initial = sid === undefined ? undefined : epoch.get(sid);
     let ep: ReturnType<typeof epoch.get>;
     let visible: Memory[] = [];
     let allowCached = true;
@@ -1130,12 +1338,20 @@ export function createInjectionEpochs({
           break;
         }
       }
-      if (attempt > 0 && sid !== undefined && !window && boundary !== undefined)
+      if (
+        attempt > 0 &&
+        sid !== undefined &&
+        !window &&
+        initial &&
+        initial.repo ===
+          (rows.reader.kind === "repo" ? rows.reader.scope.path : undefined)
+      )
         rows.mems = withoutForeignAdditions(
           sid,
           rows.mems,
           rows.store,
-          boundary,
+          initial.frozenStoreAt,
+          initial.admitted,
         );
       const parts: string[] = [];
       const mems = window && sid ? digestRows(sid, window, rows) : rows.mems;
@@ -1341,7 +1557,10 @@ export function createInjectionEpochs({
     },
     refresh: refreshEpoch,
     noteCorrection(sid: string, previous: Memory, next: Memory): void {
-      const cached = epoch.get(sid) ?? postCompact.get(sid)?.hold;
+      const active = epoch.get(sid);
+      if (active && knownToSession(active, authoredFor(sid), previous.ts))
+        active.admitted.add(next.ts);
+      const cached = active ?? postCompact.get(sid)?.hold;
       if (
         cached &&
         (cached.ridingRows.has(previous.ts) ||

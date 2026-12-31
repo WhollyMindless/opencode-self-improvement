@@ -2,12 +2,15 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import {
   copyFileSync,
+  cpSync,
   existsSync,
   linkSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   realpathSync,
+  renameSync,
   rmSync,
   symlinkSync,
   unlinkSync,
@@ -27,31 +30,91 @@ const consumer = join(work, "consumer");
 const manifest = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
 const env = { ...process.env };
 for (const key of Object.keys(env)) {
-  if (/^(GIT_|OPENCODE_|NODE_PATH$|BUN_OPTIONS$)/.test(key)) delete env[key];
+  if (/^(GIT_|OPENCODE_|NODE_PATH$|NODE_OPTIONS$|BUN_OPTIONS$)/.test(key))
+    delete env[key];
 }
 env.OPENCODE_MEMORY_DIR = join(work, "memory");
 env.OPENCODE_COMMANDS_DIR = join(work, "commands");
 
 async function run(label: string, args: string[], cwd = consumer) {
-  const process = Bun.spawn(args, { cwd, env, stdout: "pipe", stderr: "pipe" });
+  const process = Bun.spawn(args, {
+    cwd,
+    env,
+    stdout: "pipe",
+    stderr: "pipe",
+    timeout: 300_000,
+    killSignal: "SIGKILL",
+  });
   const [code, stdout, stderr] = await Promise.all([
     process.exited,
     new Response(process.stdout).text(),
     new Response(process.stderr).text(),
   ]);
-  assert.equal(code, 0, `${label}\n${stdout}\n${stderr}`);
+  assert.equal(
+    code,
+    0,
+    `${label} (${process.signalCode ?? code})\n${stdout}\n${stderr}`,
+  );
   console.log(`${label}: passed`);
+  return stdout;
+}
+
+// Pack from separate clean trees so a stale build cannot hide a skipped hook.
+async function pack(tool: "bun" | "npm") {
+  const stage = join(work, tool);
+  mkdirSync(stage);
+  for (const file of ["package.json", ".gitignore", ...manifest.files]) {
+    if (!/^dist(?:[\\/]|$)/.test(file))
+      cpSync(join(root, file), join(stage, file), { recursive: true });
+  }
+  assert(!existsSync(join(stage, "dist")));
+  const path = join(stage, `${manifest.name}-${manifest.version}.tgz`);
+  const output = await run(
+    `Pack with ${tool}`,
+    tool === "bun"
+      ? [process.execPath, "pm", "pack"]
+      : ["npm", "pack", "--json"],
+    stage,
+  );
+  if (tool === "npm")
+    assert.equal(
+      JSON.parse(output)[0].filename,
+      `${manifest.name}-${manifest.version}.tgz`,
+    );
+  const files = await new Bun.Archive(
+    await Bun.file(path).arrayBuffer(),
+  ).files();
+  const metadata = files.get("package/package.json");
+  assert(metadata, `${tool} omitted package.json`);
+  const pkg = await metadata.json();
+  assert.deepEqual(pkg.exports, manifest.exports);
+  const shipped = new Map<string, string>();
+  const built = new Bun.Glob("dist/**/*").scanSync({
+    cwd: stage,
+    onlyFiles: true,
+  });
+  for (const name of [
+    ...Array.from(built, (path) => path.replaceAll("\\", "/")),
+    "command/repo-init.md",
+    "command/memory-report.md",
+  ]) {
+    const file = files.get(`package/${name}`);
+    assert(file?.size, `${tool} omitted ${name}`);
+    shipped.set(
+      name,
+      createHash("sha256")
+        .update(await file.bytes())
+        .digest("hex"),
+    );
+  }
+  return { path, shipped };
 }
 
 try {
   mkdirSync(consumer);
   for (const project of ["project", "other"]) mkdirSync(join(work, project));
-  const tarball = join(work, "memory.tgz");
-  await run(
-    "Pack",
-    [process.execPath, "pm", "pack", "--filename", tarball],
-    root,
-  );
+  const { path: tarball, shipped } = await pack("npm");
+  assert.deepEqual((await pack("bun")).shipped, shipped);
   writeFileSync(
     join(consumer, "package.json"),
     JSON.stringify({
@@ -62,7 +125,6 @@ try {
       devDependencies: {
         typescript: manifest.devDependencies.typescript,
         "@types/node": "24.10.1",
-        tsx: "4.21.0",
       },
     }),
   );
@@ -109,8 +171,8 @@ try {
   ]);
   const installed = join(consumer, "node_modules/opencode-self-improvement");
   assert.equal(realpathSync(installed), installed);
-  for (const sdk of ["@opencode/plugin"])
-    assert.equal(existsSync(join(consumer, "node_modules", sdk)), false, sdk);
+  for (const name of ["@opencode/plugin", "tsx"])
+    assert.equal(existsSync(join(consumer, "node_modules", name)), false, name);
   await run("Typecheck public API with Node-only types", [
     process.execPath,
     join(consumer, "node_modules/typescript/bin/tsc"),
@@ -133,11 +195,19 @@ try {
         join(work, mode === "foreign" ? "other" : "project"),
       ]);
     }
+    const evidence = join(env.OPENCODE_MEMORY_DIR, "evidence");
+    const loads = readdirSync(evidence)
+      .filter((file) => file.endsWith(".logfmt"))
+      .flatMap((file) => readFileSync(join(evidence, file), "utf8").split("\n"))
+      .filter((line) => line.startsWith("ev=plugin_load "));
+    assert.equal(loads.length, 3);
+    for (const line of loads)
+      assert(line.includes(` version=${manifest.version} `));
   }
   // Separate smoke stores cannot catch runtimes that disagree on file names.
   env.OPENCODE_MEMORY_DIR = join(work, "shared-memory");
   const bun = [process.execPath, "shared-store.ts"];
-  const node = ["node", "--import", "tsx", "shared-store.ts"];
+  const node = ["node", "shared-store.ts"];
   await run("Bun writes project and global memories", [...bun, "write", work]);
   await run("Node reads both and writes its own pair", [
     ...node,
@@ -235,6 +305,19 @@ try {
     process.execPath,
     "reject-version.ts",
   ]);
+  // Move the original output aside before rebuilding, preserving cache hardlinks.
+  renameSync(join(installed, "dist"), join(work, "original-dist"));
+  await run(
+    "Rebuild incompatible Node entries",
+    [process.execPath, "run", "prepack"],
+    installed,
+  );
+  await run("Reject incompatible engine in Node", [
+    "node",
+    "node-consumer.mjs",
+    "reject",
+  ]);
+  assert(!existsSync(env.OPENCODE_MEMORY_DIR));
 } finally {
   assert.equal(dirname(realpathSync(work)), parent);
   assert.equal(realpathSync(work), work);

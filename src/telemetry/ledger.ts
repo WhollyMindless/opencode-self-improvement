@@ -148,6 +148,7 @@ export async function recordHits(
     tool?: string;
     evidence?: EvidenceContext;
   },
+  redacted = false,
 ): Promise<boolean> {
   if (!rows.length) return false;
   const ids = rows.map((m) => m.ts);
@@ -177,6 +178,7 @@ export async function recordHits(
     src: source,
     sid,
     mem: bracketList(ids),
+    ...(redacted ? { redacted: 1 } : {}),
     ...(terms.length
       ? { terms: bracketList(terms.slice(0, MAX_LOGGED_TERMS)) }
       : {}),
@@ -471,7 +473,13 @@ export async function readReads(): Promise<ReadSet[]> {
     if (!f || f.ev !== "memory_used") continue;
     const rows = typeof f.mem === "string" ? parseList(f.mem) : [];
     const terms = typeof f.terms === "string" ? parseList(f.terms) : [];
-    if (rows.length) out.push({ terms, rows, explicit: f.src === "recall" });
+    if (rows.length)
+      out.push({
+        terms,
+        rows,
+        explicit: f.src === "recall",
+        ...(f.redacted === "1" ? { redacted: true } : {}),
+      });
   }
   return out;
 }

@@ -35,12 +35,8 @@ import {
 import type { UseSignal } from "../telemetry/ledger.ts";
 import { cmpTs } from "../core/cmp-ts.ts";
 import { formatMemory } from "../inject/format.ts";
-import {
-  fileKeyMatches,
-  isPathLike,
-  scoreMemories,
-  words,
-} from "../recall/score.ts";
+import { fileMatch, fileQuery } from "../recall/file-match.ts";
+import { QUERY_STOPWORDS, scoreMemories, words } from "../recall/score.ts";
 import { recallHaystack } from "../recall/gate.ts";
 import {
   classifyPair,
@@ -67,6 +63,8 @@ export function sameConsolidationScope(a: Memory, b: Memory): boolean {
 }
 
 export interface ReadSet {
+  /** A rooted path may have hidden additional prose on the same line. */
+  redacted?: boolean;
   /** Explicit recall requires a whole path match for a file lookup. */
   explicit?: boolean;
   /** The terms a real read used, exactly as the ledger recorded them. */
@@ -294,6 +292,28 @@ export function absorbAliases(survivor: Memory, loser: Memory): Memory {
   };
 }
 
+// A pooled read cannot identify which alias matched. If even the prose
+// evidence was abbreviated, protect the distinctive words absorbAliases
+// would otherwise have carried into the keyword budget.
+export function losesReadEvidence(
+  loser: Memory,
+  merged: Memory,
+  reads: ReadSet[],
+): boolean {
+  const credited = reads.filter((r) => r.rows.includes(loser.ts));
+  if (!credited.length) return false;
+  if (
+    loser.files?.some((key) => !merged.files?.includes(key)) ||
+    loser.kw?.some((kw) => !merged.kw?.includes(kw))
+  )
+    return true;
+  if (!credited.some((r) => r.redacted || !r.terms.length)) return false;
+  const kept = new Set(words([merged.content, ...(merged.kw ?? [])].join(" ")));
+  return words(loser.content).some(
+    (term) => !QUERY_STOPWORDS.has(term) && !kept.has(term),
+  );
+}
+
 /** Bind one resolve command to the retrieval state that its step would publish. */
 export function consolidationStepKey(merged: Memory, loser: Memory): string {
   const seats = [merged, loser].map((m) => [
@@ -337,17 +357,18 @@ function replayReads(
     // The ledger stores shared terms, never the query. For a single logged
     // path, its split tokens (src, basename) are not separate search hits.
     const path = r.terms[0]!;
+    const lookup =
+      r.explicit && /[.\\/]/.test(path) ? fileQuery(path, cluster) : undefined;
     const fileLookup =
-      r.explicit &&
-      isPathLike(path) &&
+      lookup &&
       cluster.some(
         (m) =>
           r.rows.includes(m.ts) &&
           m.files?.some((file) => {
-            if (!fileKeyMatches(path, [file])) return false;
+            if (!fileMatch(lookup, [file]).rank) return false;
             // Only the stored key retains camelCase boundaries. The first
             // ledger term is already lowercase, but its segments are separate.
-            const parts = new Set([...words(path), ...words(file)]);
+            const parts = new Set([path, ...words(path), ...words(file)]);
             return r.terms.every((term) => parts.has(term));
           }),
       );
@@ -355,7 +376,7 @@ function replayReads(
       if (replacement ? m !== replacement : !inCluster.has(m)) return false;
       return (
         !fileLookup ||
-        fileKeyMatches(path, m.files ?? []) ||
+        fileMatch(lookup, m.files).rank > 0 ||
         recallHaystack(m).includes(path)
       );
     });
@@ -407,6 +428,8 @@ export function proposeCluster(
   const bytesAfter = formatMemory(merged).length;
 
   const reasons: string[] = [];
+  if (losers.some((m) => losesReadEvidence(m, merged, allReads)))
+    reasons.push("alias budget would drop protected read evidence");
   if (!reads.length)
     reasons.push(
       "unmeasured: the ledger has no read for any member of this cluster",

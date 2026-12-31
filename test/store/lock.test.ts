@@ -342,7 +342,7 @@ describe("withStoreLock", () => {
     },
   );
 
-  test("closing releases idle handles and leaves a held one alone", async () => {
+  test("exit cleanup releases idle handles and leaves a held one alone", async () => {
     // A cached connection is an open file, and Windows will not delete a
     // directory that contains one. Deleting a store is supported — the README
     // tells a user to reset their memories that way, and every fixture tears
@@ -355,6 +355,7 @@ describe("withStoreLock", () => {
     const db = lockDatabaseFor(file);
     const otherDb = lockDatabaseFor(other);
 
+    expect(process.listeners("exit")).toContain(closeAllLockDatabases);
     await withStoreLock(file, async () => 1);
     expect(heldLockDatabases().includes(db)).toBe(true); // the speed win: kept
 

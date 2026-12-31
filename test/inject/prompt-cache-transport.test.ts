@@ -8,6 +8,7 @@ import { formatLine } from "../../src/core/logfmt/format.ts";
 import { resetState } from "../../src/core/state.ts";
 import { setRepoScope } from "../../src/identity/repokey.ts";
 import { addBlock } from "../../src/store/blocklist.ts";
+import { loadAll } from "../../src/store/files/load.ts";
 import { markSuperseded } from "../../src/store/files/supersede.ts";
 import { loadPlugin } from "../harness.ts";
 import { removeStore } from "../helpers/remove-store.ts";
@@ -258,7 +259,150 @@ function appendPainting(second: number) {
   appendFileSync(join(memoryRoot(), "2026-10-05.logfmt"), `${row}\n`);
 }
 
+function requestsFor(loaded: Loaded, sid: string, channel: string) {
+  const history: TestMessage[] = [];
+  return async (text: string) => {
+    if (channel === "system") {
+      await hook(loaded, "prompt")({ sessionID: sid, prompt: { text } });
+      const event = await context(loaded, sid, []);
+      expect((await context(loaded, sid, [])).system).toEqual(event.system);
+      return event.system.map((part) => part.text).join("\n");
+    }
+    const prompt = await admit(loaded, sid, text);
+    history.push(userMessage(text, prompt.metadata));
+    const event = await context(loaded, sid, structuredClone(history));
+    const repeat = await context(loaded, sid, structuredClone(history));
+    expect(repeat.messages).toEqual(event.messages);
+    const current = textOf(event.messages[history.length - 1]);
+    history.push(reply(`answer-${history.length}`));
+    return current;
+  };
+}
+
 describe("freshly reconstructed OpenCode requests", () => {
+  test.each(["system", "message"])(
+    "%s delivery sees a sibling correction to a save made since the last rebuild",
+    async (channel) => {
+      const build = "2026-10-01T09:00:00.000Z";
+      seedAt(build, "build", ROW_A);
+      seedAt("2026-10-01T09:00:01.000Z", "deploy", ROW_B);
+      const loaded = await loadPlugin(liveRoot);
+      const sid = "ses-correct-new-save";
+      const ask = requestsFor(loaded, sid, channel);
+      expect(await ask(PROMPT_A)).toContain(ROW_A);
+
+      const original = "The atlas release uses the eastern mirror.";
+      const corrected = "The atlas release uses the western mirror.";
+      const scope = "atlas";
+      const prepare = async (sessionID: string) => {
+        const callID = `mirror-${sessionID}`;
+        await afterTool(
+          { tool: "grep", sessionID, callID, args: { pattern: scope } },
+          { output: "1 match" },
+        );
+        return { sessionID, id: callID };
+      };
+      const saved = await loaded.tools.memory_remember.execute(
+        { type: "pattern", scope, content: original },
+        await prepare(sid),
+      );
+      expect(saved.content).toContain("Remembered:");
+      const query = (await loadAll()).find(
+        (row) => row.content === original,
+      )?.ts;
+      if (!query) throw new Error("Expected a saved atlas memory");
+      const update = await loaded.tools.memory_update.execute(
+        { type: "pattern", scope, query, content: corrected },
+        await prepare("sibling"),
+      );
+      expect(update.content).toStartWith("Updated pattern in atlas");
+      appendPainting(2);
+      const topic = "atlas release mirror";
+      const before = await ask(topic);
+      await addBlock(build, "withdraw build instructions");
+      expect(await ask("helm deploy charts")).toContain(ROW_B);
+      const after = await ask(topic);
+      for (const block of [after, before]) {
+        expect(block).toContain(corrected);
+        expect(block).not.toContain(original);
+      }
+      expect(
+        await ask("clean paintbrush after applying pigment"),
+      ).not.toContain("ochre");
+      await loaded.cleanup();
+    },
+  );
+
+  test.each([
+    ["system", "budget", "without"],
+    ["message", "budget", "without"],
+    ["system", "budget", "with"],
+    ["message", "budget", "with"],
+    ["system", "limit", "with"],
+    ["message", "limit", "with"],
+  ])(
+    "%s delivery excludes held saves from ranking at the %s %s a sibling write",
+    async (channel, cap, sibling) => {
+      // Leave one slot for two equally relevant rows. The newer row wins.
+      const size = cap === "limit" ? 0 : 600;
+      seedAt(
+        "2026-10-01T09:00:00.000Z",
+        "release",
+        "Widget deployment uses the blue lane.".padEnd(size, "a"),
+      );
+      seedAt(
+        "2026-10-01T09:00:01.000Z",
+        "release",
+        "Signed charts require approval.".padEnd(size, "b"),
+      );
+      if (cap === "limit") {
+        for (let i = 2; i < 6; i++)
+          seedAt(
+            `2026-10-01T09:00:0${i}.000Z`,
+            "release",
+            `Check signed charts for widget deployment in region ${i}.`,
+          );
+      }
+      const loaded = await loadPlugin(liveRoot);
+      const sid = "ses-budget-pivot";
+      const ask = requestsFor(loaded, sid, channel);
+      expect(await ask("widget deployment")).toContain("blue lane");
+      // The save shares only one concept. Including it in the scoring pool
+      // lowers the weight of "charts" even though it cannot be selected.
+      const call = "save-charts";
+      await afterTool(
+        {
+          tool: "grep",
+          sessionID: sid,
+          callID: call,
+          args: { pattern: "finance" },
+        },
+        { output: "1 match" },
+      );
+      const saved = await loaded.tools.memory_remember.execute(
+        {
+          type: "pattern",
+          scope: "finance",
+          content: "Financial charts use quarterly revenue.",
+          status: "settled",
+        },
+        { sessionID: sid, id: call },
+      );
+      expect(saved.content).toContain("Remembered:");
+      if (sibling === "with")
+        seedAt(
+          "2026-10-05T09:00:02.000Z",
+          "release",
+          "Widget deployment requires signed charts.",
+        );
+      const after = await ask("widget deployment signed charts");
+      expect(after).toContain("require approval");
+      expect(after).not.toContain("blue lane");
+      expect(after).not.toContain("requires signed charts");
+      await loaded.cleanup();
+    },
+  );
+
   test("unrelated appends preserve every prior delivery across prompts and tool calls", async () => {
     seedAt("2026-10-05T09:00:00.000Z", "build", ROW_A);
     const loaded = await loadPlugin(liveRoot);
@@ -419,6 +563,71 @@ describe("freshly reconstructed OpenCode requests", () => {
     },
   );
 
+  test.each(["build only", "both topics"])(
+    "a message retains a sibling correction across a held update after showing %s",
+    async (selection) => {
+      const build = "2026-10-01T09:00:00.000Z";
+      const deploy = "2026-10-05T09:00:00.000Z";
+      seedAt(build, "build", ROW_A);
+      seedAt(deploy, "deploy", ROW_B);
+      const loaded = await loadPlugin(liveRoot);
+      const sid = "ses-held-message";
+      const history: TestMessage[] = [];
+      const ask = async (text: string) => {
+        const prompt = await admit(loaded, sid, text);
+        history.push(userMessage(text, prompt.metadata));
+        const result = await context(loaded, sid, structuredClone(history));
+        history.push(reply("answer-" + history.length));
+        return result.messages.map(textOf);
+      };
+      expect((await ask(PROMPT_A)).at(-1)).toContain(ROW_A);
+      const next = "2026-10-05T09:00:01.000Z";
+      const corrected = "The helm deploy now requires signed charts.";
+      seedAt(next, "deploy", corrected);
+      expect(
+        await markSuperseded(deploy, { superseded_by: next, reason: "update" }),
+      ).toBe(true);
+      appendPainting(2);
+      expect((await ask("helm deploy charts")).at(-1)).toContain(corrected);
+
+      const both = "proto build make and helm deploy charts";
+      const together = selection === "both topics";
+      const before = (await ask(together ? both : PROMPT_A)).at(-1) ?? "";
+      expect(before).toContain(ROW_A);
+      expect(before.includes(corrected)).toBe(together);
+      const call = "update-build";
+      await afterTool(
+        {
+          tool: "grep",
+          sessionID: sid,
+          callID: call,
+          args: { pattern: "build" },
+        },
+        { output: "1 match" },
+      );
+      const content =
+        "The proto build now runs make release from the repo root.";
+      const update = await loaded.tools.memory_update.execute(
+        { type: "pattern", scope: "build", query: build, content },
+        { sessionID: sid, id: call },
+      );
+      expect(update.content).toStartWith("Updated pattern in build");
+      const after = await ask(both);
+      if (together) {
+        expect(after.at(-3)).toBe(before);
+        expect(after.at(-1)).toBe(both);
+      } else {
+        expect(after.at(-1)).toContain(corrected);
+        expect(after.at(-1)).toContain(content);
+        expect(after.at(-1)).not.toContain(ROW_A);
+      }
+      expect(
+        (await ask("clean paintbrush after applying pigment")).join(""),
+      ).not.toContain("ochre");
+      await loaded.cleanup();
+    },
+  );
+
   test("a topic change still sees a sibling's correction to the new topic", async () => {
     seedAt("2026-10-01T09:00:00.000Z", "build", ROW_A);
     const old = "2026-10-05T09:00:00.000Z";
@@ -435,6 +644,7 @@ describe("freshly reconstructed OpenCode requests", () => {
     expect(
       await markSuperseded(old, { superseded_by: next, reason: "update" }),
     ).toBe(true);
+    appendPainting(2);
     const topic = "helm deploy charts";
     const b = await admit(loaded, sid, topic);
     const after = await context(loaded, sid, [
@@ -444,6 +654,14 @@ describe("freshly reconstructed OpenCode requests", () => {
     ]);
     expect(textOf(after.messages[2])).toContain(corrected);
     expect(textOf(after.messages[2])).not.toContain(ROW_B);
+    const painting = "clean paintbrush after applying pigment";
+    const c = await admit(loaded, sid, painting);
+    const later = await context(loaded, sid, [
+      ...after.messages,
+      reply("answer"),
+      userMessage(painting, c.metadata),
+    ]);
+    expect(later.messages.map(textOf).join("")).not.toContain("ochre");
     await loaded.cleanup();
   });
 
