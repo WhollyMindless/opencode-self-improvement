@@ -12,12 +12,15 @@ import { removeStoreAsync } from "../helpers/remove-store.ts";
 const content = "unrelated prose with no shared vocabulary";
 
 async function recallRows(
-  rows: Array<{ files: string[]; content: string }>,
+  rows: Array<{ files?: string[]; content: string }>,
   query: string,
+  gate = true,
+  limit = 5,
 ): Promise<string> {
   const root = mkdtempSync(join(tmpdir(), "osi-file-tool-"));
   process.env.OPENCODE_MEMORY_DIR = join(root, "memory");
-  delete process.env[GATE_ENV];
+  if (gate) delete process.env[GATE_ENV];
+  else process.env[GATE_ENV] = "0";
   setRepoScope(null);
   mkdirSync(memoryRoot(), { recursive: true });
   let loaded: Awaited<ReturnType<typeof loadPlugin>> | undefined;
@@ -30,7 +33,7 @@ async function recallRows(
         files: row.files,
       });
     loaded = await loadPlugin(root);
-    return await loaded.tool.memory_recall!.execute({ query, limit: 5 });
+    return await loaded.tool.memory_recall!.execute({ query, limit });
   } finally {
     await loaded?.cleanup();
     setRepoScope(null);
@@ -46,6 +49,290 @@ function recall(files: string[], query: string): Promise<string> {
 
 test("registered recall finds a bare basename file key", async () => {
   expect(await recall(["pricing.ts"], "pricing.ts")).toContain(content);
+});
+
+test("a stopword needs a qualified path to match a file", async () => {
+  expect(await recall(["docs/the"], "the")).toContain("No matching memories");
+  expect(await recall(["docs/the"], "docs/the")).toContain(content);
+});
+
+test("registered recall recognizes paths in commands, links and diagnostics", async () => {
+  for (const query of [
+    "run `bun test src/pricing.ts`",
+    'run "bun test src/pricing.ts"',
+    "fix it (see src/pricing.ts).",
+    "[src/pricing.ts](src/pricing.ts)",
+    "src/pricing.ts#L42",
+    "src/pricing.ts(42,5): error TS2322",
+    'fix "src/pricing.ts:42"',
+  ])
+    expect(await recall(["src/pricing.ts"], query)).toContain(content);
+});
+
+test("ambiguous file hits leave room for the prose answer in mixed queries", async () => {
+  const answer = "database migration timeout retry uses advisory locks";
+  for (const same of [true, false]) {
+    const rows = ["server", "email", "notify", "manage", "data"].map((dir) => ({
+      files: [same ? "src/index.ts" : `apps/${dir}/src/index.ts`],
+      content: `decoy ${dir}`,
+    }));
+    expect(
+      await recallRows(
+        [...rows, { content: answer }],
+        "why does database migration timeout retry fail in src/index.ts",
+      ),
+    ).toContain(answer);
+  }
+});
+
+test("a correction can use an absolute path or just mention the file in prose", async () => {
+  const stem =
+    "src/pricing.ts computes currency values using the standard rounding helper named";
+  for (const files of [["C:/repo/src/pricing.ts"], undefined]) {
+    const result = await recallRows(
+      [
+        { files: ["src/pricing.ts"], content: `${stem} legacyround` },
+        { files, content: `${stem} centsround` },
+      ],
+      "src/pricing.ts",
+    );
+    expect(result).toContain("centsround");
+    expect(result).not.toContain("legacyround");
+  }
+});
+
+test.each([undefined, "index.ts"])(
+  "a qualified hit cannot hide a correction naming that path in prose (key %s)",
+  async (key) => {
+    const stem =
+      "database migration timeout retry uses advisory locks during overnight maintenance";
+    const rows = [
+      { files: ["src/index.ts"], content: stem + " use src/index.ts" },
+      { files: key ? [key] : undefined, content: stem + " fix src/index.ts" },
+    ];
+    for (const limit of [1, 5]) {
+      const found = await recallRows(rows, "fix src/index.ts", true, limit);
+      expect(found).toContain("fix src/index.ts");
+      expect(found).not.toContain("use src/index.ts");
+    }
+  },
+);
+
+test.each([
+  ["src/a/index.ts", "src/b/index.ts"],
+  ["index.ts", "src/other.ts"],
+])(
+  "a newer near-copy for another file cannot displace %s",
+  async (file, other) => {
+    const stem =
+      "database migration timeout retry uses advisory locks during overnight maintenance";
+    for (const limit of [1, 5]) {
+      const fillers = ["alpha", "bravo", "charlie", "delta"].slice(
+        0,
+        limit - 1,
+      );
+      const rows = [
+        { files: [file], content: stem + " port3000" },
+        ...fillers.map((word) => ({ content: "database retry " + word })),
+        { files: [other], content: stem + " port4000" },
+      ];
+      const found = await recallRows(
+        rows,
+        "database retry " + file,
+        true,
+        limit,
+      );
+      expect(found).toContain("port3000");
+      expect(found).not.toContain("port4000");
+      for (const word of fillers) expect(found).toContain(word);
+    }
+  },
+);
+
+test.each([
+  ["src/pricing.ts", "src/pricing.ts", "src/money.ts"],
+  ["C:/repo/src/pricing.ts", "src/pricing.ts", "pricing.ts"],
+  [
+    "C:\\Users\\Alice Smith\\repo\\src\\pricing.ts",
+    "C:\\Users\\Alice Smith\\repo\\src\\pricing.ts",
+    "pricing.ts",
+  ],
+])(
+  "a correction naming %s survives a different file key",
+  async (query, path, key) => {
+    const stem =
+      path +
+      " computes currency values using the standard rounding helper named";
+    for (const limit of [1, 5]) {
+      const result = await recallRows(
+        [
+          { files: ["src/pricing.ts"], content: stem + " legacyround" },
+          { files: [key], content: stem + " centsround" },
+        ],
+        query,
+        true,
+        limit,
+      );
+      expect(result).toContain("centsround");
+      expect(result).not.toContain("legacyround");
+    }
+  },
+);
+
+test("an unkeyed near-copy cannot let a sibling replace the requested path", async () => {
+  const stem =
+    "database migration timeout retry uses advisory locks during overnight maintenance";
+  const exact = { files: ["src/a/index.ts"], content: stem + " port3000" };
+  const plain = { content: stem + " port3500" };
+  const sibling = { files: ["src/b/index.ts"], content: stem + " port4000" };
+  for (const rows of [
+    [exact, plain, sibling],
+    [exact, sibling, plain],
+    [plain, exact, sibling],
+    [plain, sibling, exact],
+    [sibling, plain, exact],
+    [sibling, exact, plain],
+  ])
+    for (const limit of [1, 5]) {
+      const result = await recallRows(
+        rows,
+        "database retry src/a/index.ts",
+        true,
+        limit,
+      );
+      expect(result).toContain("port3000");
+      expect(result).not.toContain("port4000");
+    }
+});
+
+test("a correction can identify a bare file in prose without file keys", async () => {
+  const stem =
+    "index.ts computes currency values using the standard rounding helper named";
+  const rows = [
+    { files: ["index.ts"], content: stem + " legacyround" },
+    { content: stem + " centsround" },
+  ];
+  expect(await recallRows(rows, "fix index.ts", true, 1)).toContain(
+    "centsround",
+  );
+});
+
+test("deduplication preserves the literal slot in a short filename query", async () => {
+  const stem =
+    "database migration timeout retry uses advisory locks during overnight maintenance";
+  for (const limit of [1, 5]) {
+    const fillers = ["alpha", "bravo", "charlie", "delta"].slice(0, limit - 1);
+    const result = await recallRows(
+      [
+        { files: ["index.ts"], content: stem + " port3000" },
+        ...fillers.map((content) => ({ files: ["index.ts"], content })),
+        { files: ["apps/web/index.ts"], content: stem + " port4000" },
+      ],
+      "fix index.ts",
+      true,
+      limit,
+    );
+    expect(result).toContain("port3000");
+    expect(result).not.toContain("port4000");
+    for (const word of fillers) expect(result).toContain(word);
+  }
+});
+
+test("a quoted command retains the qualified file alongside a basename", async () => {
+  const rows = [
+    { files: ["pricing.ts"], content: "fallback note" },
+    { files: ["src/pricing.ts"], content },
+  ];
+  for (const limit of [1, 5])
+    expect(
+      await recallRows(rows, "`cat src/pricing.ts`", true, limit),
+    ).toContain(content);
+});
+
+test("five absolute suffixes cannot crowd a literal filename out of the window", async () => {
+  const rows = ["server", "email", "notify", "manage", "data"].map((dir) => ({
+    files: ["C:/repo/apps/" + dir + "/index.ts"],
+    content: "decoy " + dir,
+  }));
+  expect(
+    await recallRows(
+      [...rows, { files: ["index.ts"], content }],
+      "fix index.ts",
+    ),
+  ).toContain(content);
+});
+
+test("quotes, mentions and short prompts keep the exact file in the default window", async () => {
+  const rows = ["server", "email", "notify", "manage", "data"].map((dir) => ({
+    files: [`apps/${dir}/index.ts`],
+    content: `decoy ${dir}`,
+  }));
+  for (const query of ['"index.ts"', "@index.ts", "fix index.ts"]) {
+    expect(
+      await recallRows([...rows, { files: ["index.ts"], content }], query),
+    ).toContain(content);
+  }
+});
+
+test("short file prompts rank every exact hit ahead of nested prose matches", async () => {
+  for (const file of ["index.ts", "package.json", "page.tsx", "foo+bar.ts"]) {
+    const rows = ["server", "email", "notify", "manage", "data"].map((dir) => ({
+      files: [`apps/${dir}/${file}`],
+      content: `fix ${file} build for ${dir}`,
+    }));
+    for (const gate of [true, false]) {
+      const result = await recallRows(
+        [
+          ...rows,
+          { files: [file], content },
+          { files: [file], content: "second exact row" },
+        ],
+        `fix ${file}`,
+        gate,
+      );
+      expect(result).toContain("fix ");
+      for (const match of [content, "second exact row"]) {
+        expect(result).toContain(match);
+        expect(result.indexOf(match)).toBeLessThan(result.indexOf("fix "));
+      }
+    }
+  }
+});
+
+test("a short stem and extension still count as one filename in prose", async () => {
+  for (const gate of [true, false]) {
+    const result = await recallRows(
+      [
+        { files: ["db.ts"], content: "database backup" },
+        { content: "database migration" },
+      ],
+      "database migration db.ts",
+      gate,
+    );
+    expect(result).toContain("database backup");
+    expect(result).toContain("database migration");
+    expect(result.indexOf("database migration")).toBeLessThan(
+      result.indexOf("database backup"),
+    );
+  }
+});
+
+test("filename words in prose keep the answer above a full window of file hits", async () => {
+  const answer = "database migration troubleshooting uses advisory locks";
+  const file = "database-migration.ts";
+  const rows = ["one", "two", "three", "four", "five"].map((word) => ({
+    files: [file],
+    content: word,
+  }));
+  for (const gate of [true, false]) {
+    const result = await recallRows(
+      [...rows, { content: answer }],
+      `database migration troubleshooting ${file}`,
+      gate,
+    );
+    expect(result).toContain(answer);
+    expect(result.indexOf(answer)).toBeLessThan(result.indexOf("one"));
+  }
 });
 
 test("registered recall scores a longer path against a file key", async () => {
@@ -86,4 +373,244 @@ test("registered recall preserves punctuation in an exact file key", async () =>
 
 test("registered recall preserves brackets in an exact file key", async () => {
   expect(await recall(["pages/[id].tsx"], "pages/[id].tsx")).toContain(content);
+});
+
+test("registered recall recognizes a mention and a whole path with spaces", async () => {
+  expect(await recall(["src/pricing.ts"], "@src/pricing.ts")).toContain(
+    content,
+  );
+  expect(
+    await recall(
+      ["C:/Work Projects/repo/src/pricing.ts"],
+      "C:\\Work Projects\\repo\\src\\pricing.ts",
+    ),
+  ).toContain(content);
+});
+
+test("a filename in a long query leaves a stronger prose answer first", async () => {
+  const answer = "database migration timeout retry uses advisory locks";
+  const result = await recallRows(
+    [{ files: ["index.ts"], content }, { content: answer }],
+    "why does database migration timeout retry fail in index.ts",
+  );
+  expect(result).toContain(content);
+  expect(result).toContain(answer);
+  expect(result.indexOf(answer)).toBeLessThan(result.indexOf(content));
+});
+
+test("a basename fallback cannot displace a strong prose answer", async () => {
+  const answer = "database migration timeout retry uses advisory locks";
+  const rows = ["server", "email", "notify", "manage", "data"].map((dir) => ({
+    files: [`apps/${dir}/index.ts`],
+    content: `decoy ${dir}`,
+  }));
+  const result = await recallRows(
+    [...rows, { content: answer }],
+    "why does database migration timeout retry fail in index.ts",
+  );
+  expect(result).toContain(answer);
+});
+
+test("a bare name in a long query cannot displace stronger nested prose", async () => {
+  const answer = "database migration timeout retry uses advisory locks";
+  const rows = ["alpha", "bravo", "charlie", "delta", "echo"].map(
+    (content) => ({ files: ["index.ts"], content: `database ${content}` }),
+  );
+  for (const gate of [true, false]) {
+    const result = await recallRows(
+      [...rows, { files: ["apps/db/index.ts"], content: answer }],
+      "why does database migration timeout retry fail in index.ts",
+      gate,
+    );
+    expect(result).toContain(answer);
+    expect(result.indexOf(answer)).toBe(result.indexOf("database "));
+  }
+});
+
+test.each(["", " mirror/apps/web/index.ts"])(
+  "a basename copy needs the complete requested path in prose to win (%s)",
+  async (suffix) => {
+    const stem =
+      "database migration timeout retry uses advisory locks during overnight maintenance";
+    const result = await recallRows(
+      [
+        { files: ["apps/web/index.ts"], content: `${stem} primary${suffix}` },
+        { files: ["index.ts"], content: `${stem} secondary${suffix}` },
+      ],
+      "apps/web/index.ts",
+    );
+    expect(result).toContain("primary");
+    expect(result).not.toContain("secondary");
+  },
+);
+
+test("a mixed prompt keeps the qualified copy when both names are exact", async () => {
+  const stem =
+    "database migration timeout retry uses advisory locks during overnight maintenance";
+  const result = await recallRows(
+    [
+      { files: ["src/index.ts"], content: `${stem} primary` },
+      { files: ["index.ts"], content: `${stem} secondary` },
+    ],
+    "check src/index.ts and index.ts",
+  );
+  expect(result).toContain("primary");
+  expect(result).not.toContain("secondary");
+});
+
+test("bare and mixed filename prompts keep newer corrections with absolute paths", async () => {
+  const stem =
+    "database migration timeout retry uses advisory locks during overnight maintenance";
+  for (const query of [
+    "index.ts",
+    "fix index.ts",
+    "database migration timeout index.ts",
+  ]) {
+    for (const limit of [1, 5]) {
+      const result = await recallRows(
+        [
+          { files: ["index.ts"], content: `${stem} primary` },
+          { files: ["C:/repo/index.ts"], content: `${stem} secondary` },
+        ],
+        query,
+        true,
+        limit,
+      );
+      expect(result).toContain("secondary");
+      expect(result).not.toContain("primary");
+    }
+  }
+});
+
+test("filename priority cannot hide a correction beyond a full window", async () => {
+  const stem =
+    "database migration timeout retry uses advisory locks during overnight maintenance";
+  for (const gate of [true, false]) {
+    for (const limit of [1, 5]) {
+      const others = ["alpha", "bravo", "charlie", "delta"].slice(0, limit - 1);
+      const rows = [
+        { files: ["index.ts"], content: `${stem} use index.ts` },
+        ...others.map((content) => ({ files: ["index.ts"], content })),
+        { files: ["C:/repo/index.ts"], content: `${stem} fix index.ts` },
+      ];
+      const result = await recallRows(rows, "fix index.ts", gate, limit);
+      expect(result).toContain("fix index.ts");
+      expect(result).not.toContain("use index.ts");
+      for (const other of others) expect(result).toContain(other);
+    }
+  }
+});
+
+test("deduplication still prefers the newest copy for the same file", async () => {
+  const stem =
+    "database migration timeout retry uses advisory locks during overnight maintenance";
+  const files = ["apps/web/index.ts"];
+  const result = await recallRows(
+    [
+      { files, content: `${stem} primary` },
+      { files, content: `${stem} secondary` },
+    ],
+    files[0],
+  );
+  expect(result).toContain("secondary");
+  expect(result).not.toContain("primary");
+});
+
+test.each([
+  "`/review src/pricing.ts`",
+  '"/usr/bin/env bun test src/pricing.ts"',
+  '"/repo/src/pricing.ts is missing"',
+  "run `bun test src/pricing.ts app/(group)/page.tsx`",
+])("quoted command retains individual file arguments in %s", async (query) => {
+  expect(await recall(["src/pricing.ts"], query)).toContain(content);
+});
+
+test("a dotted prose identifier may have a stopword stem", async () => {
+  const hit = "run.sh starts development";
+  expect(await recallRows([{ content: hit }], "run.sh")).toContain(hit);
+});
+
+test("short dotted identifiers in prose stay searchable as a single concept", async () => {
+  const hit = "db.ts controls database initialization";
+  const result = await recallRows(
+    [{ content: hit }, { content: "mydb.ts controls migrations" }],
+    "db.ts",
+  );
+  expect(result).toContain(hit);
+  expect(result).not.toContain("mydb.ts");
+});
+
+test.each([
+  [
+    'read "repo/work tree/src/pricing.ts"',
+    "work tree/src/pricing.ts",
+    "tree/src/pricing.ts",
+  ],
+  [
+    "(see app/(group)/page.tsx)",
+    "app/(group)/page.tsx",
+    "app/(other)/page.tsx",
+  ],
+  [
+    "/repo/app/(group)/page.tsx",
+    "app/(group)/page.tsx",
+    "app/(other)/page.tsx",
+  ],
+  [
+    'read "C:/repo/work tree/src/pricing.ts"',
+    "work tree/src/pricing.ts",
+    "tree/src/pricing.ts",
+  ],
+])(
+  "a qualified suffix retains the entire path in %s",
+  async (query, key, other) => {
+    const result = await recallRows(
+      [
+        { files: [key], content },
+        { files: [other], content: "decoy row" },
+      ],
+      query,
+    );
+    expect(result).toContain(content);
+    expect(result).not.toContain("decoy row");
+  },
+);
+
+test("a dotted term does not raise the prose gate or count twice", async () => {
+  const limit = "CI memory limit is 4GB";
+  expect(await recallRows([{ content: limit }], "Node.js memory")).toContain(
+    limit,
+  );
+  expect(
+    await recallRows(
+      [{ content: "Node.js 22 is required" }],
+      "configure Node.js logging levels",
+    ),
+  ).toContain("No matching memories");
+});
+
+test("five unrelated index files cannot crowd out an exact lookup", async () => {
+  const rows = ["server", "email", "notify", "manage", "data"].map((dir) => ({
+    files: [`apps/${dir}/index.ts`],
+    content: `decoy ${dir}`,
+  }));
+  const path = "apps/web/index.ts";
+  const result = await recallRows([...rows, { files: [path], content }], path);
+  expect(result).toContain(content);
+  expect(result).not.toContain("decoy");
+});
+
+test("exact file matches precede basename and incidental prose matches", async () => {
+  const result = await recallRows(
+    [
+      { files: ["pricing.ts"], content: "fallback entry" },
+      { content: "Plan the pricing rollout and refactor next month" },
+      { files: ["src/pricing.ts"], content },
+    ],
+    "src/pricing.ts refactor the pricing rollout",
+  );
+  expect(result).toContain(content);
+  for (const other of ["fallback entry", "Plan the pricing"]) {
+    expect(result.indexOf(other)).toBeGreaterThan(result.indexOf(content));
+  }
 });

@@ -16,7 +16,7 @@ import {
   recordBestEffort,
   recordSyncBestEffort,
 } from "../telemetry/record.ts";
-import { sharedTerms } from "../recall/shared-terms.ts";
+import { readEvidence } from "../recall/shared-terms.ts";
 import { configureAutoCapture } from "./capture.ts";
 import { createInjectionEpochs } from "../inject/epochs.ts";
 import { createSessionContext } from "../identity/session-context.ts";
@@ -187,10 +187,7 @@ async function setupAttributedMemory(
     at?: RideAt,
   ): Promise<void> => {
     if (!rows.length || !query.trim()) return;
-    const terms: string[] = [];
-    for (const m of rows)
-      for (const t of sharedTerms(query, m))
-        if (!terms.includes(t)) terms.push(t);
+    const { terms, redacted } = readEvidence(query, rows);
     // the turn is what joins a ride to the outcome of that same turn.
     // Read, never created-for: markTurn has already run for any session that
     // can reach a read path, so this does not seed state.
@@ -204,6 +201,7 @@ async function setupAttributedMemory(
       observed?.turn,
       observed?.key,
       at,
+      redacted,
     );
   };
   // The host listener owns measured usage; the epoch controller drops it

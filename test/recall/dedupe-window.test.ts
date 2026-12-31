@@ -340,6 +340,23 @@ describe("dedupeWindowGrouped", () => {
     expect(out.rows.filter((m) => m.content === WITH_STAGING).length).toBe(1);
   });
 
+  test("a displaced correction can collapse two slots and refill from the cut", () => {
+    const [base, addition, correction, , other] = clashFixture();
+    const out = dedupeWindowGrouped(
+      [base, addition, other, correction],
+      2,
+      DEFAULT_THRESHOLD,
+      true,
+      // Both identify the requested file. Recency breaks the tie.
+      new Map([
+        [base, 3],
+        [correction, 3],
+      ]),
+    );
+    expect(out.rows).toEqual([correction, other]);
+    expect(out.groups).toEqual([]);
+  });
+
   test("the same fixture returns the same window with grouping off", () => {
     // The rollback path must not disagree: it stops at the first clash, so it
     // never reached the duplicate in the first place.
