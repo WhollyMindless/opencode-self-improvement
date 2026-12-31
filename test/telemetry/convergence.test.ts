@@ -4,7 +4,7 @@
 // a `session_convergence` evidence line at compaction (or when a newer session
 // opens), plus a one-line aggregate in the frontier digest block. Evidence is
 // data: nothing raw leaks into chat.
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -18,7 +18,7 @@ import {
   recentConvergenceSummary,
 } from "../../src/capture/triggers.ts";
 import { evidenceDir } from "../../src/core/config/paths.ts";
-import { formatLine } from "../../src/core/logfmt/format.ts";
+import * as logfmt from "../../src/core/logfmt/format.ts";
 import { resetState, setCurrent } from "../../src/core/state.ts";
 import { dateStr } from "../../src/core/time.ts";
 import { setRepoScope } from "../../src/identity/repokey.ts";
@@ -228,7 +228,7 @@ describe("digest aggregate (convergence tracking)", () => {
     mkdirSync(evidenceDir(), { recursive: true });
     writeFileSync(
       join(evidenceDir(), `${dateStr()}.logfmt`),
-      formatLine({
+      logfmt.formatLine({
         ev: "session_convergence",
         ts: "t1",
         session: "s1",
@@ -236,7 +236,7 @@ describe("digest aggregate (convergence tracking)", () => {
         turns_to_tap: "2",
       }) +
         "\n" +
-        formatLine({
+        logfmt.formatLine({
           ev: "session_convergence",
           ts: "t2",
           session: "s2",
@@ -267,6 +267,37 @@ describe("digest aggregate (convergence tracking)", () => {
     const system: string[] = [];
     await systemDigest({}, { system });
     expect(system.join("\n")).not.toContain("Convergence tracking");
+  });
+
+  test("skip unrelated evidence but parse quoted events and keep the first tap across days", async () => {
+    const dir = evidenceDir();
+    mkdirSync(dir, { recursive: true });
+    const unrelated = "ev=recall session=a";
+    const firstTap = 'sid=a ev="frontier_tapped" turn=2';
+    writeFileSync(
+      join(dir, "2026-01-02.logfmt"),
+      [
+        "ev=frontier_tapped sid=a turn=9",
+        'session=b ev="session_convergence" turns_to_tap=4',
+        "ev=session_convergence session=c",
+        'ev=other note="ev=session_convergence" session=d turns_to_tap=99',
+        "ev=other ev=session_convergence session=a",
+      ].join("\n"),
+    );
+    writeFileSync(
+      join(dir, "2026-01-01.logfmt"),
+      [unrelated, firstTap].join("\n"),
+    );
+    const parse = spyOn(logfmt, "parseLine");
+    try {
+      expect(await recentConvergenceSummary(3)).toBe(
+        "3 sessions tracked, 2 reached the frontier (first tap ~3 turns)",
+      );
+      expect(parse).toHaveBeenCalledWith(firstTap);
+      expect(parse).not.toHaveBeenCalledWith(unrelated);
+    } finally {
+      parse.mockRestore();
+    }
   });
 
   test("recentConvergenceSummary is empty on a fresh store", async () => {

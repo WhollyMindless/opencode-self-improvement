@@ -176,9 +176,12 @@ export async function appendMemory(
   ) {
     throw new Error("memory file refs must not contain control characters");
   }
+  // A credential block can span tag boundaries. Validate the exact scalar
+  // that will be published, including the separators.
+  const tags = input.tags?.length ? input.tags.join(",") : undefined;
   const credentialMetadata = [
     containsSecret(input.scope) ? "scope" : undefined,
-    input.tags?.some(containsSecret) ? "tags" : undefined,
+    containsSecret(tags) ? "tags" : undefined,
     input.kw?.some(containsSecret) ? "kw" : undefined,
     input.files?.some(containsSecret) ? "files" : undefined,
     containsSecret(input.issue) ? "issue" : undefined,
@@ -271,7 +274,7 @@ export async function appendMemory(
           scope: input.scope,
           content,
           issue: input.issue,
-          tags: input.tags?.length ? input.tags.join(",") : undefined,
+          tags,
           kw: kw?.join(","),
           files: files?.join(","),
           status: input.status,

@@ -186,21 +186,3 @@ grep -qE ${shQuote(pattern)} "$REPO_DIR/$f" || { echo ${shQuote(`${hit.ref} = ${
   }
   return name;
 }
-
-/**
- * The declared-ref form, kept for callers that already carry a ref (the guided
- * contradiction surface). Any uncertainty is `undecidable`, never `contradicts`.
- */
-export function claimVerdict(
-  repoDir: string | undefined,
-  ref: string,
-  claim: string,
-): ClaimVerdict {
-  if (!repoDir || !ref || !claim) return "undecidable";
-  const fact = findConstant(repoDir, ref);
-  if (!fact) return "undecidable";
-  const agree = valuesAgree(claim, String(fact.value));
-  if (agree === true) return "agrees";
-  if (agree === false) return "contradicts";
-  return "undecidable";
-}

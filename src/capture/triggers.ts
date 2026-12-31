@@ -533,6 +533,13 @@ export async function recentConvergenceSummary(limit = 6): Promise<string> {
   const rows: { session: string; turn: number | null }[] = [];
   for (const file of files) {
     for (const line of await readLines(file)) {
+      // Event names survive logfmt quoting. Let the parser decide which
+      // field matched and which value wins when a key occurs twice.
+      if (
+        !line.includes("session_convergence") &&
+        !line.includes("frontier_tapped")
+      )
+        continue;
       const p = parseLine(line);
       if (!p) continue;
       if (p.ev === "frontier_tapped" && typeof p.sid === "string") {
