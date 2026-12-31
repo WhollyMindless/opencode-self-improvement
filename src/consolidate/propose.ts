@@ -406,17 +406,15 @@ export function proposeCluster(
   const reasons: string[] = [];
   // Read evidence is pooled and may contain only a basename (or no terms).
   // A sibling file can therefore pass replay even when the actual key is lost.
-  // Keep every file key of a credited row or decline the proposal.
-  const dropped = new Set(
-    losers
-      .filter((m) => m.files?.some((key) => !merged.files?.includes(key)))
-      .map((m) => m.ts),
-  );
-  if (
-    dropped.size &&
-    allReads.some((r) => r.rows.some((id) => dropped.has(id)))
-  )
-    reasons.push("file budget would drop a key from a previously read row");
+  // For explicit searches even a keyword may be hidden by path redaction.
+  const losesAlias = losers.some((m) => {
+    const file = m.files?.some((key) => !merged.files?.includes(key));
+    const keyword = m.kw?.some((kw) => !merged.kw?.includes(kw));
+    if (!file && !keyword) return false;
+    return allReads.some((r) => (file || r.explicit) && r.rows.includes(m.ts));
+  });
+  if (losesAlias)
+    reasons.push("alias budget would drop a protected file key or keyword");
   if (!reads.length)
     reasons.push(
       "unmeasured: the ledger has no read for any member of this cluster",

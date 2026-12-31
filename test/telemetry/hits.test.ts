@@ -206,6 +206,9 @@ describe("the ledger line", () => {
     "\\\\Example Folder\\src\\pricing.ts",
     "~/Example Folder/src/pricing.ts",
     "$HOME/Example Folder/src/pricing.ts",
+    "${HOME}/Example Folder/src/pricing.ts",
+    "%USERPROFILE%/Example Folder/src/pricing.ts",
+    "file:///Example Folder/src/pricing.ts",
   ])(
     "a private lookup shares no directories across credited rows: %s",
     (path) => {
@@ -215,7 +218,9 @@ describe("the ledger line", () => {
           sharedTerms(query, { ...m, files: [key] }),
         );
         expect(terms).toContain("pricing.ts");
-        expect(terms.join(" ")).not.toMatch(/example|folder|home|src|[\\/]/i);
+        expect(terms.join(" ")).not.toMatch(
+          /example|folder|home|userprofile|src|[\\/]/i,
+        );
         if (query !== path) expect(terms).toContain("fix");
       }
     },
