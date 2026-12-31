@@ -1306,6 +1306,121 @@ describe("epoch freeze (cache-safe injection)", () => {
     expect(after).not.toContain(approval);
   });
 
+  test("an isolated rebuild with identical system bytes gives no extra credit", async () => {
+    const sid = "ses-isolated-credit";
+    rememberSessionDir(sid, liveRoot);
+    const build = "Run the build with make from the repo root.";
+    seed("pattern", "build", build, { ts: "2026-10-01T09:00:00.000Z" });
+    const old = seed("pattern", "deploy", "Deploy with helm.", {
+      ts: "2026-10-01T09:00:01.000Z",
+    });
+    let credits = 0;
+    const sessions = testEpochs(async () => {
+      credits++;
+    });
+    const request = async (prompt: string) => {
+      await sessions.prompt(sid, prompt);
+      const parts: string[] = [];
+      await sessions.deliver(sid, (text) => parts.push(text));
+      return parts;
+    };
+    const first = await request("build make");
+    expect(first.join()).toContain(build);
+    expect(credits).toBe(1);
+
+    // The correction matches the original prompt. Only the sibling's
+    // separate addition would change what the new prompt delivers.
+    const next = seed("pattern", "deploy", "Deploy after the build.", {
+      ts: "2026-10-01T09:00:02.000Z",
+    });
+    expect(
+      await markSuperseded(old, { superseded_by: next, reason: "update" }),
+    ).toBe(true);
+    seed("pattern", "quartz", "Draw diagrams with the quartz renderer.", {
+      ts: "2026-10-01T09:00:03.000Z",
+    });
+    expect(await request("make repo quartz renderer")).toEqual(first);
+    expect(credits).toBe(1);
+    expect(epochRecomputes(sid).map((e) => e.reason)).toEqual(["first"]);
+    expect((await sessions.buildPayload(sid))?.stats).toMatchObject({
+      invalidations: 0,
+      storeMoves: 0,
+    });
+  });
+
+  test("a row admitted during a rebuild can be corrected without exposing sibling additions", async () => {
+    const original = "The helm deployment uses blue charts for staging.";
+    const corrected = "The helm deployment uses silver charts for staging.";
+    const own = "The atlas release uses the eastern mirror.";
+    const replacement = "The atlas release uses the western mirror.";
+    const sibling = "Render diagrams using the quartz renderer.";
+    const old = seed("pattern", "deploy", original, {
+      ts: "2026-10-01T09:00:00.000Z",
+    });
+    const loaded = await loadPlugin(liveRoot);
+    const sid = "ses-rebuild-correction";
+    expect(
+      await deliveredBlock(loaded, sid, "helm deployment charts"),
+    ).toContain(original);
+
+    const mine = await rememberAs(sid, "pattern", "deploy", own);
+    await rememberAs("sibling", "pattern", "quartz", sibling);
+    await updateDeployment(loaded, "sibling", old, corrected);
+    const both = await deliveredBlock(
+      loaded,
+      sid,
+      "helm deployment atlas release",
+    );
+    expect(both).toContain(corrected);
+    expect(both).toContain(own);
+    expect(both).not.toContain(sibling);
+
+    await updateDeployment(loaded, "sibling", mine, replacement);
+    for (const prompt of [
+      "atlas release mirror",
+      "atlas release quartz renderer",
+    ]) {
+      const block = await deliveredBlock(loaded, sid, prompt);
+      expect(block).toContain(replacement);
+      expect(block).not.toContain(own);
+      expect(block).not.toContain(sibling);
+    }
+  });
+
+  test("blocking a retired predecessor preserves its visible correction across topics", async () => {
+    const build = "Run the build with make from the repo root.";
+    const corrected = "The helm deployment uses silver charts for staging.";
+    const added = "Draw diagrams with the quartz renderer.";
+    seed("pattern", "build", build, { ts: "2026-10-01T09:00:00.000Z" });
+    const old = seed("pattern", "deploy", "Deploy with blue charts.", {
+      ts: "2026-10-01T09:00:01.000Z",
+    });
+    const loaded = await loadPlugin(liveRoot);
+    const sid = "ses-corrected-topic";
+    const buildPrompt = "run the build with make";
+    const deployPrompt = "helm deployment charts";
+    expect(await deliveredBlock(loaded, sid, buildPrompt)).toContain(build);
+    const successor = await updateDeployment(loaded, "sibling", old, corrected);
+    await rememberAs("sibling", "pattern", "quartz", added);
+    expect(await deliveredBlock(loaded, sid, deployPrompt)).toContain(
+      corrected,
+    );
+
+    await addBlock(old, "withdraw retired version");
+    expect(await deliveredBlock(loaded, sid, buildPrompt)).toContain(build);
+    expect(await deliveredBlock(loaded, sid, deployPrompt)).toContain(
+      corrected,
+    );
+    expect(
+      await deliveredBlock(loaded, sid, "quartz renderer diagrams"),
+    ).not.toContain(added);
+
+    await addBlock(successor, "withdraw correction");
+    expect(await deliveredBlock(loaded, sid, deployPrompt)).not.toContain(
+      corrected,
+    );
+  });
+
   test.each(["rephrase", "miss", "correction"])(
     "a sibling correction keeps a separate addition isolated after a %s",
     async (mode) => {

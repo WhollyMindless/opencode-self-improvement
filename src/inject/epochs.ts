@@ -149,6 +149,7 @@ function foreignWrites(
   store: Memory[],
   mine: ReadonlySet<string>,
   boundary?: string,
+  knownRows?: ReadonlySet<string>,
 ) {
   // Foreign rows are isolated even when a held predecessor is revoked (the
   // reader's own hold breaks, but that says nothing about foreign writes):
@@ -169,26 +170,26 @@ function foreignWrites(
   // unrelated change forces a rebuild (a block, a retirement), so blocking one
   // row cannot smuggle a withheld foreign write into the delivered bytes.
   const foreignPureAdds = new Set<string>();
+  const admitted = new Set(knownRows);
   if (boundary !== undefined && foreignAdds.size) {
     const byTs = new Map(store.map((r) => [r.ts, r]));
-    const corrections = new Set<string>();
     for (const a of store) {
-      if (a.ts > boundary) continue;
+      if (a.ts > boundary && !knownRows?.has(a.ts)) continue;
       let cur: Memory | undefined = a;
       const seen = new Set<string>();
       while (cur?.superseded_by && !seen.has(cur.ts)) {
         seen.add(cur.ts);
         cur = byTs.get(cur.superseded_by);
       }
-      if (cur) corrections.add(cur.ts);
+      if (cur && foreignAdds.has(cur.ts)) admitted.add(cur.ts);
     }
     for (const ts of foreignAdds) {
-      if (!corrections.has(ts)) {
+      if (!admitted.has(ts)) {
         foreignPureAdds.add(ts);
       }
     }
   }
-  return { foreignAdds, foreignPureAdds };
+  return { foreignAdds, foreignPureAdds, admitted };
 }
 
 export function createInjectionEpochs({
@@ -281,6 +282,9 @@ export function createInjectionEpochs({
        * wall-clock and feeds the status payload.
        */
       frozenStoreAt: string;
+      // IDs admitted above the freeze line can anchor later corrections,
+      // even when a blocked predecessor has disappeared from the store.
+      admitted: ReadonlySet<string>;
       reason: "first" | "store_changed" | "prompt_reveal";
       refs: MemoryRefs;
     }
@@ -653,7 +657,20 @@ export function createInjectionEpochs({
         : undefined,
       store,
     );
-    let built = await buildMemorySection(sid, mems, prompt, disputedRefs);
+    // Withhold pure additions before comparing bytes or crediting hits.
+    // Corrections remain eligible even when a sibling added other rows.
+    const mine = authoredFor(sid);
+    const { foreignAdds, foreignPureAdds, admitted } = foreignWrites(
+      mems,
+      store,
+      mine,
+      cached?.frozenStoreAt,
+      cached?.admitted,
+    );
+    const eligible = foreignPureAdds.size
+      ? mems.filter((row) => !foreignPureAdds.has(row.ts))
+      : mems;
+    const built = await buildMemorySection(sid, eligible, prompt, disputedRefs);
     if (obsolete()) return;
     // When the core and relevance block both match, adopt the latest
     // fingerprint and prompt while keeping the delivered bytes.
@@ -664,6 +681,7 @@ export function createInjectionEpochs({
     ) {
       epoch.set(sid, {
         ...cached,
+        admitted,
         version,
         prompt,
         ridingRows: new Set(built.rode.map((m) => m.ts)),
@@ -684,21 +702,6 @@ export function createInjectionEpochs({
     // the frozen bytes keep riding. For a verified update, also restore the
     // predecessor the model already saw. Other changes remain visible to the
     // comparison and can still change the bytes.
-    // mine and foreignAdds are needed both inside the block below and at the
-    // fall-through freeze, so they live at function scope. Foreign rows are held
-    // out of the delivered bytes: a foreign write reaches this session by pull
-    // (memory_recall reads the live store), not by moving the prefix. The
-    // boundary is the store high-water at the freeze (`frozenStoreAt`), not
-    // wall-clock `at`: the store appends monotonically, so a foreign write after
-    // the freeze is always strictly past it, even in the same millisecond the
-    // bytes froze — a wall-clock tie would let the row slip through and bust.
-    const mine = authoredFor(sid);
-    const { foreignAdds, foreignPureAdds } = foreignWrites(
-      mems,
-      store,
-      mine,
-      cached?.frozenStoreAt,
-    );
     if (cached && !revoked) {
       const extra = new Set(
         mems
@@ -812,6 +815,7 @@ export function createInjectionEpochs({
             const moved = back.block !== cached.block;
             epoch.set(sid, {
               ...cached,
+              admitted,
               version,
               prompt,
               holdsCorrection: true,
@@ -858,18 +862,19 @@ export function createInjectionEpochs({
         ) {
           // Score a new topic without advancing the frontier's freeze line.
           // A retired row restored for comparison cannot become a new hit.
-          // Filtering cannot create a match if the full store had no
+          // Filtering cannot create a match if eligible rows had no
           // candidates before budgeting. A budget miss can still hide a hit.
           const rescore =
             changedPrompt && (messageDelivery || built.hasCandidates);
-          const candidate = rescore
-            ? await buildMemorySection(
-                sid,
-                counterfactual.filter((row) => !sessionSuperseded.has(row.ts)),
-                prompt,
-                disputedRefs,
-              )
-            : back;
+          const candidate =
+            rescore && extra.size
+              ? await buildMemorySection(
+                  sid,
+                  eligible.filter((row) => !extra.has(row.ts)),
+                  prompt,
+                  disputedRefs,
+                )
+              : built;
           if (obsolete()) return;
           // System delivery changes the cached prefix. After an addition,
           // keep it stable unless the new topic brings in a previously
@@ -883,6 +888,7 @@ export function createInjectionEpochs({
           const selected = next.coreBlock !== cached.coreBlock;
           epoch.set(sid, {
             ...cached,
+            admitted,
             version,
             ...(pivot
               ? {
@@ -906,27 +912,10 @@ export function createInjectionEpochs({
         }
       }
     }
-    // A real change forced this rebuild. If foreign PURE additions are in the
-    // store they still do not ride: freeze the isolated bytes, so withholding
-    // them survives the rebuild. Corrections (not pure additions) stay in.
-    if (foreignPureAdds.size) {
-      built = await buildMemorySection(
-        sid,
-        mems.filter((m) => !foreignPureAdds.has(m.ts)),
-        prompt,
-        disputedRefs,
-      );
-    }
     if (obsolete()) return;
     const at = new Date().toISOString();
-    // The freeze line for the foreign-adds check: the newest row that existed at
-    // this freeze, never moving backwards. A later append is bumped past it, so
-    // `> frozenStoreAt` marks exactly the rows written after this freeze. Two
-    // adjustments keep it honest. Blocked rows leave `store` (loadAll filters
-    // them), so the line also takes the newest blocked ts — otherwise a row
-    // blocked at the freeze would sit above the line and its un-blocking would
-    // read as a new foreign write and freeze the restored row out. And the max
-    // with the previous line stops the boundary regressing when the store shrinks.
+    // Include blocked IDs so restoring a pre-existing row cannot make
+    // it look like a new addition. Removing rows never lowers the boundary.
     const storeHighWater = newestRowId(store, blocked);
     // Advancing past a withheld addition would admit it on the next prompt.
     const frozenStoreAt =
@@ -934,6 +923,14 @@ export function createInjectionEpochs({
       (foreignPureAdds.size > 0 || cached.frozenStoreAt > storeHighWater)
         ? cached.frozenStoreAt
         : storeHighWater;
+    // The timestamp alone cannot distinguish rows accepted by this rebuild
+    // from sibling additions still withheld behind the same boundary.
+    if (foreignPureAdds.size) {
+      for (const row of eligible)
+        if (row.ts > frozenStoreAt) admitted.add(row.ts);
+    } else {
+      admitted.clear();
+    }
     // Which input moved decides the reason: the store outranks the prompt, so
     // a turn that did both is accounted as the (cache-critical) store change.
     const storeMoved = !!cached && cached.version !== version;
@@ -960,6 +957,7 @@ export function createInjectionEpochs({
       prompt,
       at,
       frozenStoreAt,
+      admitted,
       reason,
       refs: built.refs,
     });
@@ -1018,12 +1016,14 @@ export function createInjectionEpochs({
     mems: Memory[],
     store: Memory[],
     boundary: string,
+    knownRows?: ReadonlySet<string>,
   ): Memory[] {
     const { foreignPureAdds } = foreignWrites(
       mems,
       store,
       authoredFor(sid),
       boundary,
+      knownRows,
     );
     return mems.filter((m) => !foreignPureAdds.has(m.ts));
   }
@@ -1124,8 +1124,7 @@ export function createInjectionEpochs({
     const channel = includeKnowledge ? "system" : "user";
     const previousChannel = sid ? knowledgeChannels.get(sid) : undefined;
     if (sid) knowledgeChannels.set(sid, channel);
-    const boundary =
-      sid === undefined ? undefined : epoch.get(sid)?.frozenStoreAt;
+    const initial = sid === undefined ? undefined : epoch.get(sid);
     let ep: ReturnType<typeof epoch.get>;
     let visible: Memory[] = [];
     let allowCached = true;
@@ -1149,12 +1148,13 @@ export function createInjectionEpochs({
           break;
         }
       }
-      if (attempt > 0 && sid !== undefined && !window && boundary !== undefined)
+      if (attempt > 0 && sid !== undefined && !window && initial)
         rows.mems = withoutForeignAdditions(
           sid,
           rows.mems,
           rows.store,
-          boundary,
+          initial.frozenStoreAt,
+          initial.admitted,
         );
       const parts: string[] = [];
       const mems = window && sid ? digestRows(sid, window, rows) : rows.mems;
