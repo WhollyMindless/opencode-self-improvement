@@ -7,6 +7,7 @@
 // intervention: keep the entry on disk but hide it from every read path.
 // All mutations require a reason and write audit + evidence lines.
 import { deletionsFile } from "../core/config/paths.ts";
+import { CODE_CHECKED_TAG } from "../core/tags.ts";
 import { addBlock, removeBlock } from "../store/blocklist.ts";
 import {
   record,
@@ -106,7 +107,11 @@ export async function editMemory(input: EditInput): Promise<MutationResult> {
     // prose only got a typo fix. files ride along: a typo fix must not kill
     // the row's file keys.
     issue: input.issue ?? target.issue,
-    tags: input.tags ?? target.tags,
+    // The check belongs to the original text. Match the store's comma
+    // splitting so an explicit tag list cannot restore the verdict either.
+    tags: (input.tags ?? target.tags)
+      ?.flatMap((tag) => tag.split(","))
+      .filter((tag) => tag !== CODE_CHECKED_TAG),
     kw: target.kw,
     files: target.files,
     status: target.status,
