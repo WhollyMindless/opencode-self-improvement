@@ -1,4 +1,3 @@
-import { basename, join } from "node:path";
 import { parseLine } from "../../core/logfmt/format.ts";
 import { fileIdentity, writeAtomic } from "../../core/logfmt/publish.ts";
 import { readLines } from "../../core/logfmt/read.ts";

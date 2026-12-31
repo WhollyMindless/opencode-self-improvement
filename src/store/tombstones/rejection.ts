@@ -8,7 +8,6 @@ import {
   NEAR_MIN_SHARED,
   sketchOf,
   type Tombstone,
-  tombstone,
   tombstones,
   valueSigOf,
 } from "./tombstone.ts";

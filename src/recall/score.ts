@@ -1,5 +1,4 @@
 // Recall scoring: the matcher over the store.
-import { loadAll } from "../store/files/load.ts";
 import { type Memory } from "../store/model/memory.ts";
 import { isInjectable } from "../store/model/predicates.ts";
 import { cmpTs } from "../core/cmp-ts.ts";

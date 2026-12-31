@@ -45,7 +45,6 @@
 
 import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
-import { join } from "node:path";
 import { formatLine, parseLine } from "../../core/logfmt/format.ts";
 import {
   appendLog,
@@ -63,12 +62,7 @@ import {
 import { contentHash } from "../../telemetry/record.ts";
 import { LOCK_WRITE, withStoreLock } from "../lock.ts";
 import { redactSecrets } from "../secrets.ts";
-import {
-  findRejection,
-  type Rejection,
-  rejectedFile,
-  type ValueDifference,
-} from "./rejection.ts";
+import { rejectedFile, type ValueDifference } from "./rejection.ts";
 
 /** How many lowest token-hashes the sketch keeps. */
 const SKETCH_SIZE = 64;
