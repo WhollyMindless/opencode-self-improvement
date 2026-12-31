@@ -216,6 +216,7 @@ export function createInjectionEpochs({
     string,
     {
       version: string;
+      repo?: string;
       /** Frozen standing digest + frontier + convergence parts, in push order. */
       parts: string[];
       /**
@@ -255,6 +256,8 @@ export function createInjectionEpochs({
        * the session can keep using its frozen context.
        */
       ownRows: Set<string>;
+      // Retirements already accounted for when the current topic was selected.
+      retiredAtSelection?: ReadonlySet<string>;
       ridingRows: Set<string>;
       corrections: Map<string, Correction>;
       holdsCorrection: boolean;
@@ -457,6 +460,7 @@ export function createInjectionEpochs({
     mems: Memory[],
     prompt: string,
     disputedRefs: ReadonlySet<string>,
+    digestRows = mems,
   ): Promise<{
     parts: string[];
     block: string;
@@ -481,7 +485,7 @@ export function createInjectionEpochs({
     await systemDigest(
       { sessionID: sid },
       { system: parts },
-      { rows: mems, frontierBudget: openBudget, disputedRefs },
+      { rows: digestRows, frontierBudget: openBudget, disputedRefs },
     );
     // Widen the candidate pool, then cap: the budget decides what rides.
     // The guided cap rides user-stated rows ahead of the lexical picks;
@@ -619,7 +623,11 @@ export function createInjectionEpochs({
       contradictionSurface && reader.kind === "repo" ? store : undefined,
     );
     if (obsolete()) return;
-    const cached = epoch.get(sid);
+    // A different repository can make existing rows visible for the first
+    // time. Start its freeze from the rows available on the first request.
+    const repo = reader.kind === "repo" ? reader.scope.path : undefined;
+    const previous = epoch.get(sid);
+    const cached = previous?.repo === repo ? previous : undefined;
     const factsGen = sessionFacts.get(sid)?.gen ?? 0;
     const restored = cached?.corrections.size
       ? restoreCorrections(cached.corrections, cached.ridingRows, store, reader)
@@ -679,12 +687,14 @@ export function createInjectionEpochs({
     // Even an unselected save can change term weights. When the selection
     // limit or budget can hide a match, check the ranking without those saves
     // before accepting identical bytes on a new prompt.
+    // A retired match also changes which rows a later comparison may restore.
     const checkRanking =
-      cached &&
+      sameBytes &&
       prompt !== cached.prompt &&
       extra.size > 0 &&
       (built.candidateCount >= relevanceLimit ||
-        built.candidateCount > built.rode.length);
+        built.candidateCount > built.rode.length ||
+        store.some((row) => row.superseded_by && mine.has(row.superseded_by)));
 
     // Riding bytes: a pure addition this session wrote itself is
     // information it already has — the model produced it, it is in the
@@ -749,6 +759,18 @@ export function createInjectionEpochs({
           sessionSuperseded.add(row.ts);
         }
       }
+      // A topic switch scores active rows while keeping the original frontier.
+      // Restore earlier retirements for that frontier only. Later retirements
+      // still belong in the comparison against the selected topic.
+      const compare = (rows: Memory[], text: string) => {
+        const ignored = cached.retiredAtSelection;
+        const ranking = ignored?.size
+          ? rows.filter(
+              (row) => !ignored.has(row.ts) || !sessionSuperseded.has(row.ts),
+            )
+          : rows;
+        return buildMemorySection(sid, ranking, text, disputedRefs, rows);
+      };
       if (restored?.tips.size) {
         const currentRiding = new Set(
           built.rode.map((m) => restored.tips.get(m.ts) ?? m.ts),
@@ -781,12 +803,7 @@ export function createInjectionEpochs({
               counterfactual.push({ ...row, superseded_by: undefined });
             else if (remaining.has(row)) counterfactual.push(row);
           }
-          const back = await buildMemorySection(
-            sid,
-            counterfactual,
-            prompt,
-            disputedRefs,
-          );
+          const back = await compare(counterfactual, prompt);
           if (obsolete()) return;
           // The held comparison matches the SELECTION bytes. When a volatile
           // fact joined or left the map since these bytes froze, the
@@ -834,12 +851,7 @@ export function createInjectionEpochs({
           else if (isInjectable(row) && isVisibleTo(row, reader))
             counterfactual.push(row);
         }
-        const back = await buildMemorySection(
-          sid,
-          counterfactual,
-          cached.prompt,
-          disputedRefs,
-        );
+        const back = await compare(counterfactual, cached.prompt);
         if (obsolete()) return;
         const changedPrompt = prompt !== cached.prompt;
         if (
@@ -879,6 +891,7 @@ export function createInjectionEpochs({
             ...(pivot || (sameBytes && candidate.coreBlock === cached.coreBlock)
               ? {
                   prompt,
+                  retiredAtSelection: sessionSuperseded,
                   ridingRows: new Set(next.rode.map((row) => row.ts)),
                   refs: next.refs,
                 }
@@ -944,13 +957,14 @@ export function createInjectionEpochs({
     }
     // Which input moved decides the reason: the store outranks the prompt, so
     // a turn that did both is accounted as the (cache-critical) store change.
-    const storeMoved = !!cached && cached.version !== version;
-    const reason: "first" | "store_changed" | "prompt_reveal" = cached
-      ? revoked || storeMoved
+    const storeMoved = !!previous && previous.version !== version;
+    const reason: "first" | "store_changed" | "prompt_reveal" = previous
+      ? !cached || revoked || storeMoved
         ? "store_changed"
         : "prompt_reveal"
       : "first";
     epoch.set(sid, {
+      repo,
       version,
       parts: built.parts,
       block: built.block,
@@ -972,6 +986,10 @@ export function createInjectionEpochs({
       reason,
       refs: built.refs,
     });
+    // A scope change can keep the same global bytes. Start the new freeze
+    // without claiming another hit or invalidating the prefix in that case.
+    if (previous?.prefix === built.prefix && previous.block === built.block)
+      return;
     // No yield between adopting the checked build and starting its credit.
     // A prompt can interrupt the write, but cannot discard a credited build.
     await noteHits(sid, built.rode, prompt);
@@ -1159,7 +1177,14 @@ export function createInjectionEpochs({
           break;
         }
       }
-      if (attempt > 0 && sid !== undefined && !window && initial)
+      if (
+        attempt > 0 &&
+        sid !== undefined &&
+        !window &&
+        initial &&
+        initial.repo ===
+          (rows.reader.kind === "repo" ? rows.reader.scope.path : undefined)
+      )
         rows.mems = withoutForeignAdditions(
           sid,
           rows.mems,

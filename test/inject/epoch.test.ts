@@ -230,6 +230,30 @@ function testEpochs(noteHits: () => Promise<void> = async () => {}) {
   });
 }
 
+function epochRequests(
+  sessions: ReturnType<typeof testEpochs>,
+  sid: string,
+  channel: string,
+) {
+  return async (text?: string) => {
+    if (text) {
+      await sessions.prompt(
+        sid,
+        text,
+        channel === "message" ? text : undefined,
+      );
+      if (channel === "message") sessions.selectPrompt(sid, text, text);
+    }
+    const parts: string[] = [];
+    const result = await sessions.deliver(
+      sid,
+      (part) => parts.push(part),
+      channel === "system",
+    );
+    return [...parts, result.message?.()?.relevance ?? ""].join("\n");
+  };
+}
+
 describe("epoch freeze (cache-safe injection)", () => {
   test("case 1: the delivered block is IDENTICAL across prompts with different texts", async () => {
     seed(
@@ -623,6 +647,70 @@ describe("epoch freeze (cache-safe injection)", () => {
       expect(await digest()).toContain("New global deployment");
     },
   );
+
+  test.each(["system", "message"])(
+    "%s delivery starts a new freeze when the session changes repositories",
+    async (channel) => {
+      const sid = "ses-repo-pivot";
+      rememberSessionDir(sid, liveRoot);
+      const first = resolveRepo(liveRoot).key;
+      const second = resolveRepo(root).key;
+      expect(first).not.toBe(second);
+      const seedIn = (repo: string, n: number, content: string) =>
+        seed("pattern", "deploy", content, {
+          ts: `2026-10-01T09:00:0${n}.000Z`,
+          repo,
+        });
+      const original = seedIn(
+        first,
+        1,
+        "Widget deployment uses the eastern mirror.",
+      );
+      const sessions = testEpochs();
+      const request = epochRequests(sessions, sid, channel);
+      expect(await request("widget deployment")).toContain("eastern mirror");
+      seedIn(second, 2, "Widget deployment uses the western mirror.");
+      seedIn(first, 3, "Widget deployment uses the sibling mirror.");
+      await addBlock(original, "withdraw first deployment");
+      const withdrawn = await request();
+      expect(withdrawn).not.toContain("eastern mirror");
+      expect(withdrawn).not.toContain("sibling mirror");
+      expect(withdrawn).not.toContain("western mirror");
+
+      rememberSessionDir(sid, root);
+      const switched = await request("widget deployment mirror");
+      expect(switched).toContain("western mirror");
+      expect(switched).not.toContain("sibling mirror");
+      seedIn(second, 4, "Widget deployment uses the northern mirror.");
+      const later = await request("deployment widget northern mirror");
+      expect(later).toContain("western mirror");
+      expect(later).not.toContain("northern mirror");
+    },
+  );
+
+  test("a repository switch with identical bytes resets isolation without credit", async () => {
+    const sid = "ses-global-switch";
+    rememberSessionDir(sid, liveRoot);
+    let credits = 0;
+    const sessions = testEpochs(async () => {
+      credits++;
+    });
+    const request = epochRequests(sessions, sid, "system");
+    seed("pattern", "build", "Build with make all.", {
+      ts: "2026-10-01T09:00:00.000Z",
+    });
+    const first = await request("build make");
+    expect(first).toContain("Build with make");
+    rememberSessionDir(sid, root);
+    expect(await request()).toBe(first);
+    seed("pattern", "build", "Build with make release.", {
+      ts: "2026-10-01T09:00:01.000Z",
+      repo: resolveRepo(root).key,
+    });
+    expect(await request("make release build")).toBe(first);
+    expect(credits).toBe(1);
+    expect((await sessions.buildPayload(sid))?.stats?.invalidations).toBe(0);
+  });
 
   test("a held correction cannot restore a private predecessor after a repository switch", async () => {
     const sid = "ses-private-predecessor";
@@ -1787,6 +1875,76 @@ describe("epoch freeze (cache-safe injection)", () => {
         "first",
         "store_changed",
       ]);
+    },
+  );
+
+  test.each([
+    ["system", "topic switch"],
+    ["message", "topic switch"],
+    ["system", "rephrase"],
+    ["message", "rephrase"],
+    ["system", "frontier update"],
+    ["message", "frontier update"],
+  ])(
+    "%s delivery holds a later save after a %s with a retired match",
+    async (channel, mode) => {
+      const sid = "ses-retired-at-pivot";
+      const loaded = await loadPlugin(liveRoot);
+      rememberSessionDir(sid, liveRoot);
+      seed("pattern", "build", "Build with make all.", {
+        ts: "2026-10-01T09:00:00.000Z",
+      });
+      const open = mode === "frontier update";
+      const retired = seed("pattern", "deploy", "Signed charts require helm.", {
+        ts: "2026-10-01T09:00:01.000Z",
+        status: open ? "open" : "settled",
+      });
+      const widget = seed(
+        "pattern",
+        "deploy",
+        "Widget deployment uses the blue lane.",
+        {
+          ts: "2026-10-01T09:00:02.000Z",
+        },
+      );
+      let credits = 0;
+      const sessions = testEpochs(async () => {
+        credits++;
+      });
+      const request = epochRequests(sessions, sid, channel);
+      const repeat = mode === "rephrase";
+      expect(
+        await request(repeat ? "widget deployment" : "build make"),
+      ).toContain(repeat ? "blue lane" : "Build with make");
+      await updateDeployment(
+        loaded,
+        sid,
+        retired,
+        "Signed packages now require helm.",
+        "settled",
+      );
+      const before = await request("signed charts widget deployment");
+      expect(before).toContain("blue lane");
+      expect(sessions.relevance(sid)).not.toContain("Signed charts");
+      expect(before.includes("Signed charts")).toBe(open);
+      expect(credits).toBe(repeat ? 1 : 2);
+      const invalidations = async () =>
+        (await sessions.buildPayload(sid))?.stats?.invalidations;
+      expect(await invalidations()).toBe(repeat ? 0 : 1);
+      await rememberAs(
+        sid,
+        "context",
+        "paint",
+        "Mix ochre pigment with water before painting.",
+        "open",
+      );
+      const after = await request();
+      expect(after).toBe(before);
+      expect(credits).toBe(repeat ? 1 : 2);
+      expect(await invalidations()).toBe(repeat ? 0 : 1);
+      await addBlock(widget, "withdraw deployment instructions");
+      expect(await request()).not.toContain("blue lane");
+      await loaded.cleanup();
     },
   );
 
