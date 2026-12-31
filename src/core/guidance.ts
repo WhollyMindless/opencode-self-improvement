@@ -28,9 +28,8 @@ export const USER_GUIDED_TAG = "user-guided";
  * it AFTER this strip, once `userQuote` matches a message the user typed. A raw
  * tag or an imported file never grants it.
  *
- * The viewer's edit path deliberately does NOT go through here: keeps tag
- * provenance across a typo fix, where the verdict still describes the prose, and
- * a human can clear the tag by hand.
+ * Viewer edits preserve provenance separately. They clear `code-checked`
+ * because the replacement text has not been checked against the source.
  */
 export function nonCaptureTags(tags?: string[]): string[] | undefined {
   return tags

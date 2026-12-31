@@ -1,6 +1,6 @@
 {
   "name": "opencode-self-improvement",
-  "version": "0.59.22",
+  "version": "0.59.24",
   "description": "Durable memory for opencode: remember facts, decisions, and commands across sessions, plus a one-command per-repo setup (/repo-init).",
   "main": "index.ts",
   "exports": {
@@ -73,8 +73,7 @@
   "peerDependencies": {
     "@opentui/core": ">=0.6.6",
     "@opentui/solid": ">=0.6.6",
-    "solid-js": ">=1.9.0",
-    "typescript": "^7.0.2"
+    "solid-js": ">=1.9.0"
   },
   "scripts": {
     "prepack": "bun build src/host/index.ts src/status/index.ts --target=node --packages=external --splitting --outdir=dist --chunk-naming=\"shared/[name].js\" 1>&2",
