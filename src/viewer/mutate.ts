@@ -107,11 +107,12 @@ export async function editMemory(input: EditInput): Promise<MutationResult> {
     // prose only got a typo fix. files ride along: a typo fix must not kill
     // the row's file keys.
     issue: input.issue ?? target.issue,
-    // The check belongs to the original text. Match the store's comma
-    // splitting so an explicit tag list cannot restore the verdict either.
-    tags: (input.tags ?? target.tags)
-      ?.flatMap((tag) => tag.split(","))
-      .filter((tag) => tag !== CODE_CHECKED_TAG),
+    // The check belongs to the original text. Filter comma-packed tags
+    // as the store reads them, keeping each input together for validation.
+    tags: (input.tags ?? target.tags)?.flatMap((tag) => {
+      const kept = tag.split(",").filter((part) => part !== CODE_CHECKED_TAG);
+      return kept.length ? [kept.join(",")] : [];
+    }),
     kw: target.kw,
     files: target.files,
     status: target.status,

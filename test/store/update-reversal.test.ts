@@ -1,6 +1,9 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { deletionsFile } from "../../src/core/config/paths.ts";
+import { parseLine } from "../../src/core/logfmt/format.ts";
+import { readLines } from "../../src/core/logfmt/read.ts";
 import {
   resetSessionScopes,
   resolveRepo,
@@ -357,15 +360,22 @@ describe("active-ID correction and reversal", () => {
         expect(next.repoPath).toBe(original.repoPath);
         expect(next.status).toBe(original.status);
         expect(next.verify).toBeUndefined();
-        expect(next.tags).toContain("auto-capture");
-        if (value === 37) expect(next.tags).toContain("shipping");
-        expect(next.tags).not.toContain("code-checked");
+        expect(next.tags).toEqual(
+          value === 37 ? ["auto-capture", "shipping"] : ["auto-capture"],
+        );
         expect(all.find((row) => row.ts === current.ts)?.superseded_by).toBe(
           next.ts,
         );
         const stored = all.find((row) => row.ts === original.ts);
         expect(stored?.verify).toBe(original.verify);
         expect(stored?.tags).toEqual(original.tags);
+        const audit = (await readLines(deletionsFile())).map(parseLine).at(-1);
+        expect(audit).toMatchObject({
+          action: "edited",
+          original_ts: current.ts,
+          superseded_by: next.ts,
+        });
+        expect(audit?.verify).toBe(current.verify);
         const recall = await plugin.tools.memory_recall.execute(
           { query: source },
           ctx(`viewer-fresh-${value}`),
