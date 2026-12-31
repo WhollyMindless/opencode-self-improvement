@@ -13,6 +13,7 @@ import {
   survivorFor,
 } from "../../src/consolidate/propose.ts";
 import { renderProposals } from "../../src/consolidate/render.ts";
+import { sharedTerms } from "../../src/recall/shared-terms.ts";
 import type { Memory } from "../../src/store/model/memory.ts";
 import type { UseSignal } from "../../src/telemetry/ledger.ts";
 
@@ -210,6 +211,52 @@ describe("the acceptance rule: reads must survive", () => {
     expect(plan.accepted).toBe(true);
     expect(plan.reasons).toEqual([]);
   });
+
+  test("a termless receipt protects only the credited row's file keys", () => {
+    const a = mem({ content: A, files: ["private/form.ts"] });
+    const b = mem({
+      content: B,
+      files: Array.from({ length: 8 }, (_, i) => "slot" + i + "/form.ts"),
+    });
+    const use = new Map([[b.ts, { count: 1, last: b.ts, terms: [] }]]);
+    const store = [a, b];
+    const read = { terms: ["flimflam"], rows: [b.ts] };
+    expect(proposeCluster(store, store, use, [read]).accepted).toBe(true);
+    const plan = proposeCluster(store, store, use, [
+      read,
+      { terms: [], rows: [a.ts], explicit: true },
+    ]);
+    expect(plan.accepted).toBe(false);
+    expect(plan.reasons.join(" ")).toContain("alias budget");
+  });
+
+  test.each([true, false])(
+    "a redacted read protects keywords and prose (explicit=%s)",
+    (explicit) => {
+      for (const a of [
+        mem({ content: A, kw: ["users", "throttle"] }),
+        mem({ content: A + " users throttle" }),
+      ]) {
+        const terms = sharedTerms("the /users throttle", a);
+        expect(terms).toEqual([]);
+        for (const slots of [6, 8]) {
+          const b = mem({
+            content: A + " hematite",
+            kw: Array.from({ length: slots }, (_, i) => "keyword" + i),
+          });
+          const use = new Map([[b.ts, { count: 1, last: b.ts, terms: [] }]]);
+          const store = [a, b];
+          const plan = proposeCluster(store, store, use, [
+            { terms: ["flimflam"], rows: [b.ts] },
+            { terms, rows: [a.ts], explicit },
+          ]);
+          expect(plan.accepted).toBe(slots === 6);
+          if (plan.accepted)
+            expect(plan.merged.kw?.slice(-2)).toEqual(["users", "throttle"]);
+        }
+      }
+    },
+  );
 
   test("an UNMEASURED cluster is never proposed — no reads, no merge", () => {
     const a = mem({ content: A });

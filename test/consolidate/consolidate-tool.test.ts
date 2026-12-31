@@ -15,7 +15,11 @@ import { memoryRoot } from "../../src/core/config/paths.ts";
 import { resetState } from "../../src/core/state.ts";
 import { appendMemory } from "../../src/store/files/append.ts";
 import { loadAll, memoryFiles } from "../../src/store/files/load.ts";
-import { recordHits, resetHitThrottle } from "../../src/telemetry/ledger.ts";
+import {
+  readReads,
+  recordHits,
+  resetHitThrottle,
+} from "../../src/telemetry/ledger.ts";
 import { loadPlugin } from "../harness.ts";
 import { removeStore } from "../helpers/remove-store.ts";
 
@@ -192,7 +196,63 @@ describe("memory_consolidate tool", () => {
     },
   );
 
-  test.each(["fresh", "stale", "full", "full camelCase"])(
+  test("a partially redacted search protects words absent from its receipt", async () => {
+    const plugin = await loadPlugin(root);
+    const ctx = { sessionID: "ses_redacted_prose" };
+    const run = async (name: string, args: Record<string, unknown>) =>
+      (await plugin.tools[name]!.execute(args, ctx)).content;
+    const now = Date.now();
+    try {
+      setSystemTime(now);
+      const row = {
+        type: "learning",
+        scope: "build",
+        status: "settled",
+      } as const;
+      const loser = await appendMemory({
+        ...row,
+        content: A + " users throttle",
+      });
+      expect(
+        await run("memory_recall", { query: "flimflam /users throttle" }),
+      ).toContain(A);
+      expect(await readReads()).toEqual([
+        { rows: [loser], terms: ["flimflam"], redacted: true, explicit: true },
+      ]);
+      setSystemTime(now + 1000);
+      await appendMemory({
+        ...row,
+        content: A + " endpoint retry",
+        kw: Array.from({ length: 8 }, (_, i) => "keyword" + i),
+      });
+      expect(await run("memory_recall", { query: "keyword1" })).toContain(
+        "endpoint retry",
+      );
+      const report = await run("memory_consolidate", {});
+      expect(resolveCommands(report)).toHaveLength(0);
+      expect(report).toContain("no cluster proved it could hold its reads");
+    } finally {
+      setSystemTime();
+      await plugin.cleanup();
+    }
+  });
+
+  test.each([
+    "fresh",
+    "stale",
+    "full",
+    "full camelCase",
+    "full sibling",
+    "full Windows",
+    "full drive",
+    "full private",
+    "late read",
+    "private",
+    "full route",
+    "full space",
+    "brackets",
+    "package",
+  ])(
     "%s consolidation commands account for the survivor's last file slot",
     async (scenario) => {
       const plugin = await loadPlugin(root);
@@ -210,9 +270,24 @@ describe("memory_consolidate tool", () => {
         });
       const recall = (query: string) => run("memory_recall", { query });
       const path =
-        scenario === "full camelCase" ? "src/buildBox.ts" : "src/hematite.ts";
+        new Map([
+          ["full camelCase", "src/buildBox.ts"],
+          ["full Windows", "src\\hematite.ts"],
+          ["full drive", "C:\\src\\hematite.ts"],
+          ["full private", "C:\\Example Folder\\src\\hematite.ts"],
+          ["private", "/Example Folder/src/hematite.ts"],
+          ["full route", "app/(group)/page.tsx"],
+          ["full space", "work tree/hematite.ts"],
+          ["brackets", "pages/[id].tsx"],
+          ["package", "@types/widget.ts"],
+        ]).get(scenario) ?? "src/hematite.ts";
       const full = scenario.startsWith("full");
-      const suffix = full ? " for hematite" : "";
+      const suffix =
+        scenario === "full route"
+          ? " for group page"
+          : full
+            ? " for hematite"
+            : "";
       const now = Date.now();
       try {
         setSystemTime(now);
@@ -221,7 +296,14 @@ describe("memory_consolidate tool", () => {
         // Fill the keyword budget so only the file projection can change.
         const survivor = await append(
           A + suffix,
-          Array.from({ length: full ? 8 : 7 }, (_, i) => `src/slot${i}.ts`),
+          Array.from(
+            { length: full || scenario === "late read" ? 8 : 7 },
+            (_, i) =>
+              (scenario === "full sibling" || scenario === "full private") &&
+              i === 0
+                ? "test/hematite.ts"
+                : `src/slot${i}.ts`,
+          ),
           [
             "alabaster",
             "basalt",
@@ -233,25 +315,50 @@ describe("memory_consolidate tool", () => {
             "jasper",
           ],
         );
+        if (scenario === "late read") {
+          expect(await recall("alabaster")).toContain(A);
+          const [saved] = resolveCommands(await run("memory_consolidate", {}));
+          expect(saved).toMatchObject({ loser, survivor });
+          await recordHits(
+            "pull",
+            "late",
+            (await loadAll()).filter((m) => m.ts === loser),
+            [],
+          );
+          const snapshot = async () =>
+            (await memoryFiles()).map((file) => readFileSync(file));
+          const before = await snapshot();
+          expect(await run("memory_merge_review", saved!)).toContain(
+            "Run memory_consolidate again",
+          );
+          expect(await snapshot()).toEqual(before);
+          expect(await recall(path)).toContain(B);
+          return;
+        }
         expect(await recall(path)).toContain(B);
+        if (scenario.endsWith("private")) {
+          const [read] = await readReads();
+          expect(read?.terms).toContain("hematite.ts");
+          expect(read?.terms.join(" ")).not.toMatch(
+            /example|folder|src|[\\/]/i,
+          );
+        }
         setSystemTime(now + 2000);
         expect(await recall("alabaster")).toContain(A);
         const report = await run("memory_consolidate", {});
         const [command] = resolveCommands(report);
+        if (full) {
+          expect(report).toContain("no cluster proved it could hold its reads");
+          expect(command).toBeUndefined();
+          expect(await recall(path)).toContain(B);
+          return;
+        }
         expect(command).toMatchObject({ loser, survivor });
         if (scenario !== "stale") {
           expect(await run("memory_merge_review", command!)).toContain(
             "Resolved merge:",
           );
           const found = await recall(path);
-          if (full) {
-            expect(found).not.toContain(A);
-            expect(found).not.toContain(B);
-            expect(report).toMatch(
-              /reads  2 logged .*best member alone 1 .*merged 1/,
-            );
-            return;
-          }
           expect(found).toContain(A);
           expect(await recall("alabaster")).toContain(A);
           expect(report).toMatch(/reads  2 logged .*merged 2/);

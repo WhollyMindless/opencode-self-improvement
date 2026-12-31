@@ -184,6 +184,58 @@ describe("the ledger line", () => {
     expect(ledger.byRow.get("2026-01-01T00:00:00.000Z")?.terms).toHaveLength(8);
   });
 
+  test("a shared file key never includes a private checkout prefix or prompt", () => {
+    const m = {
+      ...row("2026-01-01T00:00:00.000Z"),
+      files: ["src\\buildBox.ts"],
+    };
+    expect(sharedTerms("src/buildBox.ts", m)).toEqual(["src/buildbox.ts"]);
+    for (const query of [
+      "C:/private/src/buildBox.ts",
+      "private prompt src/buildBox.ts",
+    ]) {
+      const terms = sharedTerms(query, m);
+      expect(terms).toContain("build");
+      expect(terms.join(" ")).not.toContain("private");
+    }
+  });
+
+  test.each([
+    "/Example Folder/src/pricing.ts",
+    "C:\\Example Folder\\src\\pricing.ts",
+    "\\\\Example Folder\\src\\pricing.ts",
+    "~/Example Folder/src/pricing.ts",
+    "$HOME/Example Folder/src/pricing.ts",
+    "${HOME}/Example Folder/src/pricing.ts",
+    "%USERPROFILE%/Example Folder/src/pricing.ts",
+    "file:///Example Folder/src/pricing.ts",
+  ])(
+    "a private lookup shares no directories across credited rows: %s",
+    (path) => {
+      const m = { ...row("a"), content: "fix example folder home src" };
+      for (const query of [path, 'fix "' + path + '"']) {
+        const terms = [path, "src/pricing.ts", "other.ts"].flatMap((key) =>
+          sharedTerms(query, { ...m, files: [key] }),
+        );
+        expect(terms).toContain("pricing.ts");
+        expect(terms.join(" ")).not.toMatch(
+          /example|folder|home|userprofile|src|[\\/]/i,
+        );
+        if (query !== path) expect(terms).toContain("fix");
+      }
+    },
+  );
+
+  test("a directory fragment in a spaced path is not a second filename", () => {
+    const m = { ...row("a"), files: ["src/pricing.ts", "alice"] };
+    const terms = sharedTerms("C:/Users/Alice Smith/repo/src/pricing.ts", m);
+    expect(terms).toContain("pricing.ts");
+    expect(terms).not.toContain("alice");
+    expect(
+      sharedTerms("TCP / UDP timeout", { ...m, content: "TCP UDP timeout" }),
+    ).toContain("timeout");
+  });
+
   test("terms can only ever be words the row itself contains", () => {
     // The privacy guarantee: the ledger stores no prompt text. What it
     // stores is the INTERSECTION of query words and the row's own vocabulary,

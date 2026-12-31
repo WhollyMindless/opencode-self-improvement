@@ -2,6 +2,7 @@
 import type { ToolRegister } from "./deps.ts";
 import { memoryRoot } from "../core/config/paths.ts";
 import { record } from "../telemetry/record.ts";
+import { readReads } from "../telemetry/ledger.ts";
 import { withStoreBatch } from "../store/lock.ts";
 import { loadAll, toMemory } from "../store/files/load.ts";
 import { stampRow } from "../store/files/snapshots.ts";
@@ -9,6 +10,7 @@ import { formatLine } from "../core/logfmt/format.ts";
 import {
   absorbAliases,
   consolidationStepKey,
+  losesReadEvidence,
   sameConsolidationScope,
 } from "../consolidate/propose.ts";
 import { clearSuperseded, markSuperseded } from "../store/files/supersede.ts";
@@ -157,6 +159,9 @@ export const register: ToolRegister = (editor, deps) => {
                 }
                 // Publish the aliases first. If retirement fails, the loser
                 // remains searchable and reapplying the union is idempotent.
+                // New reads since the preview can protect additional aliases
+                // without changing either row or the command's digest.
+                const reads = await readReads();
                 let stale = false;
                 const present = await stampRow(
                   survivorRow.file,
@@ -177,7 +182,9 @@ export const register: ToolRegister = (editor, deps) => {
                     }
                     const merged = absorbAliases(current, loserRow);
                     if (
-                      consolidationStepKey(merged, loserRow) !== args.expected
+                      consolidationStepKey(merged, loserRow) !==
+                        args.expected ||
+                      losesReadEvidence(loserRow, merged, reads)
                     ) {
                       stale = true;
                       return null;

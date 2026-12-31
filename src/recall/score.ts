@@ -1,12 +1,19 @@
 // Recall scoring: the matcher over the store.
-import { type Memory } from "../store/model/memory.ts";
-import { isInjectable } from "../store/model/predicates.ts";
+
 import { cmpTs } from "../core/cmp-ts.ts";
+import type { Memory } from "../store/model/memory.ts";
+import { isInjectable } from "../store/model/predicates.ts";
+import {
+  fileMatch,
+  fileQuery,
+  matchOrder,
+  preferExactNames,
+} from "./file-match.ts";
 import { type UseSignals, useBoost } from "./relevant.ts";
 
 /**
  * The matcher's tokenizer. Each identifier (a maximal run of letters, digits,
- * `_`, `.`, `-`, `/`, `\\`, `+`, `[`, `]`) emits TWO granularities: the whole identifier
+ * `_`, `.`, `-`, `/`, `+`) emits TWO granularities: the whole identifier
  * lower-cased, and its segments split at camelCase boundaries and separators.
  *
  * Both are load-bearing. The whole form preserves the exact identifier match:
@@ -21,7 +28,7 @@ import { type UseSignals, useBoost } from "./relevant.ts";
  *
  * History and measurements: docs/adr/0003.
  */
-const IDENTIFIER = /[A-Za-z0-9_.\\/+\[\]-]+/g;
+const IDENTIFIER = /[A-Za-z0-9_.+\-/]+/g;
 
 export function words(text: string): string[] {
   const out: string[] = [];
@@ -111,54 +118,6 @@ export const LONG_QUERY_TOKENS = 3;
 // loadAll() result must not be the one place a retired memory leaks back into
 // an injected block (forbidden hits). The drop also keeps a
 // retired row from diluting the document frequencies the ranking depends on.
-/**
- * The query's distinct concepts. `words()` emits each identifier at two
- * granularities — whole form plus camel/separator segments — and the admission
- * gate must count ONE concept per identifier, not one per token: a query
- * citing `memoryRecallThreshold` is a single concept even though it emits
- * four tokens: the flat token count raised needShared from 1 to
- * 2 and a row carrying that keyword fused in `kw` stopped matching its own
- * keyword. Identifiers sharing any token — the same concept spelled two ways
- * in one query — merge into one group.
- */
-// The file-key channel is distinct from prose-token matching. A path matches
-// by its BOUNDARY SUFFIXES, whole form first: segments alone are what let a
-// query touching src/other.ts share `src` and `ts` with rows keyed to
-// src/alpha.ts and fill a slot on a directory coincidence, while suffixes
-// keep the basename reach — a row keyed "pricing.ts" surfaces from any path
-// ending /pricing.ts — without a directory match ever counting.
-export function pathTokens(p: string): string[] {
-  const norm = p
-    .replace(/\\/g, "/")
-    .replace(/^[./-]+|[./-]+$/g, "")
-    .toLowerCase();
-  if (!norm) return [];
-  const parts = norm.split("/");
-  const out: string[] = [];
-  for (let i = 0; i < parts.length; i++) {
-    const suffix = parts.slice(i).join("/");
-    if (suffix.length > 2) out.push(suffix);
-  }
-  return out;
-}
-
-export function isPathLike(id: string): boolean {
-  return id.includes("/") || id.includes("\\") || id.includes(".");
-}
-
-export function fileKeyMatches(
-  query: string,
-  files: readonly string[],
-): boolean {
-  const rowTokens = new Set(files.flatMap((file) => pathTokens(file)));
-  const ids = query.match(IDENTIFIER) ?? [];
-  for (const id of ids) {
-    if (!isPathLike(id) && ids.length !== 1) continue;
-    if (pathTokens(id).some((token) => rowTokens.has(token))) return true;
-  }
-  return false;
-}
-
 // Drop standalone modifiers only when there is another subject. Keep
 // identifiers such as relevant.ts and literal questions like "what is relevance".
 export function proseQuery(term: string): string {
@@ -189,23 +148,50 @@ export function isRelevanceModifier(id: string): boolean {
   return /^(?:relevant|relevance)\.*$/i.test(id);
 }
 
-function queryConcepts(term: string): string[][] {
-  const groups: string[][] = [];
+/**
+ * The query's distinct concepts. `words()` emits each identifier at two
+ * granularities — whole form plus camel/separator segments — and the admission
+ * gate must count ONE concept per identifier, not one per token: a query
+ * citing `memoryRecallThreshold` is a single concept even though it emits
+ * four tokens: the flat token count raised needShared from 1 to
+ * 2 and a row carrying that keyword fused in `kw` stopped matching its own
+ * keyword. Identifiers sharing any token — the same concept spelled two ways
+ * in one query — merge into one group.
+ */
+function queryConcepts(term: string): Set<string>[] {
+  const groups: Set<string>[] = [];
+  const first = new Map<string, number>();
   for (const id of queryIdentifiers(proseQuery(term))) {
-    // A path identifier carries the prose tokens AS WELL AS its boundary
-    // suffixes: prose matching is untouched, and the suffixes are what let a
-    // row keyed to a bare basename surface under a longer query path.
-    const toks = isPathLike(id)
-      ? [...words(id), ...pathTokens(id)].filter((t) => !QUERY_STOPWORDS.has(t))
-      : words(id).filter((t) => !QUERY_STOPWORDS.has(t));
+    const toks = words(id).filter((t) => !QUERY_STOPWORDS.has(t));
     if (!toks.length) continue;
-    let hit = -1;
-    for (let g = 0; g < groups.length && hit === -1; g++)
-      if (toks.some((t) => groups[g]!.includes(t))) hit = g;
-    if (hit === -1) groups.push([...new Set(toks)]);
-    else groups[hit] = [...new Set([...groups[hit]!, ...toks])];
+    let hit = groups.length;
+    for (const t of toks) hit = Math.min(hit, first.get(t) ?? hit);
+    if (hit === groups.length) groups.push(new Set());
+    for (const t of toks) {
+      groups[hit]!.add(t);
+      first.set(t, hit);
+    }
   }
   return groups;
+}
+
+// Count a file as one concept, even when its name contains punctuation.
+// A row can match several paths. Test each against the remaining prose.
+export function fileContext(term: string, concepts = queryConcepts(term)) {
+  const cache = new Map<string, Set<string>[]>();
+  function outside(token: string) {
+    let rest = cache.get(token);
+    if (!rest) {
+      const path = new Set(words(token));
+      rest = concepts.filter((c) => ![...c].some((w) => path.has(w)));
+      cache.set(token, rest);
+    }
+    return rest;
+  }
+  return {
+    outside,
+    long: (token: string) => outside(token).length + 1 >= LONG_QUERY_TOKENS,
+  };
 }
 
 export function scoreMemories(
@@ -213,21 +199,28 @@ export function scoreMemories(
   mems: Memory[],
   limit: number,
   use?: UseSignals,
+  combined?: readonly Memory[],
 ): Memory[] {
   const live = mems.filter(isInjectable);
   const concepts = queryConcepts(term);
-  if (!concepts.length) return [];
+  const files = fileQuery(term, live);
+  const context = fileContext(term, concepts);
+  if (
+    !concepts.length &&
+    (!files.paths.size || QUERY_STOPWORDS.has(files.whole))
+  )
+    return [];
   const needShared = concepts.length >= LONG_QUERY_TOKENS ? 2 : 1;
-  const hays = live.map((m) => {
-    const tokens = new Set(words(proseHaystack(m)));
-    for (const f of m.files ?? []) for (const t of pathTokens(f)) tokens.add(t);
-    return tokens;
-  });
+  const hays = live.map((m) => new Set(words(proseHaystack(m))));
   const df = new Map<string, number>();
   for (const h of hays) for (const t of h) df.set(t, (df.get(t) ?? 0) + 1);
   const n = live.length || 1;
-  return live
+  const hits = live
     .map((m, i) => {
+      const { rank, names, tokens, multiple, exactName, absolute } = fileMatch(
+        files,
+        m.files,
+      );
       let shared = 0;
       let score = 0;
       for (const c of concepts) {
@@ -236,35 +229,60 @@ export function scoreMemories(
         // agreements, so a row cannot out-rank another by spelling the same
         // identifier in more granularities.
         let best = 0;
-        for (const w of c)
+        for (const w of c) {
           if (hays[i]!.has(w)) {
             const d = df.get(w) ?? 0;
             best = Math.max(best, Math.log(1 + (n - d + 0.5) / (d + 0.5)));
           }
+        }
         if (best > 0) {
           shared++;
           score += best;
         }
       }
-      return { m, shared, score };
+      const fileHit =
+        multiple ||
+        tokens.some(
+          (path) =>
+            !context.long(path) ||
+            context
+              .outside(path)
+              .some((c) => [...c].some((w) => hays[i]!.has(w))),
+        );
+      // A tool result can resolve a tie between basename-only argument
+      // hits before the pull window is cut. Exact and prose hits keep priority.
+      const position = rank === 1 && !score ? (combined?.indexOf(m) ?? -1) : -1;
+      return {
+        m,
+        shared,
+        score,
+        rank,
+        names,
+        exactName,
+        absolute,
+        fileHit,
+        position: position < 0 ? Number.MAX_SAFE_INTEGER : position,
+      };
     })
-    .filter((s) => s.shared >= needShared)
-    .sort(
-      (a, b) =>
-        b.score - a.score ||
-        openRank(b.m) - openRank(a.m) ||
-        useBoost(b.m, use) - useBoost(a.m, use) ||
-        cmpTs(use?.get(b.m.ts)?.last ?? "", use?.get(a.m.ts)?.last ?? "") ||
-        cmpTs(b.m.ts, a.m.ts),
-    )
-    .slice(0, limit)
-    .map((s) => s.m);
+    .filter((s) => s.fileHit || s.shared >= needShared);
+  const compareMatches = matchOrder(files, hits);
+  hits.sort(
+    (a, b) =>
+      compareMatches(a, b) ||
+      a.position - b.position ||
+      openRank(b.m) - openRank(a.m) ||
+      useBoost(b.m, use) - useBoost(a.m, use) ||
+      cmpTs(use?.get(b.m.ts)?.last ?? "", use?.get(a.m.ts)?.last ?? "") ||
+      cmpTs(b.m.ts, a.m.ts),
+  );
+  preferExactNames(hits, context.long);
+  return hits.slice(0, limit).map((s) => s.m);
 }
 
 // What a row is matched against. Kept in one place so the bench's arms and
 // production can never disagree about the indexed fields. The scoring
 // tokenizer gives the files part its OWN channel (whole-path tokens only —
-// see pathToken); haystack() stays the full indexed string for consumers
+// see file-match.ts). haystack() stays the full indexed string for consumers
 // that measure the fields themselves.
 export function proseHaystack(m: Memory): string {
   return `${m.scope} ${m.type} ${m.content}${m.kw?.length ? ` ${m.kw.join(" ")}` : ""}`;
