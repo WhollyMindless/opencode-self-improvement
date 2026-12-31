@@ -1,6 +1,6 @@
 // a historical whole-path-folded key is not authority over a distinct
 // lowercase sibling. Exercise real retrieval, evidence, and restore filtering.
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { createHash, randomUUID } from "node:crypto";
 import {
   existsSync,
@@ -25,6 +25,9 @@ import {
   setRepoScope,
 } from "../../src/identity/repokey.ts";
 import { relevantKnowledge } from "../../src/recall/relevant.ts";
+import { filterInjectionRows } from "../../src/inject/epochs.ts";
+import type { Memory } from "../../src/store/model/memory.ts";
+import * as visibility from "../../src/store/model/visibility.ts";
 import { importMemories } from "../../src/portable/import.ts";
 import { appendMemory } from "../../src/store/files/append.ts";
 import {
@@ -285,6 +288,84 @@ test("local Git origins respect the filesystem and isolate recall across case si
   expect(resolveRepo(peer.path).key).toBe(owner.key);
   git(peer.path, "remote", "set-url", "origin", pathToFileURL(lower).href);
   expect(resolveRepo(peer.path).key).toBe(other.key);
+});
+
+const injectionRow = {
+  type: "learning",
+  scope: "demo",
+  content: "demo",
+  file: "demo.logfmt",
+  index: 0,
+};
+
+test("injection checks each repeated remote stamp once per pass and reader", () => {
+  const owner = join(root, "owner");
+  const peer = join(root, "peer");
+  mkdirSync(owner);
+  mkdirSync(peer);
+  const reader: Reader = {
+    kind: "repo",
+    scope: { key: "shared", path: owner },
+  };
+  const row = { ...injectionRow, repoPath: peer };
+  const rows = [
+    { ...row, ts: "1", repo: "shared" },
+    { ...row, ts: "2", repo: "other" },
+    { ...row, ts: "3", repo: "shared", superseded_by: "4" },
+    { ...row, ts: "4", repo: "shared" },
+    { ...row, ts: "5", repo: "other" },
+  ];
+  const check = spyOn(visibility, "isVisibleTo");
+  try {
+    expect(filterInjectionRows(rows, reader)).toEqual([rows[0], rows[3]]);
+    expect(check).toHaveBeenCalledTimes(2);
+    expect(filterInjectionRows(rows, reader)).toEqual([rows[0], rows[3]]);
+    expect(check).toHaveBeenCalledTimes(4);
+    expect(
+      filterInjectionRows(rows, {
+        kind: "repo",
+        scope: { key: "other", path: owner },
+      }),
+    ).toEqual([rows[1], rows[4]]);
+  } finally {
+    check.mockRestore();
+  }
+});
+
+test("injection distinguishes paths with the same legacy key and rechecks moved aliases", () => {
+  const owner = join(root, "home");
+  const other = join(root, "elsewhere");
+  const alias = join(root, "alias");
+  mkdirSync(owner);
+  mkdirSync(other);
+  const kind = process.platform === "win32" ? "junction" : "dir";
+  symlinkSync(owner, alias, kind);
+  const reader: Reader = {
+    kind: "repo",
+    scope: { key: "current", path: owner },
+  };
+  const row = injectionRow;
+  const repo = legacyKey(owner);
+  const rows: Memory[] = [
+    { ...row, ts: "1", repo, repoPath: alias },
+    { ...row, ts: "2", repo, repoPath: other },
+    { ...row, ts: "3", repo: "global" },
+    { ...row, ts: "4" },
+    { ...row, ts: "5", repo: "current" },
+    { ...row, ts: "6", repo, repoPath: owner },
+  ];
+  for (const who of [reader, ADMIN_READER, { kind: "global-only" } as const]) {
+    expect(filterInjectionRows(rows, who)).toEqual(
+      rows.filter((m) => isVisibleTo(m, who)),
+    );
+  }
+  expect(filterInjectionRows(rows, reader)).toEqual([
+    rows[0],
+    ...rows.slice(2),
+  ]);
+  rmSync(alias);
+  symlinkSync(other, alias, kind);
+  expect(filterInjectionRows(rows, reader)).toEqual(rows.slice(2));
 });
 
 test("remote-derived keys still share rows and evidence between real clone directories", async () => {
