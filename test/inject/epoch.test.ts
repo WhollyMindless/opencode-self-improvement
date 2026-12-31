@@ -221,9 +221,12 @@ async function updateDeployment(
   return successor.ts;
 }
 
-function testEpochs(noteHits: () => Promise<void> = async () => {}) {
+function testEpochs(
+  noteHits: () => Promise<void> = async () => {},
+  budget = 1200,
+) {
   return createInjectionEpochs({
-    budget: 1200,
+    budget,
     frontierBudget: 3600,
     measuredTurns: new Map(),
     noteHits,
@@ -1881,17 +1884,25 @@ describe("epoch freeze (cache-safe injection)", () => {
   );
 
   test.each([
-    ["system", "topic switch"],
-    ["message", "topic switch"],
-    ["system", "rephrase"],
-    ["message", "rephrase"],
-    ["system", "frontier update"],
-    ["message", "frontier update"],
-    ["system", "verified update"],
-    ["message", "verified update"],
+    ["system", "topic switch", "block widget"],
+    ["message", "topic switch", "block widget"],
+    ["system", "rephrase", "block widget"],
+    ["message", "rephrase", "block widget"],
+    ["system", "frontier update", "block widget"],
+    ["message", "frontier update", "block widget"],
+    ["system", "frontier update", "block frontier"],
+    ["message", "frontier update", "redact frontier"],
+    ["system", "verified update", "block widget"],
+    ["message", "verified update", "block widget"],
+    ["system", "verified update", "competing save"],
+    ["message", "verified update", "competing save"],
+    ["system", "verified update", "block frontier"],
+    ["message", "verified update", "block frontier"],
+    ["system", "verified update", "redact frontier"],
+    ["message", "verified update", "redact frontier"],
   ])(
-    "%s delivery holds a later save after a %s with a retired match",
-    async (channel, mode) => {
+    "%s delivery after a %s with a retired match, then %s",
+    async (channel, mode, action) => {
       const sid = "ses-retired-at-pivot";
       const loaded = await loadPlugin(liveRoot);
       rememberSessionDir(sid, liveRoot);
@@ -1912,9 +1923,13 @@ describe("epoch freeze (cache-safe injection)", () => {
         },
       );
       let credits = 0;
-      const sessions = testEpochs(async () => {
-        credits++;
-      });
+      const competing = action === "competing save";
+      const sessions = testEpochs(
+        async () => {
+          credits++;
+        },
+        competing ? 275 : 1200,
+      );
       const request = epochRequests(sessions, sid, channel);
       const repeat = mode === "rephrase";
       expect(
@@ -1952,12 +1967,31 @@ describe("epoch freeze (cache-safe injection)", () => {
         expect(credits).toBe(2);
         expect(await invalidations()).toBe(1);
       }
+      if (action === "block frontier" || action === "redact frontier") {
+        if (action === "block frontier")
+          await addBlock(retired, "withdraw Helm");
+        else rewriteContent(retired, "Withdrawn.");
+        const fresh = await request();
+        expect(fresh).not.toContain("Signed charts require helm.");
+        expect(fresh).toContain(
+          mode === "verified update" ? "green lane" : "blue lane",
+        );
+        expect(await invalidations()).toBe(2);
+        const afterWithdrawal = credits;
+        expect(await request()).toBe(fresh);
+        expect(credits).toBe(afterWithdrawal);
+        expect(await invalidations()).toBe(2);
+        await loaded.cleanup();
+        return;
+      }
       await rememberAs(
         sid,
         "context",
         "paint",
-        "Mix ochre pigment with water before painting.",
-        "open",
+        competing
+          ? "The signed charts for widget deployment specify ochre pigment and a dry brush on the sample paint panel."
+          : "Mix ochre pigment with water before painting.",
+        competing ? "settled" : "open",
       );
       const after = await request();
       expect(after).toBe(before);
