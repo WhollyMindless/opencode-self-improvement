@@ -518,7 +518,7 @@ export async function runWriteGate(
 
   const credentialMetadata = [
     containsSecret(candidate.scope) ? "scope" : undefined,
-    candidate.tags?.some(containsSecret) ? "tags" : undefined,
+    containsSecret(candidate.tags?.join(",")) ? "tags" : undefined,
     candidate.kw?.some(containsSecret) ? "kw" : undefined,
     candidate.files?.some(containsSecret) ? "files" : undefined,
     containsSecret(candidate.issue) ? "issue" : undefined,
