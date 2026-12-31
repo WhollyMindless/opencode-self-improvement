@@ -419,6 +419,71 @@ describe("freshly reconstructed OpenCode requests", () => {
     },
   );
 
+  test.each(["build only", "both topics"])(
+    "a message retains a sibling correction across a held update after showing %s",
+    async (selection) => {
+      const build = "2026-10-01T09:00:00.000Z";
+      const deploy = "2026-10-05T09:00:00.000Z";
+      seedAt(build, "build", ROW_A);
+      seedAt(deploy, "deploy", ROW_B);
+      const loaded = await loadPlugin(liveRoot);
+      const sid = "ses-held-message";
+      const history: TestMessage[] = [];
+      const ask = async (text: string) => {
+        const prompt = await admit(loaded, sid, text);
+        history.push(userMessage(text, prompt.metadata));
+        const result = await context(loaded, sid, structuredClone(history));
+        history.push(reply("answer-" + history.length));
+        return result.messages.map(textOf);
+      };
+      expect((await ask(PROMPT_A)).at(-1)).toContain(ROW_A);
+      const next = "2026-10-05T09:00:01.000Z";
+      const corrected = "The helm deploy now requires signed charts.";
+      seedAt(next, "deploy", corrected);
+      expect(
+        await markSuperseded(deploy, { superseded_by: next, reason: "update" }),
+      ).toBe(true);
+      appendPainting(2);
+      expect((await ask("helm deploy charts")).at(-1)).toContain(corrected);
+
+      const both = "proto build make and helm deploy charts";
+      const together = selection === "both topics";
+      const before = (await ask(together ? both : PROMPT_A)).at(-1) ?? "";
+      expect(before).toContain(ROW_A);
+      expect(before.includes(corrected)).toBe(together);
+      const call = "update-build";
+      await afterTool(
+        {
+          tool: "grep",
+          sessionID: sid,
+          callID: call,
+          args: { pattern: "build" },
+        },
+        { output: "1 match" },
+      );
+      const content =
+        "The proto build now runs make release from the repo root.";
+      const update = await loaded.tools.memory_update.execute(
+        { type: "pattern", scope: "build", query: build, content },
+        { sessionID: sid, id: call },
+      );
+      expect(update.content).toStartWith("Updated pattern in build");
+      const after = await ask(both);
+      if (together) {
+        expect(after.at(-3)).toBe(before);
+        expect(after.at(-1)).toBe(both);
+      } else {
+        expect(after.at(-1)).toContain(corrected);
+        expect(after.at(-1)).toContain(content);
+        expect(after.at(-1)).not.toContain(ROW_A);
+      }
+      expect(
+        (await ask("clean paintbrush after applying pigment")).join(""),
+      ).not.toContain("ochre");
+      await loaded.cleanup();
+    },
+  );
+
   test("a topic change still sees a sibling's correction to the new topic", async () => {
     seedAt("2026-10-01T09:00:00.000Z", "build", ROW_A);
     const old = "2026-10-05T09:00:00.000Z";

@@ -774,10 +774,9 @@ export function createInjectionEpochs({
           [...cached.ridingRows].every((id) => currentRiding.has(id))
         ) {
           const remaining = new Set(
-            mems.filter(
+            eligible.filter(
               (m) =>
                 !restored.tips.has(m.ts) &&
-                !foreignAdds.has(m.ts) &&
                 (!extra.has(m.ts) || m.tags?.includes("import")),
             ),
           );
@@ -917,15 +916,22 @@ export function createInjectionEpochs({
     // Include blocked IDs so restoring a pre-existing row cannot make
     // it look like a new addition. Removing rows never lowers the boundary.
     const storeHighWater = newestRowId(store, blocked);
-    // Advancing past a withheld addition would admit it on the next prompt.
-    const frozenStoreAt =
+    // A sibling addition can be temporarily absent from the visible store.
+    // Advancing past its ID would admit it when the block is lifted.
+    const withheld =
       cached &&
-      (foreignPureAdds.size > 0 || cached.frozenStoreAt > storeHighWater)
+      (foreignPureAdds.size > 0 ||
+        [...blocked].some(
+          (ts) =>
+            ts > cached.frozenStoreAt && !admitted.has(ts) && !mine.has(ts),
+        ));
+    const frozenStoreAt =
+      cached && (withheld || cached.frozenStoreAt > storeHighWater)
         ? cached.frozenStoreAt
         : storeHighWater;
     // The timestamp alone cannot distinguish rows accepted by this rebuild
     // from sibling additions still withheld behind the same boundary.
-    if (foreignPureAdds.size) {
+    if (withheld) {
       for (const row of eligible)
         if (row.ts > frozenStoreAt) admitted.add(row.ts);
     } else {

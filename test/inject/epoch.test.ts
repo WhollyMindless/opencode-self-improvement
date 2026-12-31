@@ -45,6 +45,7 @@ import * as storeFiles from "../../src/store/files/load.ts";
 import { loadAll } from "../../src/store/files/load.ts";
 import { snapshotFiles } from "../../src/store/files/snapshots.ts";
 import { markSuperseded } from "../../src/store/files/supersede.ts";
+import { readRides } from "../../src/telemetry/ledger.ts";
 import { editMemory } from "../../src/viewer/mutate.ts";
 import { loadPlugin } from "../harness.ts";
 import { readEvidenceLog as evidence } from "../helpers/logfmt.ts";
@@ -1244,6 +1245,32 @@ describe("epoch freeze (cache-safe injection)", () => {
     ).not.toContain(approval);
   });
 
+  test("unblocking a sibling addition after a rebuild keeps it withheld", async () => {
+    const deployment = "The widget deployment uses the blue staging lane.";
+    const added = "Render diagrams with the quartz renderer.";
+    const id = seed("pattern", "deploy", deployment);
+    const loaded = await loadPlugin(liveRoot);
+    const sid = "ses-hidden-during-rebuild";
+    expect(await deliveredBlock(loaded, sid, "widget deployment")).toContain(
+      deployment,
+    );
+    const sibling = await rememberAs("ses-sibling", "pattern", "quartz", added);
+    expect(await deliveredBlock(loaded, sid, "quartz renderer")).not.toContain(
+      added,
+    );
+
+    await addBlock(sibling, "review pending");
+    await addBlock(id, "withdraw original");
+    expect(await deliveredContextBlock(loaded, sid)).not.toContain(deployment);
+    await removeBlock(sibling);
+    expect(
+      await deliveredBlock(loaded, sid, "quartz renderer diagrams"),
+    ).not.toContain(added);
+    expect(
+      await deliveredBlock(loaded, "new-reader", "quartz renderer diagrams"),
+    ).toContain(added);
+  });
+
   test("a chained sibling correction delivers the active successor", async () => {
     const blue =
       "The widget deployment uses the blue release lane for staging.";
@@ -1522,6 +1549,76 @@ describe("epoch freeze (cache-safe injection)", () => {
     expect(await deliveredSystem(loaded, sid)).toBe(system);
     expect(epochRecomputes(sid).map((e) => e.reason)).toEqual(["first"]);
   });
+
+  test.each(["widget only", "both topics"])(
+    "a held update respects an eligible sibling correction after showing %s",
+    async (selection) => {
+      const helm = "The helm chart uses blue templates.";
+      const fixedHelm = "The helm chart uses silver templates.";
+      const widget = "The widget deployment uses the eastern lane.";
+      const fixedWidget = "The widget deployment uses the western lane.";
+      const hidden = "Draw diagrams with the quartz renderer.";
+      const helmId = seed("pattern", "deploy", helm, {
+        ts: "2026-10-01T09:00:00.000Z",
+      });
+      const widgetId = seed("pattern", "deploy", widget, {
+        ts: "2026-10-01T09:00:01.000Z",
+      });
+      const sid = "ses-held-mixed";
+      const loaded = await loadPlugin(liveRoot);
+      const helmPrompt = "helm chart templates";
+      const both = "widget deployment lane and helm chart templates";
+      expect(await deliveredBlock(loaded, sid, helmPrompt)).toContain(helm);
+      await updateDeployment(loaded, "sibling", helmId, fixedHelm);
+      await rememberAs("sibling", "pattern", "quartz", hidden);
+      expect(await deliveredBlock(loaded, sid, helmPrompt)).toContain(
+        fixedHelm,
+      );
+
+      const together = selection === "both topics";
+      const before = await deliveredBlock(
+        loaded,
+        sid,
+        together ? both : "widget deployment lane",
+      );
+      expect(before).toContain(widget);
+      expect(before.includes(fixedHelm)).toBe(together);
+      const moves = epochRecomputes(sid).length;
+      const system = await deliveredSystem(loaded, sid);
+      const hits = async () =>
+        (await readRides()).filter(
+          (entry) => entry.sid === sid && entry.src === "inject",
+        );
+      const priorHits = await hits();
+      expect(priorHits.length).toBeGreaterThan(0);
+      const invalidations = (await readStatus(sid))?.stats?.invalidations;
+      await updateDeployment(loaded, sid, widgetId, fixedWidget);
+      expect(await deliveredSystem(loaded, sid)).toBe(system);
+      expect(await hits()).toEqual(priorHits);
+      expect((await readStatus(sid))?.stats?.invalidations).toBe(invalidations);
+      await rememberAs(
+        sid,
+        "pattern",
+        "paint",
+        "Mix ochre pigment with water before painting.",
+      );
+      const after = await deliveredBlock(loaded, sid, both);
+      expect(after).toContain(fixedHelm);
+      if (together) {
+        expect(after).toBe(before);
+        expect(await hits()).toEqual(priorHits);
+        expect(epochRecomputes(sid)).toHaveLength(moves);
+      } else {
+        expect(after).toContain(fixedWidget);
+        expect(after).not.toContain(widget);
+        expect(epochRecomputes(sid)).toHaveLength(moves + 1);
+      }
+      expect(await deliveredContextBlock(loaded, sid)).toBe(after);
+      expect(
+        await deliveredBlock(loaded, sid, "quartz renderer diagrams"),
+      ).not.toContain(hidden);
+    },
+  );
 
   test("a held correction survives a rephrasing and ends when another row enters the block", async () => {
     const old = "The widget deployment uses the blue release lane for staging.";
