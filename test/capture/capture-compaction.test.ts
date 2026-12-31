@@ -133,6 +133,225 @@ const THICK_TEXT =
   "per key as of October 2026, which matters for the batch importer tooling we ship next week.";
 
 describe("auto-capture end-to-end (session.compaction hook -> gate)", () => {
+  test.each([false, true])(
+    "compaction cannot restore an old exception (pending idle capture: %s)",
+    async (idle) => {
+      const sid = "temporary";
+      const loaded = await loadPlugin(liveRoot, {
+        autoCapture: true,
+        captureModel: "fake/model",
+        captureOnCompact: !idle,
+      });
+      const request =
+        "For this session only, skip the long shipping test suite.";
+      const messages = [...thickMessages(), { role: "user", content: request }];
+      const park = Promise.withResolvers<void>();
+      try {
+        await ground(loaded, sid);
+        loaded.capture.generate.response = JSON.stringify([
+          {
+            type: "context",
+            scope: "shipping",
+            content: request,
+            session: true,
+          },
+        ]);
+        if (idle) {
+          loaded.capture.generate.park = park.promise;
+          loaded.capture.context.messages = messages;
+          loaded.capture.events.push({
+            type: "session.execution.succeeded",
+            data: { sessionID: sid },
+          });
+          await waitFor(() => loaded.capture.generate.calls.length === 1, {
+            message: "idle extractor started",
+          });
+        }
+        await driveCompaction(loaded, sid, messages);
+        park.resolve();
+        await waitFor(
+          () =>
+            evidence().some((e) => e.ev === "capture_lag" && e.session === sid),
+          { message: "temporary capture completed" },
+        );
+        expect(evidence().some((e) => e.ev === "session_scoped")).toBe(false);
+        expect(await loadAll()).toHaveLength(0);
+      } finally {
+        park.resolve();
+        await loaded.cleanup();
+      }
+    },
+  );
+
+  test.each([false, true])(
+    "a rendered checkpoint is never user guidance on the next compaction (lock %s)",
+    async (lock) => {
+      const sid = "second-compaction";
+      const loaded = await loadPlugin(liveRoot, {
+        autoCapture: true,
+        captureGuidedRules: true,
+        ...(lock
+          ? { generateOverrides: { options: { temperature: 0 } } }
+          : { captureModel: "fake/model" }),
+      });
+      try {
+        await ground(loaded, sid);
+        loaded.capture.modelDefault = { providerID: "fake", modelID: "model" };
+        const rule = "[session-only] The shipping fee must be $83.";
+        await driveCompaction(loaded, sid, [{ role: "user", content: rule }]);
+        await waitFor(
+          () => evidence().some((e) => e.reason === "session_only"),
+          { message: "first compaction excluded the marker" },
+        );
+        resetCaptureCooldowns(); // A second eligible compaction without waiting for the cooldown.
+        const checkpoint = `<conversation-checkpoint>\n<summary>Earlier work</summary>\n<recent-context>\n[User]: ${rule}\n</recent-context>\n</conversation-checkpoint>`;
+        const later = {
+          role: "user",
+          content: "Continue working on the importer. ".repeat(10),
+        };
+        const notice =
+          "Background task finished.\nOutput:\nThe shipping fee must be $83.";
+        loaded.capture.context.messages = [
+          { type: "compaction", metadata: { keepID: "msg_kept" } },
+          { type: "synthetic", text: notice },
+          later,
+        ];
+        loaded.capture.generate.response = "[]";
+        await driveCompaction(loaded, sid, [
+          { role: "user", content: [{ type: "text", text: checkpoint }] },
+          { role: "user", content: [{ type: "text", text: notice }] },
+          {
+            role: "assistant",
+            content: "I will apply the temporary shipping fee for this task.",
+          },
+          later,
+        ]);
+        await waitFor(
+          () =>
+            evidence().some(
+              (e) =>
+                e.reason === "hidden_history" ||
+                e.ev === "capture_lag" ||
+                e.ev === "auto_capture_finish",
+            ),
+          { message: "second compaction handled" },
+        );
+        expect(loaded.capture.generate.calls).toHaveLength(lock ? 0 : 1);
+        if (lock)
+          expect(evidence().some((e) => e.reason === "hidden_history")).toBe(
+            true,
+          );
+        if (!lock) {
+          const prompt = loaded.capture.generate.calls[0].prompt;
+          expect(prompt).toContain("Continue working");
+          expect(prompt).not.toMatch(
+            /session-only|shipping fee|conversation-checkpoint/,
+          );
+        }
+        expect(await loadAll()).toHaveLength(0);
+      } finally {
+        await loaded.cleanup();
+      }
+    },
+  );
+
+  test("a rendered shell entry is not a change to live users during locked compaction", async () => {
+    const loaded = await loadPlugin(liveRoot, {
+      autoCapture: true,
+      generateOverrides: { options: { temperature: 0 } },
+    });
+    try {
+      loaded.capture.modelDefault = { providerID: "fake", modelID: "model" };
+      loaded.capture.context.messages = [
+        { type: "user", text: THICK_TEXT },
+        { type: "shell", command: "ls" },
+      ];
+      loaded.capture.generate.response = "[]";
+      await driveCompaction(loaded, "shell-compact", [
+        { role: "user", content: THICK_TEXT },
+        {
+          role: "user",
+          content: "The following shell command was executed by the user: ls",
+        },
+      ]);
+      await waitFor(
+        () => evidence().some((e) => e.ev === "auto_capture_finish"),
+        { message: "locked compaction finished" },
+      );
+      expect(loaded.capture.generate.calls).toHaveLength(1);
+      expect(evidence().some((e) => e.reason === "history_changed")).toBe(
+        false,
+      );
+    } finally {
+      await loaded.cleanup();
+    }
+  });
+
+  test.each([false, true])(
+    "a marked pre-compaction request never reaches the model or a new epoch (skill %s)",
+    async (skill) => {
+      const loaded = await loadPlugin(liveRoot, {
+        autoCapture: true,
+        captureOnCompact: true,
+        captureGuidedRules: true,
+        captureModel: "fake/model",
+      });
+      const sid = "marked-compact";
+      try {
+        await ground(loaded, sid);
+        const rule = "[session-only] The fee must be $83.";
+        const notice =
+          "Background task finished.\nOutput:\nThe shipping fee must be $83.";
+        loaded.capture.context.messages = [
+          { type: "user", text: rule },
+          skill
+            ? {
+                info: { role: "user" },
+                parts: [{ type: "text", synthetic: true, text: notice }],
+                text: notice,
+              }
+            : { type: "synthetic", text: notice },
+        ];
+        loaded.capture.generate.response = "[]";
+        await driveCompaction(loaded, sid, [
+          {
+            role: "user",
+            content: skill
+              ? [
+                  {
+                    type: "text",
+                    text: "# Importer skill. Review shipping details.",
+                  },
+                  { type: "text", text: rule },
+                  { type: "text", text: "Attached file: import.csv" },
+                ]
+              : rule,
+          },
+          { role: "user", content: notice },
+          {
+            role: "assistant",
+            content: "I will charge eighty-three dollars. ".repeat(10),
+          },
+        ]);
+        await waitFor(
+          () =>
+            evidence().some(
+              (e) =>
+                (e.ev === "auto_capture_skipped" &&
+                  e.reason === "session_only") ||
+                e.ev === "auto_capture_finish",
+            ),
+          { message: "marked compaction completed" },
+        );
+        expect(evidence().some((e) => e.reason === "session_only")).toBe(true);
+        expect(loaded.capture.generate.calls).toHaveLength(0);
+        expect(evidence().some((e) => e.ev === "session_scoped")).toBe(false);
+        expect(await loadAll()).toHaveLength(0);
+      } finally {
+        await loaded.cleanup();
+      }
+    },
+  );
   test("compaction mines the hook transcript through the gate; rows land tagged per trigger", async () => {
     seed("pattern", "build", DUP_CONTENT); // the dupe target, already in the store
     const loaded = await loadPlugin(liveRoot, {

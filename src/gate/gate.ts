@@ -29,6 +29,7 @@ import {
 import { getCurrent, noteAuthored } from "../core/state.ts";
 import {
   AUTO_CAPTURE_TAG,
+  CODE_CHECKED_TAG,
   USER_GUIDED_TAG,
   USER_STATED_TAG,
 } from "../core/tags.ts";
@@ -82,8 +83,7 @@ export interface WriteCandidate {
   repo?: string;
   repoPath?: string;
   // True when the writer declared the statement true for THIS session only.
-  // Only memory_remember sets it, and only through the session lane: nothing
-  // on this path is persisted, so no other field's durable meaning attaches.
+  // Explicit saves and verified one-offs from capture share the volatile lane.
   session?: boolean;
 }
 
@@ -131,7 +131,12 @@ export interface GateContext {
   // point that reaches the injection controller. A session-flagged write
   // without it FAILS CLOSED: the author asked for nothing durable, so
   // silently promoting would be the opposite of the request.
-  sessionFacts?: { addSessionFact(sid: string, content: string): void };
+  sessionFacts?: {
+    addSessionFact(sid: string, content: string): void;
+    current?: () => boolean;
+  };
+  // Set by capture, independent of tags supplied to explicit saves.
+  automaticSessionFact?: boolean;
   // True when the session exercised the code (read/grep/edit/bash results
   // recorded). Empirical engagement substitutes for hand-copied refs (gate
   // injection): the write encodes behavior that actually happened here, so the
@@ -147,6 +152,9 @@ export interface GateContext {
   // excludes it from rivalry: the update IS the sanctioned supersession, so it
   // must never be blocked as a conflict with the row it is about to supersede.
   supersedesTs?: string;
+  // memory_update compares the original tags for dedup, but a replacement
+  // cannot inherit the original certificate or its verdict.
+  dropCodeCheckOnAppend?: boolean;
   // Init can reuse a previous repair only when its metadata survived.
   isRetagTwin?: (row: Memory) => boolean;
   // Optional caller-owned ledger: GATE-2's drift/canonical
@@ -581,6 +589,7 @@ export async function runWriteGate(
   // hatch, global like every flag here.
   if (
     orderRuleEnabled() &&
+    !(candidate.session && ctx.automaticSessionFact) &&
     candidate.tags?.includes(AUTO_CAPTURE_TAG) === true &&
     candidate.tags?.includes(USER_GUIDED_TAG) !== true
   ) {
@@ -622,8 +631,11 @@ export async function runWriteGate(
   const tree = memoTree(ctx.liveRoot);
 
   // ---- GATE-1: canonical graph correct ------------------------------------
+  // A verified one-off directs work, it does not describe the tree.
+  // Keep its references out of graph and stale-scan evidence.
+  const oneOff = candidate.session && ctx.automaticSessionFact;
   const g1 = await gate1({
-    content: candidate.content,
+    content: oneOff ? "" : candidate.content,
     scope: candidate.scope,
     liveRoot: ctx.liveRoot,
     scopeMemories: scopeMems,
@@ -661,7 +673,7 @@ export async function runWriteGate(
   // inferred write may not bury what the user stated.
   const statedCandidate = candidate.tags?.includes(USER_STATED_TAG) === true;
   const guidedCandidate = candidate.tags?.includes(USER_GUIDED_TAG) === true;
-  const delta = deltaTokens(candidate, g1.drift);
+  const delta = oneOff ? [] : deltaTokens(candidate, g1.drift);
   const stale: StaleRef[] = [];
   for (const m of scopeMems) {
     const s = await staleRefFor(m, ctx.liveRoot, tree);
@@ -827,8 +839,8 @@ export async function runWriteGate(
   const conflictProne =
     candidate.type === "decision" || candidate.type === "preference";
   const active = scopeMems.filter((m) => !m.superseded_by);
-  // Exact duplicates are detected against the full scope (a drift-superseded
-  // twin still collapses), but overlap/merge only considers live entries.
+  // Exact matching also sees drift-retired rows, but only a live match
+  // can absorb a duplicate. Overlap/merge only considers live entries.
   // A partial copy with identical prose is neither a completed repair nor
   // a competing rewording. Keep it visible to all other gate checks.
   const comparable = (m: Memory) =>
@@ -870,6 +882,20 @@ export async function runWriteGate(
       (m) => (m.repo ?? "global") === destination && exactPred(m),
     );
     if (own) exact = own;
+  }
+  // An exact restatement of a checked row must keep its own certificate.
+  // An earlier twin in the same destination may be retired or unchecked.
+  if (ctx.supersedesTs && exact && exact.ts !== ctx.supersedesTs) {
+    const named = exactPoll.find(
+      (m) =>
+        m.ts === ctx.supersedesTs &&
+        !m.superseded_by &&
+        // Viewer restore retains the certificate but omits the display tag.
+        (m.verify !== undefined || m.tags?.includes(CODE_CHECKED_TAG)) &&
+        (m.repo ?? "global") === destination &&
+        exactPred(m),
+    );
+    if (named) exact = named;
   }
   // Same-type live rows that could compete with the incoming statement; the
   // row an update replaces is never a contender.
@@ -1134,7 +1160,7 @@ export async function runWriteGate(
     blockReason = "conflicts_with_canonical";
     blockFlags = [
       `canonical=${canon.entry.value}`,
-      `incoming=${canon.conflictingValue ?? "?"}`,
+      ...(oneOff ? [] : [`incoming=${canon.conflictingValue ?? "?"}`]),
     ];
   } else if (overlapMatch) {
     blockReason = "superseded_overlap";
@@ -1249,7 +1275,11 @@ export async function runWriteGate(
       typeof ctx.sessionID === "string" && ctx.sessionID !== "?"
         ? ctx.sessionID
         : undefined;
-    if (!laneSid || !ctx.sessionFacts) {
+    if (
+      !laneSid ||
+      !ctx.sessionFacts ||
+      ctx.sessionFacts.current?.() === false
+    ) {
       return refuse(
         "session_lane_unavailable",
         [],
@@ -1258,14 +1288,21 @@ export async function runWriteGate(
           "durably.",
       );
     }
-    // The fact dies; its recording does not. This line is the durable half:
-    // the incoming text, addressed by nothing, visible to memory_evidence.
+    // Explicit saves promise a transcript in evidence. Automatic capture
+    // must not copy the user's temporary instruction into that log.
+    const automatic = ctx.automaticSessionFact;
+    if (automatic && isQuarantined(candidate))
+      return refuse(
+        "session_quarantined",
+        [],
+        "Quarantined text cannot enter session context.",
+      );
     await rec("session_scoped", {
       gate: 4,
       scope: candidate.scope,
       type: candidate.type,
       ch,
-      content: flattenMemoryText(candidate.content),
+      content: automatic ? undefined : flattenMemoryText(candidate.content),
       chain,
     });
     ctx.sessionFacts.addSessionFact(laneSid, candidate.content);
@@ -1311,8 +1348,11 @@ export async function runWriteGate(
     candidate.repo === undefined && writeAt.ok
       ? { repo: writeAt.scope?.key ?? "global", repoPath: writeAt.scope?.path }
       : {};
+  const tags = ctx.dropCodeCheckOnAppend
+    ? candidate.tags?.filter((tag) => tag !== CODE_CHECKED_TAG)
+    : candidate.tags;
   const { ts, line } = await appendMemory(
-    { ...candidate, ...owner, sessionID: ctx.sessionID },
+    { ...candidate, ...owner, tags, sessionID: ctx.sessionID },
     { receipt: true },
   );
   // remember who made this row, so the writing session is not billed a

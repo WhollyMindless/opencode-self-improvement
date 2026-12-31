@@ -108,7 +108,7 @@ thresholds stay out of `bun test` and the merge gate.
 Run the tests with Git for Windows' `usr\bin` on PATH so the certificate
 scripts can use `sh`, `env`, `grep`, `sleep` and `touch`. The symlink swapper
 also needs `ln` and `rm`. For a default installation, use this in the
-current PowerShell session.
+current PowerShell window.
 
 ```powershell
 $env:PATH = "C:\Program Files\Git\usr\bin;$env:PATH"

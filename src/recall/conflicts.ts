@@ -3,7 +3,7 @@
 // At render time the plugin reads the code —
 // bounded, deterministic, NO model call — and a collision renders ONE flagged
 // CONFLICT line whose Action is fixed by the class: behavior class trusts the
-// code, spec class fixes it. Measured twice: a wrong
+// code, an uncontested spec fixes it. Measured twice: a wrong
 // guided row made the agent rewrite a correct constant (raw row) and the
 // framing-only fix stayed a coin flip (2 harms in 5). The class rule held 6/6.
 import {
@@ -19,6 +19,9 @@ import { createRequire } from "node:module";
 import { extname, join, relative } from "node:path";
 import type { Expression } from "@babel/types";
 import { type Memory } from "../store/model/memory.ts";
+import { claimKey, numeric } from "../core/claim-key.ts";
+import { CODE_CHECKED_TAG } from "../core/tags.ts";
+import { updatedSpecs } from "./updated-specs.ts";
 
 export interface CodeFact {
   /** Repo-relative path where the declaration was read. */
@@ -203,6 +206,84 @@ export function findConstant(
   return fact;
 }
 
+function statedValue(claim: string): string | undefined {
+  let stated = claim.trim();
+  if (stated.startsWith('"') || stated.startsWith("'")) {
+    const decoded = literalValue(sourceParser().parseExpression(stated));
+    if (typeof decoded !== "string") return undefined;
+    stated = decoded;
+  }
+  return stated;
+}
+
+// Compare specifications across the full active, visible snapshot, even when
+// a channel will only show a subset. The result carries no sibling prose.
+export function disputedSpecRefs(
+  rows: readonly Memory[],
+  repoDir?: string,
+  store: readonly Memory[] = rows,
+): Set<string> {
+  const disputed = new Set<string>();
+  if (!repoDir) return disputed;
+  const specs = new Map<string, Memory[]>();
+  for (const m of rows) {
+    if (m.klass !== "spec" || !m.ref) continue;
+    const group = specs.get(m.ref);
+    if (group) group.push(m);
+    else specs.set(m.ref, [m]);
+  }
+  if (!specs.size) return disputed;
+  const updates = updatedSpecs(rows, store);
+  for (const [ref, group] of specs) {
+    const previous = updates.get(ref);
+    if (group.length < 2 && !previous) continue;
+    const fact = findConstant(repoDir, ref);
+    if (!fact) continue;
+    // History can veto an edit, never create one. If every live requirement
+    // agrees with the code there is no stale instruction to suppress.
+    if (
+      previous &&
+      group.some((m) => !m.claim || valuesAgree(m.claim, fact.value) !== true)
+    )
+      group.push(...previous);
+    if (group.length < 2) continue;
+    // Version strings such as "1.10" and "1.1" can name distinct releases.
+    const stringLiteral = /^["']/.test(fact.value);
+    let first: string | undefined;
+    for (const m of group) {
+      let value: string | undefined;
+      try {
+        const stated = m.claim ? statedValue(m.claim) : undefined;
+        if (stated !== undefined) value = claimKey(stated, stringLiteral);
+      } catch {
+        // A malformed or missing competing claim cannot authorize an edit.
+      }
+      if (value === undefined || (first !== undefined && first !== value)) {
+        disputed.add(ref);
+        break;
+      }
+      first = value;
+    }
+  }
+  return disputed;
+}
+
+export function isDisputedSpec(m: Memory, refs: ReadonlySet<string>): boolean {
+  return m.klass === "spec" && !!m.ref && refs.has(m.ref);
+}
+
+export function clarifySpec(m: Memory, refs: ReadonlySet<string>): Memory {
+  if (!isDisputedSpec(m, refs)) return m;
+  // A quote alone could still direct the old edit. Only the render changes.
+  return {
+    ...m,
+    original: undefined,
+    verify: undefined,
+    tags: m.tags?.filter((tag) => tag !== CODE_CHECKED_TAG),
+    content: `CONFLICT (${m.ref}). Multiple user specifications may conflict. Action: ask the user which value applies before recommending a value or editing ${m.ref}. Do not choose a value until confirmed.`,
+  };
+}
+
 /**
  * Numeric-aware agreement: "$50.00" == "50", "0.0825" == "0.0825", and a
  * percent claim matches the fraction it names ("8.25%" == "0.0825"). String
@@ -213,27 +294,8 @@ export function valuesAgree(claim: string, code: string): boolean | undefined {
   try {
     const observed = literalValue(sourceParser().parseExpression(code));
     if (observed === undefined) return undefined;
-    let stated = claim.trim();
-    if (stated.startsWith('"') || stated.startsWith("'")) {
-      const decoded = literalValue(sourceParser().parseExpression(stated));
-      if (typeof decoded !== "string") return undefined;
-      stated = decoded;
-    }
-    const numeric = (s: string): number | undefined => {
-      if (
-        !/^[+-]?\$?(?:(?:\d+|\d{1,3}(?:,\d{3})+)(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?%?$/i.test(
-          s,
-        )
-      )
-        return undefined;
-      const [mantissa, exponent = "0"] = s.replace(/[$,%]/g, "").split(/e/i);
-      // Shift before converting: dividing an already-rounded float (8.2/100)
-      // invents a mismatch with the literal 0.082.
-      const n = Number(
-        `${mantissa}e${Number(exponent) - (s.endsWith("%") ? 2 : 0)}`,
-      );
-      return Number.isFinite(n) ? n : undefined;
-    };
+    const stated = statedValue(claim);
+    if (stated === undefined) return undefined;
     const value = numeric(stated);
     if (typeof observed === "number")
       return value === undefined ? undefined : value === observed;
@@ -252,7 +314,7 @@ export function valuesAgree(claim: string, code: string): boolean | undefined {
   }
 }
 
-/** The one flagged object: both facts, the provenance, the FIXED verdict. */
+/** The single-claim verdict: both facts, the provenance, the FIXED verdict. */
 export function conflictLine(m: Memory, fact: CodeFact): string {
   return (
     `CONFLICT (${m.ref}). Memory: ${m.claim} — user-stated, never verified. ` +
