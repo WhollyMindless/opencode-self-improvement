@@ -176,4 +176,10 @@ Without a CLI the test checks only the documented command and package name.
 ## The published surface is `package.json`
 
 `exports` is the only import surface other code can reach (`.` → `index.ts`,
-`./host` and `./status` → the public entry points, `./tui` → `tui.ts`); `files` is the packaging list. `files` covers `src/`, so anything reachable from an `exports` target ships, but a new top-level file or directory — or anything the plugin reads at runtime outside those paths — must be added to `files` or it works from the checkout and vanishes from the npm artifact. The packed-artifact load in `e2e/` turns that miss red.
+`./host` and `./status` → the public entry points, `./tui` → `tui.ts`).
+`files` includes `src/` and lists each generated Node entry and shared chunk
+under `dist/`. Keep `exports`, `prepack` and `files` in sync when changing that
+layout. The generated files sit two levels below the package root so command
+and version lookups relative to `import.meta.url` work in both runtimes.
+Include any new runtime assets in `files` and run `bun run test:adapter-package`
+to check both packers.
