@@ -67,8 +67,6 @@ export const register: ToolRegister = (editor, deps) => {
           results = results.filter((m) => m.scope.includes(args.scope!));
         if (args.type) results = results.filter((m) => m.type === args.type);
         const filePriority = new Map<Memory, number>();
-        const displaced = new Map<number, number>();
-        const corrections: number[] = [];
         if (args.query) {
           const gate = gateEnabled();
           const files = fileQuery(args.query, results);
@@ -110,20 +108,7 @@ export const register: ToolRegister = (editor, deps) => {
                   admitsRow(x.m, concepts)),
             );
           hits.sort(matchOrder(files, hits));
-          if (allowFile)
-            preferExactNames(hits, fileContext(args.query).long, displaced);
-          const bareNames = new Set<string>();
-          const exactBare = bare && hits[0]?.rank === 4;
-          for (const hit of hits)
-            if (hit.exactName)
-              for (const name of hit.names) bareNames.add(name);
-          if (exactBare || bareNames.size)
-            for (const [i, hit] of hits.entries())
-              if (
-                hit.absolute &&
-                (exactBare || hit.names.some((name) => bareNames.has(name)))
-              )
-                corrections.push(i);
+          if (allowFile) preferExactNames(hits, fileContext(args.query).long);
           results = hits.map((x) => x.m);
         }
         // the default window was 20. A live audit joined 1,090 recall
@@ -152,8 +137,6 @@ export const register: ToolRegister = (editor, deps) => {
               dedupeAt,
               undefined,
               filePriority,
-              displaced,
-              corrections,
             )
           : { rows: results.slice(-limit), groups: [] };
         const limited = grouped.rows;

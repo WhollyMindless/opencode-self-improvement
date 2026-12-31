@@ -43,7 +43,8 @@ export function fileQuery(query: string, rows: readonly Memory[]) {
   if (literal.has(whole)) {
     add(whole, trimmed);
   } else {
-    for (const [match, , quoted] of trimmed.matchAll(PATH)) {
+    for (const part of trimmed.matchAll(PATH)) {
+      const [match, , quoted] = part;
       const raw = quoted ?? match;
       // Quotes also wrap commands. Keep a spaced path intact only when
       // the stored key agrees across a complete directory boundary.
@@ -61,7 +62,10 @@ export function fileQuery(query: string, rows: readonly Memory[]) {
           : (raw.match(REFERENCE) ?? []);
       for (const token of tokens) {
         let path = normalize(token);
-        const sole = match === trimmed && tokens.length === 1;
+        const sole =
+          tokens.length === 1 &&
+          part.index === 0 &&
+          /^[?!,;:]*$/.test(trimmed.slice(match.length));
         if (
           !sole &&
           !/[\\/]/.test(token) &&
@@ -144,12 +148,13 @@ export function preferExactNames<
     absolute: boolean;
     score: number;
   },
->(
-  ranked: T[],
-  longQuery: (token: string) => boolean,
-  displaced?: Map<number, number>,
-) {
-  if (!ranked.some((hit) => hit.exactName)) return;
+>(ranked: T[], longQuery: (token: string) => boolean) {
+  const literalScores = new Map<string, number>();
+  for (const hit of ranked)
+    if (hit.exactName)
+      for (const name of hit.names)
+        if (!literalScores.has(name)) literalScores.set(name, hit.score);
+  if (!literalScores.size) return;
   // A row naming two files connects their competing slots. Partition each
   // connected set once, so neither file order nor a second swap loses a hit.
   const owner = new Map<string, number>();
@@ -164,10 +169,12 @@ export function preferExactNames<
   }
   const eligible: number[] = [];
   for (const [i, hit] of ranked.entries()) {
-    // Without the checkout root, an absolute key might be the exact file.
-    if (hit.rank !== 1 || hit.absolute) continue;
+    if (hit.rank !== 1) continue;
     eligible.push(i);
     for (const name of hit.names) {
+      // An absolute key can be the literal file under a checkout root.
+      // Preserve a stronger prose match, but let the literal win a tie.
+      if (hit.absolute && hit.score > (literalScores.get(name) ?? -1)) continue;
       // In prose only break ties. In short lookups prefer the literal name.
       const key = longQuery(name) ? `${hit.score}:${name}` : `*:${name}`;
       const first = owner.get(key);
@@ -189,9 +196,8 @@ export function preferExactNames<
     const matches = slots.map((i) => ranked[i]);
     let next = 0;
     for (const exact of [true, false])
-      for (const [j, hit] of matches.entries()) {
+      for (const hit of matches) {
         if (hit.exactName !== exact) continue;
-        if (next > j) displaced?.set(slots[j], slots[next]);
         ranked[slots[next++]] = hit;
       }
   }

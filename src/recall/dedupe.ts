@@ -235,14 +235,12 @@ export function dedupeWindowGrouped(
   threshold: number,
   groupAdditions: boolean = ambiguousEnabled(),
   filePriority?: ReadonlyMap<Memory, number>,
-  displaced?: ReadonlyMap<number, number>,
-  corrections: readonly number[] = [],
 ): GroupedWindow {
   if (threshold <= 0 || ranked.length <= 1)
     return { rows: ranked.slice(0, limit), groups: [] };
   // Token sets are built lazily and cached per index. Eager tokenization costs
   // 1.7ms/12.5ms/96.4ms at 200/2k/10k candidates on every query recall.
-  // Lazy cost is window-sized.
+  // Prose-only lookups stop at the window. File hits can require a lookahead.
   const tokenCache = new Map<number, Set<string>>();
   const tokensOf = (i: number): Set<string> => {
     let t = tokenCache.get(i);
@@ -270,27 +268,30 @@ export function dedupeWindowGrouped(
   };
   const kept: number[] = [];
   let next = 0;
-  let checked = 0;
   let correction = 0;
   while (next < ranked.length) {
-    // A filename promotion can push a newer correction past the cut.
-    // Revisit only displaced slots from the prefix we actually consumed.
-    // If a correction frees a slot, resume filling at the original cut.
+    // File priority can move a correction past the cut even when the newer
+    // row only mentions the file in prose. Look ahead for winning copies,
+    // retaining the original cursor to refill a slot if two copies collapse.
     const full = kept.length >= limit;
     let i = next;
     if (full) {
-      // A bare name can also sort ahead of an absolute correction without
-      // a slot exchange. Check those candidates even at a one-row limit.
-      let moved: number | undefined;
-      if (displaced?.size && checked < next) moved = displaced.get(checked++);
-      else if (correction < corrections.length)
-        moved = corrections[correction++];
-      else break;
-      if (moved === undefined || moved < next) continue;
-      i = moved;
+      i = Math.max(next, correction);
+      if (i >= ranked.length || !filePriority?.size) break;
+      if (!correction && !kept.some((k) => filePriority.has(ranked[k]!))) break;
+      correction = i + 1;
+      const candidate = ranked[i]!;
+      if (
+        !kept.some(
+          (k) =>
+            ranked[k]!.scope === candidate.scope &&
+            compare(candidate, ranked[k]!) > 0,
+        )
+      )
+        continue;
     } else {
       next++;
-      if ((checked || correction) && kept.includes(i)) continue;
+      if (correction && kept.includes(i)) continue;
     }
     if (tokensOf(i).size < MIN_CONTENT) {
       if (!full) kept.push(i);

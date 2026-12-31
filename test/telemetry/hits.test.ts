@@ -226,6 +226,16 @@ describe("the ledger line", () => {
     },
   );
 
+  test("a directory fragment in a spaced path is not a second filename", () => {
+    const m = { ...row("a"), files: ["src/pricing.ts", "alice"] };
+    const terms = sharedTerms("C:/Users/Alice Smith/repo/src/pricing.ts", m);
+    expect(terms).toContain("pricing.ts");
+    expect(terms).not.toContain("alice");
+    expect(
+      sharedTerms("TCP / UDP timeout", { ...m, content: "TCP UDP timeout" }),
+    ).toContain("timeout");
+  });
+
   test("terms can only ever be words the row itself contains", () => {
     // The privacy guarantee: the ledger stores no prompt text. What it
     // stores is the INTERSECTION of query words and the row's own vocabulary,

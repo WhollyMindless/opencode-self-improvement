@@ -273,15 +273,13 @@ describe("file-keyed surfacing", () => {
       score: 0,
       ...fileMatch(query, m.files),
     }));
-    const displaced = new Map<number, number>();
-    preferExactNames(hits, () => false, displaced);
+    preferExactNames(hits, () => false);
     expect(hits.map((hit) => hit.m)).toEqual([
       rows[3],
       rows[1],
       rows[2],
       rows[0],
     ]);
-    expect(displaced).toEqual(new Map([[0, 3]]));
   });
 
   test("strong prose on a nested file survives five weaker same-name hits", () => {
@@ -449,6 +447,7 @@ describe("file-keyed surfacing", () => {
       ["src/pricing.ts...", "src/pricing.ts"],
       ["src/recall/", "src/recall"],
       ["read ./Dockerfile", "Dockerfile"],
+      ["README?", "README"],
       ["C:\\\\repo\\\\src\\\\pricing.ts", "C:/repo/src/pricing.ts"],
       ["file:///C:/repo/src/pricing.ts", "C:/repo/src/pricing.ts"],
       ["app/(group)/page.tsx", "app/(group)/page.tsx"],

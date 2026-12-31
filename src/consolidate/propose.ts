@@ -36,7 +36,7 @@ import type { UseSignal } from "../telemetry/ledger.ts";
 import { cmpTs } from "../core/cmp-ts.ts";
 import { formatMemory } from "../inject/format.ts";
 import { fileMatch, fileQuery } from "../recall/file-match.ts";
-import { scoreMemories, words } from "../recall/score.ts";
+import { QUERY_STOPWORDS, scoreMemories, words } from "../recall/score.ts";
 import { recallHaystack } from "../recall/gate.ts";
 import {
   classifyPair,
@@ -63,6 +63,8 @@ export function sameConsolidationScope(a: Memory, b: Memory): boolean {
 }
 
 export interface ReadSet {
+  /** A rooted path may have hidden additional prose on the same line. */
+  redacted?: boolean;
   /** Explicit recall requires a whole path match for a file lookup. */
   explicit?: boolean;
   /** The terms a real read used, exactly as the ledger recorded them. */
@@ -290,6 +292,28 @@ export function absorbAliases(survivor: Memory, loser: Memory): Memory {
   };
 }
 
+// A pooled read cannot identify which alias matched. If even the prose
+// evidence was abbreviated, protect the distinctive words absorbAliases
+// would otherwise have carried into the keyword budget.
+export function losesReadEvidence(
+  loser: Memory,
+  merged: Memory,
+  reads: ReadSet[],
+): boolean {
+  const credited = reads.filter((r) => r.rows.includes(loser.ts));
+  if (!credited.length) return false;
+  if (
+    loser.files?.some((key) => !merged.files?.includes(key)) ||
+    loser.kw?.some((kw) => !merged.kw?.includes(kw))
+  )
+    return true;
+  if (!credited.some((r) => r.redacted || !r.terms.length)) return false;
+  const kept = new Set(words([merged.content, ...(merged.kw ?? [])].join(" ")));
+  return words(loser.content).some(
+    (term) => !QUERY_STOPWORDS.has(term) && !kept.has(term),
+  );
+}
+
 /** Bind one resolve command to the retrieval state that its step would publish. */
 export function consolidationStepKey(merged: Memory, loser: Memory): string {
   const seats = [merged, loser].map((m) => [
@@ -404,17 +428,8 @@ export function proposeCluster(
   const bytesAfter = formatMemory(merged).length;
 
   const reasons: string[] = [];
-  // Read evidence is pooled and may contain only a basename (or no terms).
-  // A sibling file can therefore pass replay even when the actual key is lost.
-  // For explicit searches even a keyword may be hidden by path redaction.
-  const losesAlias = losers.some((m) => {
-    const file = m.files?.some((key) => !merged.files?.includes(key));
-    const keyword = m.kw?.some((kw) => !merged.kw?.includes(kw));
-    if (!file && !keyword) return false;
-    return allReads.some((r) => (file || r.explicit) && r.rows.includes(m.ts));
-  });
-  if (losesAlias)
-    reasons.push("alias budget would drop a protected file key or keyword");
+  if (losers.some((m) => losesReadEvidence(m, merged, allReads)))
+    reasons.push("alias budget would drop protected read evidence");
   if (!reads.length)
     reasons.push(
       "unmeasured: the ledger has no read for any member of this cluster",

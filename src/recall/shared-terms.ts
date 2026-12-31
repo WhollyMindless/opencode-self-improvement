@@ -6,18 +6,44 @@ import { QUERY_STOPWORDS, haystack, words } from "./score.ts";
 // A checkout path can contain spaces. Withhold the rest of that line from
 // prose evidence on *every* credited row, even one matching only a suffix.
 const ROOTED =
-  /(?:[a-z]:[\\/]|(?<![\p{L}\p{N}_.\])-])(?:~\w*|\.\.)?[\\/]|(?:\$[^\s$%\\/]+|%[^%\r\n\\/]+%)[\\/]).*/giu;
+  /(?:[a-z]:[\\/]|(?<![\p{L}\p{N}_.\])-])(?:~\w*|\.\.)?[\\/](?=\S)|(?:\$[^\s$%\\/]+|%[^%\r\n\\/]+%)[\\/]).*/giu;
 
-export function sharedTerms(query: string, m: Memory, cap = 8): string[] {
-  if (cap <= 0) return [];
+export function readEvidence(query: string, rows: Memory[]) {
   const prose = query.replace(ROOTED, " ");
+  const terms = new Set<string>();
+  for (const m of rows)
+    for (const t of sharedTerms(query, m, 8, prose)) terms.add(t);
+  // A direct lookup is covered by retaining the exact file key. Otherwise
+  // redaction can also hide a prose match, even on a nonempty receipt.
+  const redacted =
+    prose !== query && !rows.every((m) => m.files?.includes(query.trim()));
+  return { terms: [...terms], redacted };
+}
+
+export function sharedTerms(
+  query: string,
+  m: Memory,
+  cap = 8,
+  prose = query.replace(ROOTED, " "),
+): string[] {
+  if (cap <= 0) return [];
   const shared = new Set<string>();
   if (prose !== query && m.files?.length) {
     // Only a matched filename may contribute evidence from the hidden text.
     const lookup = fileQuery(query, [m]);
+    const lastSeparator = Math.max(
+      query.lastIndexOf("/"),
+      query.lastIndexOf("\\"),
+    );
     for (const key of m.files) {
       const { token } = fileMatch(lookup, [key]);
-      if (!/[\\/]/.test(token)) continue;
+      // A space in a directory can split the lookup into several tokens.
+      // Only the token spanning the final separator can name the file.
+      if (
+        !/[\\/]/.test(token) ||
+        query.lastIndexOf(token) + token.length <= lastSeparator
+      )
+        continue;
       for (const term of words(key.split(/[\\/]/).at(-1) ?? ""))
         if (!QUERY_STOPWORDS.has(term)) shared.add(term);
     }

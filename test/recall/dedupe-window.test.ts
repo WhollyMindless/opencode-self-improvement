@@ -347,8 +347,7 @@ describe("dedupeWindowGrouped", () => {
       2,
       DEFAULT_THRESHOLD,
       true,
-      undefined,
-      new Map([[0, 3]]),
+      new Map([[base, 3]]),
     );
     expect(out.rows).toEqual([correction, other]);
     expect(out.groups).toEqual([]);

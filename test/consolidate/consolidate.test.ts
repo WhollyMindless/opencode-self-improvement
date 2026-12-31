@@ -230,25 +230,33 @@ describe("the acceptance rule: reads must survive", () => {
     expect(plan.reasons.join(" ")).toContain("alias budget");
   });
 
-  test("an abbreviated route read still protects the credited keywords", () => {
-    const a = mem({ content: A, kw: ["users", "throttle"] });
-    const terms = sharedTerms("the /users throttle", a);
-    expect(terms).toEqual([]);
-    for (const slots of [6, 8]) {
-      const b = mem({
-        content: B,
-        kw: Array.from({ length: slots }, (_, i) => "keyword" + i),
-      });
-      const use = new Map([[b.ts, { count: 1, last: b.ts, terms: [] }]]);
-      const store = [a, b];
-      const plan = proposeCluster(store, store, use, [
-        { terms: ["flimflam"], rows: [b.ts] },
-        { terms, rows: [a.ts], explicit: true },
-      ]);
-      expect(plan.accepted).toBe(slots === 6);
-      if (plan.accepted) expect(plan.merged.kw?.slice(-2)).toEqual(a.kw);
-    }
-  });
+  test.each([true, false])(
+    "a redacted read protects keywords and prose (explicit=%s)",
+    (explicit) => {
+      for (const a of [
+        mem({ content: A, kw: ["users", "throttle"] }),
+        mem({ content: A + " users throttle" }),
+      ]) {
+        const terms = sharedTerms("the /users throttle", a);
+        expect(terms).toEqual([]);
+        for (const slots of [6, 8]) {
+          const b = mem({
+            content: A + " hematite",
+            kw: Array.from({ length: slots }, (_, i) => "keyword" + i),
+          });
+          const use = new Map([[b.ts, { count: 1, last: b.ts, terms: [] }]]);
+          const store = [a, b];
+          const plan = proposeCluster(store, store, use, [
+            { terms: ["flimflam"], rows: [b.ts] },
+            { terms, rows: [a.ts], explicit },
+          ]);
+          expect(plan.accepted).toBe(slots === 6);
+          if (plan.accepted)
+            expect(plan.merged.kw?.slice(-2)).toEqual(["users", "throttle"]);
+        }
+      }
+    },
+  );
 
   test("an UNMEASURED cluster is never proposed — no reads, no merge", () => {
     const a = mem({ content: A });

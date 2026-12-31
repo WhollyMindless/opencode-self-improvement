@@ -101,6 +101,33 @@ test("a correction can use an absolute path or just mention the file in prose", 
   }
 });
 
+test("a qualified file hit cannot hide a newer prose correction at limit one", async () => {
+  const stem =
+    "database migration timeout retry uses advisory locks during overnight maintenance";
+  const rows = [
+    { files: ["src/index.ts"], content: stem + " use src/index.ts" },
+    { content: stem + " fix src/index.ts" },
+  ];
+  for (const limit of [1, 5]) {
+    const found = await recallRows(rows, "fix src/index.ts", true, limit);
+    expect(found).toContain("fix src/index.ts");
+    expect(found).not.toContain("use src/index.ts");
+  }
+});
+
+test("five absolute suffixes cannot crowd a literal filename out of the window", async () => {
+  const rows = ["server", "email", "notify", "manage", "data"].map((dir) => ({
+    files: ["C:/repo/apps/" + dir + "/index.ts"],
+    content: "decoy " + dir,
+  }));
+  expect(
+    await recallRows(
+      [...rows, { files: ["index.ts"], content }],
+      "fix index.ts",
+    ),
+  ).toContain(content);
+});
+
 test("quotes, mentions and short prompts keep the exact file in the default window", async () => {
   const rows = ["server", "email", "notify", "manage", "data"].map((dir) => ({
     files: [`apps/${dir}/index.ts`],
