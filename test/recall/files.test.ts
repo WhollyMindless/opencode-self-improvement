@@ -23,6 +23,7 @@ import {
   fileQuery,
   preferExactNames,
 } from "../../src/recall/file-match.ts";
+import { argText } from "../../src/recall/relevant.ts";
 import { scoreMemories } from "../../src/recall/score.ts";
 import { appendMemory } from "../../src/store/files/append.ts";
 import { loadAll } from "../../src/store/files/load.ts";
@@ -191,6 +192,17 @@ describe("file-keyed surfacing", () => {
   test("pull scoring reaches a bare basename from a longer path", () => {
     const row = fileRow(["pricing.ts"]);
     expect(scoreMemories("/repo/src/pricing.ts", [row], 1)).toEqual([row]);
+  });
+
+  test.each([
+    "C:\\Users\\Alice Smith\\repo\\src\\pricing.ts",
+    "C:\\Users\\Alice\\Work Projects\\repo\\src\\pricing.ts",
+    "C:\\Users\\Alice\\OneDrive - Company\\repo\\src\\pricing.ts",
+  ])("a Windows read keeps the entire file argument %s", (filePath) => {
+    for (const key of ["src/pricing.ts", "pricing.ts"]) {
+      const row = fileRow([key]);
+      expect(scoreMemories(argText({ filePath }), [row], 3)).toEqual([row]);
+    }
   });
 
   test("path evidence counts once and leaves dotted prose available", () => {

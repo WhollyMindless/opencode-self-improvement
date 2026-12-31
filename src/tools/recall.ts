@@ -5,6 +5,7 @@ import { ambiguousLine } from "../recall/ambiguous.ts";
 import { isDisputedSpec } from "../recall/conflicts.ts";
 import { dedupeThreshold, dedupeWindowGrouped } from "../recall/dedupe.ts";
 import {
+  copyPriority,
   fileMatch,
   fileQuery,
   matchOrder,
@@ -79,13 +80,10 @@ export const register: ToolRegister = (editor, deps) => {
           const aliases = exactAliasMatches(args.query, concepts, results);
           const hits = results
             .map((m) => {
-              const { rank, names, exactName, absolute } = allowFile
-                ? fileMatch(files, m.files)
-                : { rank: 0, names: [], exactName: false, absolute: false };
-              // A bare query can't distinguish a root file from its absolute
-              // path. Let recency decide near-copy clashes for that pair.
+              const hit = fileMatch(files, allowFile ? m.files : undefined);
+              const { rank, names, exactName, absolute } = hit;
               if (rank)
-                filePriority.set(m, bare && rank === 1 && absolute ? 4 : rank);
+                filePriority.set(m, copyPriority(hit, m.content, !!bare));
               return {
                 m,
                 rank,

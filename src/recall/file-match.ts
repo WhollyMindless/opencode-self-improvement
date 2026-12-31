@@ -40,7 +40,13 @@ export function fileQuery(query: string, rows: readonly Memory[]) {
   }
   // Keep stored keys intact before interpreting quotes as shell commands,
   // parentheses as diagnostics, or a leading @ as a file mention.
-  if (literal.has(whole)) {
+  // Read tools pass a single unquoted Windows path. A known suffix lets
+  // us keep spaced directories with the path instead of scoring them as prose.
+  const windowsPath =
+    /^(?:[a-z]:[\\/]|\\\\)[^:*\r\n"<>|?]+$/i.test(trimmed) &&
+    /\s/.test(trimmed) &&
+    [...literal].some((key) => whole.endsWith("/" + key));
+  if (literal.has(whole) || windowsPath) {
     add(whole, trimmed);
   } else {
     for (const part of trimmed.matchAll(PATH)) {
@@ -136,6 +142,22 @@ export function fileMatch(
     }
   }
   return { rank, token, tokens, names, multiple, exactName, absolute };
+}
+
+// A basename alone is ambiguous, but a correction can identify the full
+// queried path in its text. Compare complete tokens so a sibling won't count.
+export function copyPriority(
+  hit: ReturnType<typeof fileMatch>,
+  content: string,
+  bare: boolean,
+) {
+  if (hit.rank !== 1) return hit.rank;
+  if (bare && hit.absolute) return 4;
+  const qualified = hit.tokens.filter((t) => /[\\/]/.test(t)).map(normalize);
+  if (qualified.length)
+    for (const [part] of content.matchAll(REFERENCE))
+      if (qualified.includes(normalize(part))) return 3;
+  return 1;
 }
 
 // Only exchange slots for the same filename. A global boost would move

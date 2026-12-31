@@ -101,19 +101,53 @@ test("a correction can use an absolute path or just mention the file in prose", 
   }
 });
 
-test("a qualified file hit cannot hide a newer prose correction at limit one", async () => {
-  const stem =
-    "database migration timeout retry uses advisory locks during overnight maintenance";
-  const rows = [
-    { files: ["src/index.ts"], content: stem + " use src/index.ts" },
-    { content: stem + " fix src/index.ts" },
-  ];
-  for (const limit of [1, 5]) {
-    const found = await recallRows(rows, "fix src/index.ts", true, limit);
-    expect(found).toContain("fix src/index.ts");
-    expect(found).not.toContain("use src/index.ts");
-  }
-});
+test.each([undefined, "index.ts"])(
+  "a qualified hit cannot hide a correction naming that path in prose (key %s)",
+  async (key) => {
+    const stem =
+      "database migration timeout retry uses advisory locks during overnight maintenance";
+    const rows = [
+      { files: ["src/index.ts"], content: stem + " use src/index.ts" },
+      { files: key ? [key] : undefined, content: stem + " fix src/index.ts" },
+    ];
+    for (const limit of [1, 5]) {
+      const found = await recallRows(rows, "fix src/index.ts", true, limit);
+      expect(found).toContain("fix src/index.ts");
+      expect(found).not.toContain("use src/index.ts");
+    }
+  },
+);
+
+test.each([
+  ["src/a/index.ts", "src/b/index.ts"],
+  ["index.ts", "src/other.ts"],
+])(
+  "a newer near-copy for another file cannot displace %s",
+  async (file, other) => {
+    const stem =
+      "database migration timeout retry uses advisory locks during overnight maintenance";
+    for (const limit of [1, 5]) {
+      const fillers = ["alpha", "bravo", "charlie", "delta"].slice(
+        0,
+        limit - 1,
+      );
+      const rows = [
+        { files: [file], content: stem + " port3000" },
+        ...fillers.map((word) => ({ content: "database retry " + word })),
+        { files: [other], content: stem + " port4000" },
+      ];
+      const found = await recallRows(
+        rows,
+        "database retry " + file,
+        true,
+        limit,
+      );
+      expect(found).toContain("port3000");
+      expect(found).not.toContain("port4000");
+      for (const word of fillers) expect(found).toContain(word);
+    }
+  },
+);
 
 test("five absolute suffixes cannot crowd a literal filename out of the window", async () => {
   const rows = ["server", "email", "notify", "manage", "data"].map((dir) => ({
@@ -293,19 +327,22 @@ test("a bare name in a long query cannot displace stronger nested prose", async 
   }
 });
 
-test("deduplication keeps an exact path over a newer basename copy", async () => {
-  const stem =
-    "database migration timeout retry uses advisory locks during overnight maintenance";
-  const result = await recallRows(
-    [
-      { files: ["apps/web/index.ts"], content: `${stem} primary` },
-      { files: ["index.ts"], content: `${stem} secondary` },
-    ],
-    "apps/web/index.ts",
-  );
-  expect(result).toContain("primary");
-  expect(result).not.toContain("secondary");
-});
+test.each(["", " mirror/apps/web/index.ts"])(
+  "a basename copy needs the complete requested path in prose to win (%s)",
+  async (suffix) => {
+    const stem =
+      "database migration timeout retry uses advisory locks during overnight maintenance";
+    const result = await recallRows(
+      [
+        { files: ["apps/web/index.ts"], content: `${stem} primary${suffix}` },
+        { files: ["index.ts"], content: `${stem} secondary${suffix}` },
+      ],
+      "apps/web/index.ts",
+    );
+    expect(result).toContain("primary");
+    expect(result).not.toContain("secondary");
+  },
+);
 
 test("a mixed prompt keeps the qualified copy when both names are exact", async () => {
   const stem =

@@ -209,7 +209,8 @@ export interface GroupedWindow {
 /**
  * Keep at most `limit` rows from `ranked`, in ranking order, skipping a row
  * when it is a near-copy (same scope, content-token Jaccard >= `threshold`) of
- * a row already kept. A specific path beats a basename fallback. Otherwise
+ * a row already kept. A matching file beats a different file, and a
+ * specific path beats an uncorroborated basename fallback. Otherwise
  * the newer snapshot wins, including corrections with no file key. Rows
  * under `MIN_CONTENT` content tokens, pairs that disagree on a negation word,
  * and pairs whose numeric literals differ are never suppressed. `threshold <= 0`
@@ -262,6 +263,10 @@ export function dedupeWindowGrouped(
   const compare = (a: Memory, b: Memory) => {
     const left = filePriority?.get(a);
     const right = filePriority?.get(b);
+    // An unkeyed correction may still apply. A row keyed only to another
+    // file cannot take the matching row's slot on recency alone.
+    if (left && !right && b.files?.length) return 1;
+    if (right && !left && a.files?.length) return -1;
     if (left && right && (left === 1 || right === 1) && left !== right)
       return left - right;
     return cmpTs(a.ts, b.ts);
