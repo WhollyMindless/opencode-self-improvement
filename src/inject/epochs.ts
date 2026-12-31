@@ -849,15 +849,15 @@ export function createInjectionEpochs({
           disputedRefs,
         );
         if (obsolete()) return;
-        const pivot = messageDelivery && prompt !== cached.prompt;
+        const changedPrompt = prompt !== cached.prompt;
         if (
           back.prefix === cached.prefix &&
           back.coreBlock === cached.coreBlock &&
-          (!pivot || foreignAdds.size === foreignPureAdds.size)
+          (!changedPrompt || foreignAdds.size === foreignPureAdds.size)
         ) {
           // Score a new topic without advancing the frontier's freeze line.
           // A retired row restored for comparison cannot become a new hit.
-          const next = pivot
+          const candidate = changedPrompt
             ? await buildMemorySection(
                 sid,
                 counterfactual.filter((row) => !sessionSuperseded.has(row.ts)),
@@ -866,6 +866,14 @@ export function createInjectionEpochs({
               )
             : back;
           if (obsolete()) return;
+          // System delivery changes the cached prefix. After an addition,
+          // keep it stable unless the new topic brings in a previously
+          // unshown row. Messages can always carry the current selection.
+          const pivot =
+            changedPrompt &&
+            (messageDelivery ||
+              candidate.rode.some((row) => !cached.ridingRows.has(row.ts)));
+          const next = pivot ? candidate : back;
           const moved = next.block !== cached.block;
           const selected = next.coreBlock !== cached.coreBlock;
           epoch.set(sid, {

@@ -177,6 +177,49 @@ export function runtimeHostContract(
     expect(unrelated).not.toInclude(GLOBAL);
   });
 
+  test.each(["manual", "automatic"])(
+    "%s save preserves recall of the next topic through system context",
+    async (mode) => {
+      const d = await seat("project", { autoCapture: mode === "automatic" });
+      await seed(d);
+      const sid = "reader";
+      const first = await d.request(sid, "azurite deployment stale manifest");
+      expect(first).toInclude(FACT);
+      expect(first).not.toInclude(GLOBAL);
+
+      await d.ground(sid);
+      const row = {
+        type: "learning",
+        scope: "quartz",
+        content:
+          "When quartz diagrams look blurry, regenerate the vector illustrations with the sapphire renderer before printing.",
+        status: "settled",
+      };
+      if (mode === "manual") {
+        expect(
+          (await d.invoke(sid, "memory_remember", row)).content,
+        ).toStartWith("Remembered:");
+      } else {
+        d.transcripts.set(sid, [
+          {
+            role: "user",
+            text: `Remember this verified procedure: ${row.content} The print preview confirmed that the illustrations stayed sharp at every resolution we tried.`,
+          },
+        ]);
+        d.generation.reply(JSON.stringify([row]));
+        await d.turnEnd(sid);
+      }
+      expect((await loadAll()).map((r) => r.content)).toContain(row.content);
+
+      const topic = "vermilion tooling expired cache";
+      const second = await d.request(sid, topic);
+      expect(second).toInclude(GLOBAL);
+      expect(second).not.toInclude(FACT);
+      expect(await d.request(sid, topic)).toBe(second);
+      expect(await d.request(sid, "azurite deployment")).toInclude(FACT);
+    },
+  );
+
   test("identity changes affect later calls without borrowing another project's rows", async () => {
     const d = await seat();
     await seed(d);

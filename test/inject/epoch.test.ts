@@ -1113,7 +1113,7 @@ describe("epoch freeze (cache-safe injection)", () => {
     expect(epochRecomputes(sid).map((e) => e.reason)).toEqual(["first"]);
   });
 
-  test("a topic change plus a self-authored write still costs nothing", async () => {
+  test("a prompt with no new match after an own write keeps the system bytes", async () => {
     seed("pattern", "build", "Run the build with make all from the repo root.");
     const loaded = await loadPlugin(liveRoot);
     const sid = "ses-pivot";
@@ -1130,10 +1130,7 @@ describe("epoch freeze (cache-safe injection)", () => {
       "build",
       "The build runs make release from the repo root.",
     );
-    // The user changes subject. The epoch deliberately does not re-score for a
-    // prompt alone, so the pivot must not be billed as a content change when a
-    // write finally forces the comparison — the counterfactual re-scores with
-    // the prompt the frozen bytes were produced from, not this one.
+    // The new topic matches no earlier row, so there is nothing to add.
     await loaded.sessionHooks["prompt"]!({
       sessionID: sid,
       prompt: { text: "why does the rate limiter reject batch calls" },
@@ -1305,7 +1302,35 @@ describe("epoch freeze (cache-safe injection)", () => {
     expect(after).not.toContain(approval);
   });
 
-  test("a foreign write does not turn a prompt change into a cache bust", async () => {
+  test("a new topic reveals an earlier match without admitting a sibling's addition", async () => {
+    const build = "Run the build with make all from the repo root.";
+    const deploy = "The helm deployment uses signed charts for staging.";
+    const sibling =
+      "Staging deployment requires approval from the release team.";
+    seed("pattern", "build", build, { ts: "2026-10-01T09:00:00.000Z" });
+    seed("pattern", "deploy", deploy, { ts: "2026-10-01T09:00:01.000Z" });
+    const loaded = await loadPlugin(liveRoot);
+    const sid = "ses-topic-with-sibling";
+    const first = await deliveredBlock(loaded, sid, "run the build with make");
+    expect(first).toContain(build);
+    expect(first).not.toContain(deploy);
+    await rememberAs("ses-sibling", "pattern", "deploy", sibling);
+
+    const topic = "helm deployment charts for staging";
+    const second = await deliveredBlock(loaded, sid, topic);
+    expect(second).toContain(deploy);
+    expect(second).not.toContain(build);
+    expect(second).not.toContain(sibling);
+    const system = await deliveredSystem(loaded, sid);
+    await deliveredBlock(loaded, sid, "signed charts for staging deployment");
+    expect(await deliveredSystem(loaded, sid)).toBe(system);
+    expect(epochRecomputes(sid).map((e) => e.reason)).toEqual([
+      "first",
+      "prompt_reveal",
+    ]);
+  });
+
+  test("a prompt with no new match after a foreign write keeps the system bytes", async () => {
     seed("pattern", "build", "Run the build with make all from the repo root.");
     const loaded = await loadPlugin(liveRoot);
     const sid = "ses-no-bust-pivot";
@@ -1314,6 +1339,7 @@ describe("epoch freeze (cache-safe injection)", () => {
       sid,
       "how do I run the build from the repo root",
     );
+    const system = await deliveredSystem(loaded, sid);
     await rememberAs(
       "ses-sibling",
       "pattern",
@@ -1324,11 +1350,7 @@ describe("epoch freeze (cache-safe injection)", () => {
       sessionID: sid,
       prompt: { text: "a completely different topic" },
     });
-    await deliveredContextBlock(loaded, sid);
-    // The epoch does not re-score for a prompt, and the foreign write is pulled,
-    // so together they cost no bust. This is the deliberate isolation tradeoff:
-    // a topic pivot is picked up by the next store change or by memory_recall,
-    // never by re-billing the prefix on a prompt alone.
+    expect(await deliveredSystem(loaded, sid)).toBe(system);
     expect(epochRecomputes(sid).map((e) => e.reason)).toEqual(["first"]);
   });
 
