@@ -220,7 +220,6 @@ export function copyPriorities(
     absolute: boolean;
     nested: boolean;
   }[],
-  agreesWithProse?: (m: Memory) => boolean,
 ) {
   const priorities = new Map<Memory, number>();
   if (!references.size) return priorities;
@@ -235,10 +234,6 @@ export function copyPriorities(
     if (strength < 3 && (qualified.length || !m.files?.length)) {
       const text = normalize(m.content);
       if (qualified.some((path) => mentionsPath(text, path))) strength = 3;
-      // A pathless copy with supporting query words can compete on recency.
-      // A conflicting key or a path in the text still needs a real match.
-      else if (!m.files?.length && !text.includes("/") && agreesWithProse?.(m))
-        strength = 3;
       else if (
         !m.files?.length &&
         names.some((path) => mentionsPath(text, path))
@@ -248,6 +243,29 @@ export function copyPriorities(
     if (strength) priorities.set(m, strength);
   }
   return priorities;
+}
+
+// Dotted tokens can be filenames or shared code terms. Exclude them
+// from prose evidence and reject a new name belonging to another file.
+export function correctionProse(
+  content: string,
+  original: string,
+  path: string,
+) {
+  if (/[\\/]/.test(content)) return;
+  if (!content.includes(".")) return content;
+  const requested = basename(path);
+  let shared: Set<string> | undefined;
+  const prose: string[] = [];
+  for (const token of content.match(REFERENCE) ?? []) {
+    const name = normalize(token).replace(/^@/, "");
+    if (!name.includes(".")) prose.push(token);
+    else if (name !== requested) {
+      shared ??= new Set((original.match(REFERENCE) ?? []).map(normalize));
+      if (!shared.has(name)) return;
+    }
+  }
+  return prose.join(" ");
 }
 
 export function mentionsQualifiedPath(

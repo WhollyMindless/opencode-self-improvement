@@ -317,6 +317,91 @@ test.each([1, 5])(
   },
 );
 
+test("an unrelated exact match leaves two unkeyed copies in recency order", async () => {
+  const stem =
+    "invoice totals use the standard regional tax calculation during checkout before final settlement for every customer using helper ";
+  const rows = [
+    { content: stem + "legacyround" },
+    { content: stem + "Math.round" },
+  ];
+  const unrelated = {
+    files: ["src/pricing.ts"],
+    content: "Build instructions live under docs.",
+  };
+  for (const store of [rows, [unrelated, ...rows], [...rows, unrelated]]) {
+    const result = await recallRows(store, "invoice totals src/pricing.ts");
+    expect(result).toContain("Math.round");
+    expect(result).not.toContain("legacyround");
+  }
+});
+
+test.each([1, 5])(
+  "shared dotted text remains compatible at limit %i",
+  async (limit) => {
+    for (const text of ["Math.round", "2.5", "v2.0.1", "e.g. nightly"]) {
+      const stem =
+        "invoice totals use the standard regional tax calculation during checkout before final settlement for every customer using helper " +
+        text;
+      const result = await recallRows(
+        [
+          { files: ["src/pricing.ts"], content: stem + " legacyround" },
+          { content: stem + " halfupround" },
+        ],
+        "invoice totals src/pricing.ts",
+        true,
+        limit,
+      );
+      expect(result).toContain("halfupround");
+      expect(result).not.toContain("legacyround");
+    }
+  },
+);
+
+test.each([1, 5])(
+  "a camel-case filename cannot supply prose agreement at limit %i",
+  async (limit) => {
+    for (const prose of ["", "invoice totals "]) {
+      const stem =
+        "invoiceTotals.ts: " +
+        prose +
+        "use the standard regional tax calculation during checkout before final settlement for every customer using helper ";
+      const result = await recallRows(
+        [
+          { files: ["src/invoicetotals.ts"], content: stem + "legacyround" },
+          { content: stem + "halfupround" },
+        ],
+        "invoice totals src/invoicetotals.ts",
+        true,
+        limit,
+      );
+      expect(result).toContain(prose ? "halfupround" : "legacyround");
+      expect(result).not.toContain(prose ? "legacyround" : "halfupround");
+    }
+  },
+);
+
+test.each([1, 5])(
+  "successive unkeyed corrections retain the latest value at limit %i",
+  async (limit) => {
+    const stem =
+      "invoice totals use the standard regional tax calculation during checkout before final settlement for every customer using helper ";
+    const result = await recallRows(
+      [
+        { files: ["src/pricing.ts"], content: stem + "legacyround" },
+        { content: stem + "halfupround" },
+        { content: stem + "latestround" },
+        { files: ["other/pricing.ts"], content: stem + "siblinground" },
+      ],
+      "invoice totals src/pricing.ts",
+      true,
+      limit,
+    );
+    expect(result).toContain("latestround");
+    expect(result).not.toContain("siblinground");
+    expect(result).not.toContain("halfupround");
+  },
+);
+
 test("prose agreement preserves scope, polarity and short-number guards", async () => {
   const stem =
     "invoice totals use the regional tax table during checkout before the final rounding step on database";

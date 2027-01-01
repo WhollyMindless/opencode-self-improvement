@@ -236,6 +236,7 @@ export function dedupeWindowGrouped(
   threshold: number,
   groupAdditions: boolean = ambiguousEnabled(),
   filePriority?: ReadonlyMap<Memory, number>,
+  canCorrect?: (anchor: Memory, copy: Memory) => boolean,
 ): GroupedWindow {
   if (threshold <= 0 || ranked.length <= 1)
     return { rows: ranked.slice(0, limit), groups: [] };
@@ -260,11 +261,14 @@ export function dedupeWindowGrouped(
     }
     return p;
   };
-  const compare = (a: Memory, b: Memory) => {
-    const left = filePriority?.get(a) ?? 0;
-    const right = filePriority?.get(b) ?? 0;
-    return left - right || cmpTs(a.ts, b.ts);
-  };
+  // A qualifying correction inherits the file's priority only after an
+  // actual clash. Keep it for later comparisons so a sibling cannot win
+  // by replacing the unkeyed copy.
+  const inherited = canCorrect ? new Map<Memory, Memory>() : undefined;
+  const anchor = (m: Memory) => inherited?.get(m) ?? m;
+  const priority = (m: Memory) => filePriority?.get(anchor(m)) ?? 0;
+  const compare = (a: Memory, b: Memory) =>
+    priority(a) - priority(b) || cmpTs(a.ts, b.ts);
   const kept: number[] = [];
   let next = 0;
   let correction = 0;
@@ -284,7 +288,10 @@ export function dedupeWindowGrouped(
         !kept.some(
           (k) =>
             ranked[k]!.scope === candidate.scope &&
-            compare(candidate, ranked[k]!) > 0,
+            (compare(candidate, ranked[k]!) > 0 ||
+              (canCorrect &&
+                !candidate.files?.length &&
+                cmpTs(candidate.ts, ranked[k]!.ts) > 0)),
         )
       )
         continue;
@@ -301,18 +308,7 @@ export function dedupeWindowGrouped(
     // to its own exact copy later in it, and grouping on the first match spends
     // a slot on a duplicate while a distinct row waits outside — the exact loss
     // this pass exists to prevent. A collapse therefore outranks a group.
-    let addition = -1; // first clash that names something new
-    let collapse = -1; // FIRST clash that is a copy or a correction
-    // Every collapse clash the candidate wins, not just the first. A row can
-    // beat two kept rows in one pass and the two classes differ: it may be a
-    // substitution of one and an exact copy of another. Taking only the first
-    // slot leaves the copy it beat standing beside it, so the window returns
-    // the same text twice and a distinct row outside never arrives.
-    const beaten: number[] = [];
-    // Collapse slots emptied because the candidate took their row's meaning.
-    const vacated = new Set<number>();
-    // One loss is enough to keep the candidate out.
-    let outranked = false;
+    const clashes: number[] = [];
     for (const pos of kept.keys()) {
       const k = kept[pos]!;
       if (
@@ -327,45 +323,41 @@ export function dedupeWindowGrouped(
       if (
         groupAdditions &&
         classifyPair(tokensOf(k), tokensOf(i)) === "addition"
-      ) {
-        if (addition < 0) addition = pos;
+      )
         continue;
-      }
-      if (!groupAdditions) {
-        collapse = pos;
-        break;
-      }
-      if (collapse < 0) collapse = pos;
-      if (compare(ranked[k]!, ranked[i]!) >= 0) outranked = true;
-      else beaten.push(pos);
+      clashes.push(pos);
+      if (!groupAdditions) break;
     }
-    if (full && collapse < 0) continue;
-    if (
-      collapse < 0 &&
-      addition >= 0 &&
-      groupAdditions &&
-      kept.length < limit
-    ) {
-      kept.push(i);
-    } else if (collapse >= 0) {
-      // Decide before any slot changes. A losing candidate must leave
-      // every slot intact, including any other rows it beat.
-      // A winner takes the FIRST clashing slot, keeping its rank, and every
-      // other slot it won is removed so the scan refills it.
-      const rides =
-        !outranked && compare(ranked[i]!, ranked[kept[collapse]!]!) > 0;
-      if (rides) {
-        kept[collapse] = i;
-        for (const pos of beaten) {
-          if (pos !== collapse) vacated.add(pos);
+    if (full && !clashes.length) continue;
+    if (clashes.length) {
+      // A winner must beat every copy before it can take the first slot.
+      // Compare against the original file row even after several corrections.
+      const candidate = ranked[i]!;
+      let source = candidate;
+      if (canCorrect && !candidate.files?.length) {
+        for (const pos of clashes) {
+          const original = anchor(ranked[kept[pos]!]!);
+          if (canCorrect(original, candidate)) {
+            source = original;
+            break;
+          }
         }
       }
-    } else if (addition >= 0) {
-      if (compare(ranked[i]!, ranked[kept[addition]!]!) > 0) kept[addition] = i;
+      const wins = clashes.every((pos) => {
+        const other = ranked[kept[pos]!]!;
+        const otherSource = canCorrect?.(candidate, other) ? candidate : other;
+        return (
+          (priority(source) - priority(otherSource) ||
+            cmpTs(candidate.ts, other.ts)) > 0
+        );
+      });
+      if (wins) {
+        if (source !== candidate) inherited?.set(candidate, source);
+        kept[clashes[0]!] = i;
+        for (let j = clashes.length - 1; j > 0; j--)
+          kept.splice(clashes[j]!, 1);
+      }
     } else kept.push(i);
-    // Removed after the branch: `collapse` and `beaten` are positions inside
-    // `kept`, and splicing mid-scan would move them.
-    for (const pos of [...vacated].sort((a, b) => b - a)) kept.splice(pos, 1);
   }
   const rows = kept.map((i) => ranked[i]!);
   // Families are recomputed from the window instead of accumulated during the

@@ -6,6 +6,7 @@ import { isDisputedSpec } from "../recall/conflicts.ts";
 import { dedupeThreshold, dedupeWindowGrouped } from "../recall/dedupe.ts";
 import {
   copyPriorities,
+  correctionProse,
   fileMatch,
   fileQuery,
   matchOrder,
@@ -62,17 +63,15 @@ function correctionEvidence(
   // Keep the original word boundaries of camelCase and Windows paths.
   const outside = context.outside(paths.get(path)!);
   if (outside.length < 2) return;
-  const scopes = new Set<string>();
+  const anchors = new Set<Memory>();
   for (const { m, rank, nested } of hits)
-    if (rank >= 2 && !nested) scopes.add(m.scope);
-  return (m: Memory) => {
-    if (!scopes.has(m.scope)) return false;
-    // Treat other dotted names as possible references to a different file.
-    if (m.content.includes(".")) {
-      for (const name of fileQuery(m.content, []).paths.keys())
-        if (name.includes(".") && !files.paths.has(name)) return false;
-    }
-    const content = new Set(words(m.content));
+    if (rank >= 2 && !nested) anchors.add(m);
+  if (!anchors.size) return;
+  return (anchor: Memory, m: Memory) => {
+    if (!anchors.has(anchor) || m.files?.length) return false;
+    const prose = correctionProse(m.content, anchor.content, path);
+    if (!prose) return false;
+    const content = new Set(words(prose));
     // Compound words can put the same term in more than one concept.
     const evidence = new Set<string>();
     let shared = 0;
@@ -113,6 +112,7 @@ export const register: ToolRegister = (editor, deps) => {
           results = results.filter((m) => m.scope.includes(args.scope!));
         if (args.type) results = results.filter((m) => m.type === args.type);
         let filePriority: ReadonlyMap<Memory, number> | undefined;
+        let canCorrect: ReturnType<typeof correctionEvidence>;
         if (args.query) {
           const gate = gateEnabled();
           const files = fileQuery(args.query, results);
@@ -164,11 +164,8 @@ export const register: ToolRegister = (editor, deps) => {
           hits.sort(matchOrder(files, hits));
           const context = fileContext(args.query);
           if (allowFile) preferExactNames(hits, context.long);
-          filePriority = copyPriorities(
-            references,
-            hits,
-            correctionEvidence(files, context, hits),
-          );
+          filePriority = copyPriorities(references, hits);
+          canCorrect = correctionEvidence(files, context, hits);
           results = hits.map((x) => x.m);
         }
         // the default window was 20. A live audit joined 1,090 recall
@@ -197,6 +194,7 @@ export const register: ToolRegister = (editor, deps) => {
               dedupeAt,
               undefined,
               filePriority,
+              canCorrect,
             )
           : { rows: results.slice(-limit), groups: [] };
         const limited = grouped.rows;
