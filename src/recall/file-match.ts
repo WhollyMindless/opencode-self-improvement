@@ -187,10 +187,10 @@ export function fileMatch(
       }
       const literalName = strength === 1 && key === path;
       if (strength < rank) continue;
-      // A longer relative key names another subtree. A checkout root or
-      // a second matching key can still identify the requested file.
-      const subtree = strength === 2 && long === key && !rooted(key);
-      nested = strength > rank ? subtree : nested && subtree;
+      // A relative suffix is weaker in either direction. A checkout root
+      // on the key or the query can still identify the same file.
+      const relativeSuffix = strength === 2 && !rooted(long);
+      nested = strength > rank ? relativeSuffix : nested && relativeSuffix;
       if (strength > rank || (literalName && !exactName)) {
         rank = strength;
         token = raw;
