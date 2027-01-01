@@ -331,12 +331,26 @@ describe("file-keyed surfacing", () => {
     expect(scoreMemories(query, [other, localized], 3)).toEqual([localized]);
   });
 
-  test("a punctuation boundary cannot expose a shorter stored key", () => {
+  test.each([
+    "src/pricing.ts旧~",
+    "src/pricing.ts旧!x",
+    "src/pricing.ts旧;x",
+    "x!修复src/pricing.ts",
+  ])("punctuation in %s cannot expose a shorter stored key", (name) => {
     const other = fileRow(["src/pricing.ts"]);
-    const backup = fileRow(["src/pricing.ts旧~"]);
-    expect(
-      scoreMemories("open src/pricing.ts旧~", [other, backup], 3),
-    ).not.toContain(other);
+    const backup = fileRow([name]);
+    expect(scoreMemories("open " + name, [other, backup], 3)).not.toContain(
+      other,
+    );
+  });
+
+  test.each([
+    "修复src/pricing.ts!",
+    "修复src/pricing.ts? ok",
+    "修复src/pricing.ts:12",
+  ])("sentence punctuation or a line number can follow %s", (query) => {
+    const row = fileRow(["src/pricing.ts"]);
+    expect(scoreMemories(query, [row], 3)).toEqual([row]);
   });
 
   test.each([

@@ -34,7 +34,14 @@ function rooted(path: string) {
 const ADJACENT_PROSE =
   /[\p{Script_Extensions=Han}\p{Script_Extensions=Hiragana}\p{Script_Extensions=Katakana}\p{Script_Extensions=Hangul}]+/u;
 
-const PROSE_BOUNDARY = /[\s?!,;:，。！？；：、（）]/u;
+// Commas separate paths and colons can introduce a path or line number.
+// Other ASCII sentence marks inside a word can belong to a filename.
+function proseBoundary(mark = " ", outside = " ") {
+  return (
+    /[\s,:，。！？；：、（）]/u.test(mark) ||
+    (/[?!;]/.test(mark) && /\s/.test(outside))
+  );
+}
 
 function adjacentPath(
   path: string,
@@ -46,6 +53,7 @@ function adjacentPath(
   // A single final period can end a sentence. Check directory markers
   // before normalization strips them.
   const { input, index } = part;
+  const end = index + part[0].length;
   // A drive-relative path such as C:src/file.ts leaves the drive outside
   // the matched token. A prose label such as fix: still permits recovery.
   const prefix = input.slice(Math.max(0, index - 3), index);
@@ -53,8 +61,8 @@ function adjacentPath(
     /(?:^|[^a-z0-9_])[a-z]:$/i.test(prefix) ||
     /^\.[\\/]/.test(part[0]) ||
     /(?:[\\/]\.?|\.\.)$/.test(part[0]) ||
-    !PROSE_BOUNDARY.test(input[index - 1] ?? " ") ||
-    !PROSE_BOUNDARY.test(input[index + part[0].length] ?? " ")
+    !proseBoundary(input[index - 1], input[index - 2]) ||
+    !proseBoundary(input[end], input[end + 1])
   )
     return path;
   const parts = path.split(ADJACENT_PROSE).filter(Boolean);
