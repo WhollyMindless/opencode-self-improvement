@@ -96,6 +96,12 @@ test.each(["../src/pricing.ts", "C:/repo/src/pricing.ts"])(
   },
 );
 
+test("registered recall distinguishes a drive letter from a prose colon", async () => {
+  const files = ["src/pricing.ts"];
+  expect(await recall(files, "open C:src/pricing.ts旧")).not.toContain(content);
+  expect(await recall(files, "fix:src/pricing.ts旧")).toContain(content);
+});
+
 test("a stopword needs a qualified path to match a file", async () => {
   expect(await recall(["docs/the"], "the")).toContain("No matching memories");
   expect(await recall(["docs/the"], "docs/the")).toContain(content);

@@ -46,7 +46,11 @@ function adjacentPath(
   // A single final period can end a sentence. Check directory markers
   // before normalization strips them.
   const { input, index } = part;
+  // A drive-relative path such as C:src/file.ts leaves the drive outside
+  // the matched token. A prose label such as fix: still permits recovery.
+  const prefix = input.slice(Math.max(0, index - 3), index);
   if (
+    /(?:^|[^a-z0-9_])[a-z]:$/i.test(prefix) ||
     /^\.[\\/]/.test(part[0]) ||
     /(?:[\\/]\.?|\.\.)$/.test(part[0]) ||
     !PROSE_BOUNDARY.test(input[index - 1] ?? " ") ||

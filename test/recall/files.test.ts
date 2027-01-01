@@ -250,6 +250,15 @@ describe("file-keyed surfacing", () => {
     },
   );
 
+  test.each([
+    "open C:src/pricing.ts旧",
+    "d:src\\pricing.ts旧",
+    "C:旧src/pricing.ts",
+  ])("a drive-relative name stays literal in %s", (query) => {
+    const row = fileRow(["src/pricing.ts"]);
+    expect(scoreMemories(query, [row], 3)).toEqual([]);
+  });
+
   test("read arguments are literal even when they resemble adjacent prose", async () => {
     const row = fileRow(["src/pricing.ts"]);
     await appendMemory({
