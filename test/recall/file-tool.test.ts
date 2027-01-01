@@ -58,6 +58,8 @@ test.each([
   "サーバーsrc/pricing.ts",
   "src/pricing.ts를 수정해줘",
   "修复src/pricing.ts的舍入问题。",
+  "修复src/pricing.ts.",
+  "수정할 파일은 src/pricing.ts입니다.",
   "请修复src/pricing.ts，然后运行测试",
   "src/pricing.tsを修正してください。",
   "src/pricing.ts를, 그리고",
@@ -83,6 +85,14 @@ test.each([
       { files: [suffix], content: "fallback entry" },
     ];
     expect(await recallRows(rows, query, true, 1)).toContain(content);
+  },
+);
+
+test.each(["../src/pricing.ts", "C:/repo/src/pricing.ts"])(
+  "registered recall keeps an explicit path literal for %s",
+  async (file) => {
+    expect(await recall([file], file + "旧")).not.toContain(content);
+    expect(await recall([file], file)).toContain(content);
   },
 );
 

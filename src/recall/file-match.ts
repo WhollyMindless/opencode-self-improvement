@@ -43,19 +43,26 @@ function adjacentPath(
 ): string {
   if (!path.includes("/") || literal.has(path) || !ADJACENT_PROSE.test(path))
     return path;
-  // Keep explicit relative paths literal. Normalization hides the leading
-  // dot and trailing separators, so check the original token here.
+  // A single final period can end a sentence. Check directory markers
+  // before normalization strips them.
   const { input, index } = part;
   if (
     /^\.[\\/]/.test(part[0]) ||
-    /[\\/.]$/.test(part[0]) ||
+    /(?:[\\/]\.?|\.\.)$/.test(part[0]) ||
     !PROSE_BOUNDARY.test(input[index - 1] ?? " ") ||
     !PROSE_BOUNDARY.test(input[index + part[0].length] ?? " ")
   )
     return path;
   const parts = path.split(ADJACENT_PROSE).filter(Boolean);
   const key = parts[0];
-  if (parts.length !== 1 || !key || key.indexOf("/") <= 0 || !literal.has(key))
+  if (
+    parts.length !== 1 ||
+    !key ||
+    !key.includes("/") ||
+    rooted(key) ||
+    /(?:^|\/)\.{1,2}\//.test(key) ||
+    !literal.has(key)
+  )
     return path;
   // Preserve a match that recovery would lose. A suffix shared with
   // the recovered key remains available as a fallback.
