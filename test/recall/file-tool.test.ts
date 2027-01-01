@@ -298,6 +298,39 @@ test.each([1, 5])(
   },
 );
 
+test.each([1, 5])(
+  "overlapping query identifiers count once in either order at limit %i",
+  async (limit) => {
+    const stem =
+      "invoiceTotals use the standard regional tax calculation during checkout before final settlement for every customer using helper ";
+    const rows = [
+      { files: ["src/pricing.ts"], content: stem + "legacyround" },
+      { content: stem + "halfupround" },
+    ];
+    for (const terms of [
+      "invoice-intake totals-review invoiceTotals",
+      "invoiceTotals invoice-intake totals-review",
+    ]) {
+      const exact = await recallRows(
+        rows,
+        terms + " src/pricing.ts",
+        true,
+        limit,
+      );
+      expect(exact).toContain("legacyround");
+      expect(exact).not.toContain("halfupround");
+      const corrected = await recallRows(
+        rows,
+        terms + " checkout src/pricing.ts",
+        true,
+        limit,
+      );
+      expect(corrected).toContain("halfupround");
+      expect(corrected).not.toContain("legacyround");
+    }
+  },
+);
+
 test("path fragments and conflicting prose cannot stand in for a correction", async () => {
   const stem =
     "invoice totals pricing migrated during the regional tax checkout procedure before final settlement using the documented standard calculation for every customer and currency";
@@ -326,6 +359,11 @@ test.each([
     "invoice totals invoiceTotals src/pricing.ts",
     "src/pricing.ts",
     "Totals pricing follow the regional tax table during checkout before the final rounding step using the documented helper",
+  ],
+  [
+    "pricing-checks invoice-intake invoiceChecks checkout src/pricing.ts",
+    "src/pricing.ts",
+    "invoice checkout follows the regional tax table during settlement before the final rounding step using the documented helper",
   ],
 ])(
   "one independent word cannot promote a near-copy for %s",
