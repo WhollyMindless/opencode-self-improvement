@@ -179,6 +179,47 @@ test.each([
   },
 );
 
+test.each([
+  "src/pricing.ts",
+  "C:/repo/src/pricing.ts",
+  'read "src/pricing.ts"',
+])(
+  "an unkeyed correction naming the path survives recall for %s",
+  async (query) => {
+    const stem =
+      "database migration timeout retry uses advisory locks during overnight maintenance src/pricing.ts";
+    const keyed = { files: ["src/pricing.ts"], content: stem + " port3000" };
+    const correction = { content: stem + " port4000" };
+    for (const limit of [1, 5]) {
+      const result = await recallRows([keyed, correction], query, true, limit);
+      expect(result).toContain("port4000");
+      expect(result).not.toContain("port3000");
+    }
+    const newerKey = await recallRows([correction, keyed], query);
+    expect(newerKey).toContain("port3000");
+    expect(newerKey).not.toContain("port4000");
+  },
+);
+
+test.each(["C:/repo/src/pricing.ts", 'read "src/pricing.ts"'])(
+  "a partial path in prose does not qualify for %s",
+  async (query) => {
+    const result = await recallRows(
+      [
+        { files: ["src/pricing.ts"], content },
+        { content: "mirror/src/pricing.ts prefix" },
+        { content: "src/pricing.ts.bak suffix" },
+        { content: "src pricing fragment" },
+      ],
+      query,
+    );
+    expect(result).toContain(content);
+    expect(result).not.toContain("prefix");
+    expect(result).not.toContain("suffix");
+    expect(result).not.toContain("fragment");
+  },
+);
+
 test("an unkeyed near-copy cannot let a sibling replace the requested path", async () => {
   const stem =
     "database migration timeout retry uses advisory locks during overnight maintenance";
