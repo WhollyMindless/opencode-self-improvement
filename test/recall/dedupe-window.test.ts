@@ -635,6 +635,57 @@ describe("corrections of the requested file's rows", () => {
     expect(resolve(ranked, [plain], 3)).toEqual([plain, OTHER, PERMIT]);
   });
 
+  test("work per row stays flat across many templated notes", () => {
+    // Short numbers make half the rows share nearly every token without being
+    // copies. The other half are copies. Count property reads, not time.
+    const work = (count: number) => {
+      let content = 0;
+      let ts = 0;
+      const rows = Array.from({ length: count }, (_, i) => {
+        const store = i % 2 ? 1000 + i : Math.floor(i / 2) % 100;
+        const keyed = i % 4 < 2;
+        const row = mem(
+          "billing",
+          "",
+          new Date(Date.UTC(2026, 0, 1) + i * 1000).toISOString(),
+        );
+        const { ts: time } = row;
+        if (keyed) row.files = ["src/pricing.ts"];
+        return Object.defineProperties(row, {
+          content: {
+            get: () => {
+              content++;
+              return `${stem} store ${store} round${i}`;
+            },
+          },
+          ts: {
+            get: () => {
+              ts++;
+              return time;
+            },
+          },
+        });
+      });
+      const anchors = new Set(rows.filter((m) => m.files));
+      dedupeWindowGrouped(
+        rows,
+        5,
+        0.8,
+        true,
+        new Map([...anchors].map((m) => [m, 3])),
+        { anchors, supported: (m) => !m.files, compatible: () => true },
+      );
+      return { content, ts };
+    };
+    const small = work(200);
+    const large = work(800);
+    // Once for the tokens and once for the short chunks.
+    expect(small.content).toBeLessThanOrEqual(2 * 200);
+    expect(large.content).toBeLessThanOrEqual(2 * 800);
+    // Four times the rows. Pairwise lookups would need sixteen times the reads.
+    expect(large.ts).toBeLessThan(small.ts * 8);
+  });
+
   test("an unsupported unkeyed row keeps its rank in a narrow window", () => {
     const plain = at(2, "nightly halfupround");
     const unsupported = at(3, "nightly latestround");

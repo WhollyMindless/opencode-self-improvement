@@ -252,7 +252,10 @@ export function splitNames(content: string, own: ReadonlySet<string>) {
   const names = new Set<string>();
   const prose: string[] = [];
   for (const token of content.match(REFERENCE) ?? []) {
-    const name = normalize(token).replace(/^@/, "");
+    // Most tokens are plain words, which normalizing would only lower-case.
+    const name = /[@./\\]/.test(token)
+      ? normalize(token).replace(/^@/, "")
+      : token.toLowerCase();
     if (own.has(name)) continue;
     if (/[./]/.test(name)) names.add(name);
     else prose.push(token);

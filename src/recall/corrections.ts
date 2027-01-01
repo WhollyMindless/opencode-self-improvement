@@ -39,11 +39,20 @@ export function correctionRule(
   if (!anchors.size) return;
   const base = path.slice(path.lastIndexOf("/") + 1);
   const own = new Set([path, base, base.replace(/\.[^.]*$/, "")]);
+  const cache = new Map<Memory, ReturnType<typeof splitNames>>();
+  const split = (m: Memory) => {
+    let parts = cache.get(m);
+    if (!parts) {
+      parts = splitNames(m.content, own);
+      cache.set(m, parts);
+    }
+    return parts;
+  };
   return {
     anchors,
     supported(m) {
       if (m.files?.length) return false;
-      const content = new Set(words(splitNames(m.content, own).prose));
+      const content = new Set(words(split(m).prose));
       const found = concepts
         .map((concept) => [...concept].filter((word) => content.has(word)))
         .filter((matches) => matches.length);
@@ -51,8 +60,9 @@ export function correctionRule(
       return found.length >= 2 && new Set(found.flat()).size >= 2;
     },
     compatible(original, correction) {
-      const known = splitNames(original.content, own).names;
-      const { names } = splitNames(correction.content, own);
+      const { names } = split(correction);
+      if (!names.size) return true;
+      const known = split(original).names;
       return [...names].every((name) => known.has(name));
     },
   };

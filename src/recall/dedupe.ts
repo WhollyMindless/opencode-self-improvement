@@ -164,15 +164,6 @@ export function droppedChunks(content: string): string[] {
     .sort();
 }
 
-/** True when two rows carry the same short chunks (same multiset). */
-function sameDroppedChunks(a: Memory, b: Memory): boolean {
-  const na = droppedChunks(a.content);
-  const nb = droppedChunks(b.content);
-  if (na.length !== nb.length) return false;
-  for (let i = 0; i < na.length; i++) if (na[i] !== nb[i]) return false;
-  return true;
-}
-
 /**
  * A row's own tokens: built DIRECTLY from the content and keyword fields.
  * Never from `haystack()` — the identifier tokenizer splits a multi-word scope
@@ -220,9 +211,9 @@ export interface GroupedWindow {
  *    rules decide, so the newest text is not lost to an older exact row that
  *    ranked below a narrow window.
  *
- * Only the file's rows are indexed, by size and token. Two sizes fix how many
- * tokens a copy must share, so it has to appear under one of the few rarest
- * tokens and rows under the others are never compared.
+ * Only the file's rows are indexed, by guard, size and token. Two sizes fix
+ * how many tokens a copy must share, so it has to appear under one of the few
+ * rarest tokens and rows under the others are never compared.
  */
 function fileWinners(
   ranked: Memory[],
@@ -231,14 +222,17 @@ function fileWinners(
   priority: Map<Memory, number>,
   pair: {
     tokensOf: (i: number) => Set<string>;
+    guardOf: (i: number) => string;
     isCopy: (a: number, b: number) => boolean;
     isAddition: (a: number, b: number) => boolean;
     compare: (a: Memory, b: Memory) => number;
   },
 ): (i: number, kept: readonly number[]) => number {
   const family = new Set<number>();
-  const bySize = new Map<number, Map<string, number[]>>();
+  const byGuard = new Map<string, Map<number, Map<string, number[]>>>();
   function* copiesOf(i: number) {
+    const bySize = byGuard.get(pair.guardOf(i));
+    if (!bySize) return;
     const tokens = [...pair.tokensOf(i)];
     const seen = new Set<number>([i]);
     for (const [size, byToken] of bySize) {
@@ -282,7 +276,10 @@ function fileWinners(
     }
     family.add(i);
     const tokens = pair.tokensOf(i);
-    const byToken = bySize.get(tokens.size) ?? new Map<string, number[]>();
+    const guard = pair.guardOf(i);
+    const bySize = byGuard.get(guard) ?? new Map();
+    byGuard.set(guard, bySize);
+    const byToken: Map<string, number[]> = bySize.get(tokens.size) ?? new Map();
     bySize.set(tokens.size, byToken);
     for (const token of tokens) {
       const rows = byToken.get(token);
@@ -363,21 +360,24 @@ export function dedupeWindowGrouped(
     }
     return t;
   };
-  const polarityCache = new Map<number, boolean>();
-  const polarityOf = (i: number): boolean => {
-    let p = polarityCache.get(i);
-    if (p === undefined) {
-      p = hasPolarity(tokensOf(i));
-      polarityCache.set(i, p);
+  // Scope, negation and dropped chunks must all be equal in a copy. One key
+  // per row avoids parsing both texts again for every pair.
+  const guardCache = new Map<number, string>();
+  const guardOf = (i: number): string => {
+    let g = guardCache.get(i);
+    if (g === undefined) {
+      const { content, scope } = ranked[i]!;
+      const chunks = droppedChunks(content).join(" ");
+      g = `${hasPolarity(tokensOf(i))} ${chunks}\n${scope}`;
+      guardCache.set(i, g);
     }
-    return p;
+    return g;
   };
   const isCopy = (a: number, b: number): boolean =>
     ranked[a]!.scope === ranked[b]!.scope &&
     tokensOf(a).size >= MIN_CONTENT &&
     tokensOf(b).size >= MIN_CONTENT &&
-    polarityOf(a) === polarityOf(b) &&
-    sameDroppedChunks(ranked[a]!, ranked[b]!) &&
+    guardOf(a) === guardOf(b) &&
     jaccard(tokensOf(a), tokensOf(b)) >= threshold;
   const isAddition = (a: number, b: number): boolean =>
     groupAdditions && classifyPair(tokensOf(a), tokensOf(b)) === "addition";
@@ -391,6 +391,7 @@ export function dedupeWindowGrouped(
     corrections &&
     fileWinners(ranked, threshold, corrections, priority, {
       tokensOf,
+      guardOf,
       isCopy,
       isAddition,
       compare,
@@ -423,6 +424,13 @@ export function dedupeWindowGrouped(
       if (correction && kept.includes(i)) continue;
     }
     if (winner) {
+      // Every file row past a full window gets its own turn, so a lookup only
+      // matters when this row would take a slot itself.
+      if (
+        full &&
+        !kept.some((k) => compare(ranked[i]!, ranked[k]!) > 0 && isCopy(i, k))
+      )
+        continue;
       i = winner(i, kept);
       if (kept.includes(i)) continue;
     }
