@@ -501,6 +501,45 @@ test("filename priority cannot hide a correction beyond a full window", async ()
   }
 });
 
+test.each([1, 5])(
+  "relative subtrees do not replace the exact path at limit %i",
+  async (limit) => {
+    const stem =
+      "database migration timeout retry uses advisory locks during overnight maintenance";
+    const file = "apps/web/index.ts";
+    const exact = { files: [file], content: stem + " port3000" };
+    const mirror = { files: ["mirror/" + file], content: stem + " port4000" };
+    for (const rows of [
+      [exact, mirror],
+      [mirror, exact],
+    ]) {
+      const result = await recallRows(rows, file, true, limit);
+      expect(result).toContain("port3000");
+      expect(result).not.toContain("port4000");
+    }
+    expect(await recallRows([mirror], file, true, limit)).toContain("port4000");
+    const checkout = "C:/repo/" + file;
+    for (const files of [
+      [file],
+      [checkout],
+      ["/repo/" + file],
+      [checkout, "mirror/" + file],
+      ["mirror/" + file, checkout],
+    ]) {
+      const correction = { files, content: stem + " port5000" };
+      const result = await recallRows(
+        [exact, mirror, correction],
+        file,
+        true,
+        limit,
+      );
+      expect(result).toContain("port5000");
+      expect(result).not.toContain("port3000");
+      expect(result).not.toContain("port4000");
+    }
+  },
+);
+
 test("deduplication still prefers the newest copy for the same file", async () => {
   const stem =
     "database migration timeout retry uses advisory locks during overnight maintenance";
