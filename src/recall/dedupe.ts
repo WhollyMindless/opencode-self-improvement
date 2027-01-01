@@ -198,117 +198,159 @@ export interface GroupedWindow {
   groups: Memory[][];
 }
 
+interface Pairs {
+  tokensOf: (i: number) => Set<string>;
+  guardOf: (i: number) => string;
+  isCopy: (a: number, b: number) => boolean;
+  isAddition: (a: number, b: number) => boolean;
+  compare: (a: Memory, b: Memory) => number;
+}
+
 /**
- * Finds the row that should hold another row's slot when a query names one
- * file. Two steps, both independent of ranking order:
- *
- * 1. From oldest to newest, an unkeyed row `rule` accepts joins the file's
- *    rows when it is a near-copy of an older one, and takes its priority. A
- *    correction of a correction joins the same way.
- * 2. A row gives up its slot to a stronger copy among the file's rows,
- *    repeatedly, until nothing stronger is left. An unkeyed row that did not
- *    join yields here only to a newer copy. Otherwise the ordinary window
- *    rules decide, so the newest text is not lost to an older exact row that
- *    ranked below a narrow window.
- *
- * Only the file's rows are indexed, by guard, size and token. Two sizes fix
- * how many tokens a copy must share, so it has to appear under one of the few
- * rarest tokens and rows under the others are never compared.
+ * Finds near-copies without comparing every pair. Rows are filed by guard,
+ * size and token. Two sizes fix how many tokens a copy must share, so it has
+ * to appear under one of the few rarest tokens.
  */
-function fileWinners(
+function copyIndex(threshold: number, pair: Pairs) {
+  const byGuard = new Map<string, Map<number, Map<string, Set<number>>>>();
+  return {
+    add(i: number) {
+      const tokens = pair.tokensOf(i);
+      const guard = pair.guardOf(i);
+      const bySize = byGuard.get(guard) ?? new Map();
+      byGuard.set(guard, bySize);
+      const byToken: Map<string, Set<number>> = bySize.get(tokens.size) ??
+      new Map();
+      bySize.set(tokens.size, byToken);
+      for (const token of tokens) {
+        const rows = byToken.get(token);
+        if (rows) rows.add(i);
+        else byToken.set(token, new Set([i]));
+      }
+    },
+    remove(i: number) {
+      const tokens = pair.tokensOf(i);
+      const byToken = byGuard.get(pair.guardOf(i))?.get(tokens.size);
+      for (const token of tokens) byToken?.get(token)?.delete(i);
+    },
+    copies(i: number): number[] {
+      const tokens = [...pair.tokensOf(i)];
+      const near = new Set<number>();
+      for (const [size, byToken] of byGuard.get(pair.guardOf(i)) ?? []) {
+        // Jaccard >= t means sharing t / (1 + t) of both sizes together. The
+        // epsilon keeps a rounding error from asking for one token too many.
+        const both = tokens.length + size;
+        const shared = Math.ceil((threshold * both) / (1 + threshold) - 1e-9);
+        if (shared > Math.min(tokens.length, size)) continue;
+        const lists = tokens
+          .map((token) => byToken.get(token) ?? new Set<number>())
+          .sort((a, b) => a.size - b.size);
+        for (const list of lists.slice(0, tokens.length - shared + 1))
+          for (const j of list) near.add(j);
+      }
+      return [...near].filter((j) => j !== i && pair.isCopy(i, j));
+    },
+  };
+}
+
+/**
+ * Hands the slots of corrected rows to their unkeyed corrections, whatever the
+ * ranking. Returns nothing when no unkeyed row competes with the requested
+ * file's rows, which leaves the ordinary window rules alone.
+ *
+ * 1. Keyed rows settle first, newest first. Only the survivors can be
+ *    corrected, so a row that lost cannot pass its priority on.
+ * 2. From oldest to newest, an unkeyed row joins when it is newer than every
+ *    surviving copy it would displace and `rule` accepts it for each of them.
+ *    It then survives in their place and can be corrected in turn.
+ * 3. A displaced row's slot goes to the last correction in its chain, and so
+ *    does that of a weaker copy keyed elsewhere. A row that only adds to the
+ *    final text keeps its own slot, because both hold.
+ */
+function correctionSlots(
   ranked: Memory[],
   threshold: number,
   rule: CorrectionRule,
   priority: Map<Memory, number>,
-  pair: {
-    tokensOf: (i: number) => Set<string>;
-    guardOf: (i: number) => string;
-    isCopy: (a: number, b: number) => boolean;
-    isAddition: (a: number, b: number) => boolean;
-    compare: (a: Memory, b: Memory) => number;
-  },
-): (i: number, kept: readonly number[]) => number {
-  const family = new Set<number>();
-  const byGuard = new Map<string, Map<number, Map<string, number[]>>>();
-  function* copiesOf(i: number) {
-    const bySize = byGuard.get(pair.guardOf(i));
-    if (!bySize) return;
-    const tokens = [...pair.tokensOf(i)];
-    const seen = new Set<number>([i]);
-    for (const [size, byToken] of bySize) {
-      // Jaccard >= t means sharing t / (1 + t) of both sizes together. The
-      // epsilon keeps a rounding error from asking for one token too many.
-      const both = tokens.length + size;
-      const shared = Math.ceil((threshold * both) / (1 + threshold) - 1e-9);
-      if (shared > Math.min(tokens.length, size)) continue;
-      const lists = tokens
-        .map((token) => byToken.get(token) ?? [])
-        .sort((a, b) => a.length - b.length);
-      for (const list of lists.slice(0, tokens.length - shared + 1))
-        for (const j of list)
-          if (!seen.has(j)) {
-            seen.add(j);
-            if (pair.isCopy(i, j)) yield j;
-          }
-    }
-  }
-  const original = (i: number) => {
-    const copy = ranked[i]!;
-    for (const j of copiesOf(i)) {
-      const older = ranked[j]!;
-      if (cmpTs(copy.ts, older.ts) > 0 && rule.compatible(older, copy))
-        return older;
-    }
-  };
+  pair: Pairs,
+): ((i: number) => number) | undefined {
+  const row = (i: number) => ranked[i]!;
+  const age = (a: number, b: number) => cmpTs(row(a).ts, row(b).ts);
+  const strongest = (rows: number[]) =>
+    rows.reduce((a, b) => (pair.compare(row(b), row(a)) > 0 ? b : a));
   const scopes = new Set([...rule.anchors].map((m) => m.scope));
-  const members = [...ranked.keys()]
-    .filter((i) => {
-      const m = ranked[i]!;
-      return rule.anchors.has(m) || (scopes.has(m.scope) && rule.supported(m));
-    })
-    .sort((a, b) => cmpTs(ranked[a]!.ts, ranked[b]!.ts));
-  for (const i of members) {
-    const m = ranked[i]!;
-    if (!rule.anchors.has(m)) {
-      const older = original(i);
-      if (!older) continue;
-      priority.set(m, priority.get(older) ?? 0);
-    }
-    family.add(i);
-    const tokens = pair.tokensOf(i);
-    const guard = pair.guardOf(i);
-    const bySize = byGuard.get(guard) ?? new Map();
-    byGuard.set(guard, bySize);
-    const byToken: Map<string, number[]> = bySize.get(tokens.size) ?? new Map();
-    bySize.set(tokens.size, byToken);
-    for (const token of tokens) {
-      const rows = byToken.get(token);
-      if (rows) rows.push(i);
-      else byToken.set(token, [i]);
-    }
+  const unkeyed = [...ranked.keys()].filter(
+    (i) =>
+      !rule.anchors.has(row(i)) &&
+      scopes.has(row(i).scope) &&
+      rule.supported(row(i)),
+  );
+  if (!unkeyed.length) return;
+  const live = copyIndex(threshold, pair);
+  const corrected = copyIndex(threshold, pair);
+  const heir = new Map<number, number>();
+  // The keyed rows each correction goes back to. A later correction inherits
+  // all of their slots, so each of them has to accept its names.
+  const origins = new Map<number, Set<number>>();
+  const originsOf = (i: number) => origins.get(i) ?? new Set([i]);
+  // Surviving rows an unkeyed row has competed with.
+  const contested = new Set<number>();
+  const keyed = [...ranked.keys()].filter((i) => rule.anchors.has(row(i)));
+  for (const i of keyed.sort((a, b) => age(b, a))) {
+    const clashes = live.copies(i).filter((j) => !pair.isAddition(i, j));
+    if (clashes.length) heir.set(i, strongest(clashes));
+    else live.add(i);
   }
-  const beats = (j: number, i: number) => {
-    const row = ranked[i]!;
-    const known = family.has(i) || row.files?.length;
-    return (
-      pair.compare(ranked[j]!, row) > 0 &&
-      (known || cmpTs(ranked[j]!.ts, row.ts) > 0) &&
-      !pair.isAddition(i, j)
-    );
-  };
-  return (i, kept) => {
-    // Most copies lose to one of the file's rows already in the window. Those
-    // have no stronger copy, so that settles them without another lookup.
-    for (const k of kept)
-      if (family.has(k) && pair.isCopy(i, k) && beats(k, i)) return k;
-    for (;;) {
-      let best = i;
-      for (const j of copiesOf(i))
-        if (beats(j, i) && pair.compare(ranked[j]!, ranked[best]!) > 0)
-          best = j;
-      if (best === i) return i;
-      i = best;
+  for (const i of unkeyed.sort(age)) {
+    const accepts = (j: number) =>
+      [...originsOf(j)].every((k) => rule.compatible(row(k), row(i)));
+    const copies = live.copies(i);
+    const clashes = copies.filter((j) => !pair.isAddition(i, j));
+    const newer = clashes.filter((j) => age(j, i) >= 0);
+    if (newer.length) {
+      heir.set(i, strongest(newer));
+      contested.add(strongest(newer));
+      continue;
     }
+    if (!clashes.every(accepts)) continue;
+    const fixes = (j: number) => age(i, j) > 0 && accepts(j);
+    let older = copies.filter(fixes);
+    // Another correction may already have displaced the row this one fixes.
+    if (!older.length) older = corrected.copies(i).filter(fixes);
+    if (!older.length) continue;
+    origins.set(i, new Set(older.flatMap((j) => [...originsOf(j)])));
+    priority.set(row(i), priority.get(row(strongest(older))) ?? 0);
+    for (const j of older)
+      if (!pair.isAddition(i, j)) {
+        heir.set(j, i);
+        live.remove(j);
+        corrected.add(j);
+      }
+    live.add(i);
+    contested.add(i);
+  }
+  if (!contested.size) return;
+  const last = (i: number) => {
+    let end = i;
+    for (let j = heir.get(i); j !== undefined; j = heir.get(j)) end = j;
+    return end;
+  };
+  const target = (i: number): number => {
+    if (rule.anchors.has(row(i))) {
+      const end = last(i);
+      // Keyed rows alone are left to the ordinary window rules.
+      return origins.has(end) ? end : i;
+    }
+    if (!row(i).files?.length) return last(i);
+    const beats = (j: number) =>
+      pair.compare(row(j), row(i)) > 0 && !pair.isAddition(i, j);
+    let rows = live.copies(i).filter((j) => contested.has(j) && beats(j));
+    if (!rows.length) rows = corrected.copies(i).filter(beats);
+    return rows.length ? last(strongest(rows)) : i;
+  };
+  return (i) => {
+    const end = target(i);
+    return pair.isCopy(i, end) && pair.isAddition(i, end) ? i : end;
   };
 }
 
@@ -318,8 +360,8 @@ function fileWinners(
  * a row already kept. A matching file beats a different file, and a
  * specific path beats an uncorroborated basename fallback. Otherwise
  * the newer snapshot wins, including corrections with no file key. With
- * `corrections`, copies of the requested file's rows are settled before the
- * window is filled, so ranking and `limit` cannot decide which one wins. Rows
+ * `corrections`, an unkeyed correction of the requested file takes its
+ * original's slot before the window is filled. Rows
  * under `MIN_CONTENT` content tokens, pairs that disagree on a negation word,
  * and pairs whose numeric literals differ are never suppressed. `threshold <= 0`
  * returns the plain top-`limit` slice, so the flag-off path costs nothing and
@@ -382,14 +424,19 @@ export function dedupeWindowGrouped(
   const isAddition = (a: number, b: number): boolean =>
     groupAdditions && classifyPair(tokensOf(a), tokensOf(b)) === "addition";
   const priority = new Map(filePriority);
-  const compare = (a: Memory, b: Memory) => {
-    const left = priority.get(a) ?? 0;
-    const right = priority.get(b) ?? 0;
-    return left - right || cmpTs(a.ts, b.ts);
+  // A correction's file priority holds only against rows that accept its
+  // names. Another keyed row it happens to resemble sees its own priority.
+  const priorityOver = (m: Memory, other: Memory) => {
+    const own = filePriority?.get(m) ?? 0;
+    const current = priority.get(m) ?? 0;
+    if (current === own || !corrections?.anchors.has(other)) return current;
+    return corrections.compatible(other, m) ? current : own;
   };
-  const winner =
+  const compare = (a: Memory, b: Memory) =>
+    priorityOver(a, b) - priorityOver(b, a) || cmpTs(a.ts, b.ts);
+  const slotOf =
     corrections &&
-    fileWinners(ranked, threshold, corrections, priority, {
+    correctionSlots(ranked, threshold, corrections, priority, {
       tokensOf,
       guardOf,
       isCopy,
@@ -423,7 +470,7 @@ export function dedupeWindowGrouped(
       next++;
       if (correction && kept.includes(i)) continue;
     }
-    if (winner) {
+    if (slotOf) {
       // Every file row past a full window gets its own turn, so a lookup only
       // matters when this row would take a slot itself.
       if (
@@ -431,7 +478,7 @@ export function dedupeWindowGrouped(
         !kept.some((k) => compare(ranked[i]!, ranked[k]!) > 0 && isCopy(i, k))
       )
         continue;
-      i = winner(i, kept);
+      i = slotOf(i);
       if (kept.includes(i)) continue;
     }
     if (tokensOf(i).size < MIN_CONTENT) {

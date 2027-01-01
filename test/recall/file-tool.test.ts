@@ -518,6 +518,88 @@ test.each([1, 5])(
   },
 );
 
+const LONG_STEM =
+  "invoice totals use the standard regional tax calculation during checkout before final settlement for every customer using helper merchant transaction consistent accounting exchange workflow ";
+
+test.each([
+  ["addition", "shipping.tsx originalround halfupround"],
+  ["substitution", "shipping.tsx halfupround"],
+])(
+  "a filename accepted by one row cannot displace a newer row without it (%s)",
+  async (_, correction) => {
+    const files = ["src/pricing.ts"];
+    for (const limit of [1, 5]) {
+      const result = await recallRows(
+        [
+          { files, content: LONG_STEM + "shipping.tsx originalround" },
+          { files, content: LONG_STEM + "nightly originalround" },
+          { content: LONG_STEM + correction },
+        ],
+        "invoice totals nightly src/pricing.ts",
+        true,
+        limit,
+      );
+      expect(result).toContain("nightly originalround");
+      expect(result).not.toContain("shipping.tsx");
+    }
+  },
+);
+
+test.each([
+  ["keyed rows only", false],
+  ["with an unrelated unkeyed row", true],
+])(
+  "distinct keyed rows both survive a middle row resembling each (%s)",
+  async (_, unrelated) => {
+    const files = ["src/pricing.ts"];
+    const first = "nightly regionalbatch morning legacyround primaryflag";
+    const middle = "legacyround primaryflag configured finalround";
+    const last = "weekly separatecycle configured finalround";
+    const rows = [first, middle, last].map((text) => ({
+      files,
+      content: LONG_STEM + text,
+    }));
+    const store = unrelated
+      ? [...rows, { content: "invoice totals are archived" }]
+      : rows;
+    const query =
+      "invoice totals nightly regionalbatch morning weekly separatecycle src/pricing.ts";
+    const wide = await recallRows(store, query, true, 5);
+    expect(wide).toContain(first);
+    expect(wide).toContain(last);
+    expect(wide).not.toContain(middle);
+    const narrow = await recallRows(store, query, true, 1);
+    expect(narrow).toContain(middle);
+  },
+);
+
+test.each([
+  ["keyed", true],
+  ["unkeyed", false],
+])(
+  "a superseded %s middle row cannot hide an additive fact",
+  async (_, keyed) => {
+    const files = ["docs/checks.md"];
+    const checklist =
+      "release checklist covers packaging signing testing auditing deployment monitoring alerts backups metrics tracing documentation";
+    const result = await recallRows(
+      [
+        { files, content: checklist + " staging" },
+        {
+          files: keyed ? files : undefined,
+          content: checklist.replace("documentation", "rollbacks"),
+        },
+        { files, content: checklist },
+      ],
+      "release checklist documentation docs/checks.md",
+    );
+    expect(result).toContain("documentation staging");
+    expect(result).toContain("AMBIGUOUS");
+    expect(result).not.toContain("rollbacks");
+    expect(result.split("release checklist covers").length - 1).toBe(2);
+  },
+);
+
 test("a name added by the correction keeps the exact row, a shared one does not", async () => {
   const stem =
     "invoice totals use the standard regional tax calculation during checkout before final settlement for every customer using helper";
