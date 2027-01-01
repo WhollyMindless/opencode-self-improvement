@@ -235,8 +235,7 @@ export function copyPriorities(
     if (strength < 3 && (qualified.length || !m.files?.length)) {
       const text = normalize(m.content);
       if (qualified.some((path) => mentionsPath(text, path))) strength = 3;
-      // Missing metadata is neutral when the query independently identifies
-      // the subject. Give the copy the same priority so recency decides.
+      // A pathless copy with supporting query words can compete on recency.
       // A conflicting key or a path in the text still needs a real match.
       else if (!m.files?.length && !text.includes("/") && agreesWithProse?.(m))
         strength = 3;

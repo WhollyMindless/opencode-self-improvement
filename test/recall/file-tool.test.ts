@@ -264,6 +264,59 @@ test("path fragments and conflicting prose cannot stand in for a correction", as
   }
 });
 
+test.each([
+  [
+    "invoice src\\pricingRules.ts",
+    "src/pricingRules.ts",
+    "invoice totals pricingRules migrated during the regional tax checkout procedure before final settlement using the documented standard calculation for every customer and currency",
+  ],
+  [
+    "invoice totals invoiceTotals src/pricing.ts",
+    "src/pricing.ts",
+    "Totals pricing follow the regional tax table during checkout before the final rounding step using the documented helper",
+  ],
+])(
+  "one independent word cannot promote a near-copy for %s",
+  async (query, file, stem) => {
+    const result = await recallRows(
+      [
+        { files: [file], content: stem + " legacyround" },
+        { content: stem + " halfupround" },
+      ],
+      query,
+      true,
+      1,
+    );
+    expect(result).toContain("legacyround");
+    expect(result).not.toContain("halfupround");
+  },
+);
+
+test.each([1, 5])(
+  "prose naming another file cannot displace the requested file at limit %i",
+  async (limit) => {
+    const stem =
+      "invoice totals are rounded to whole cents with the regional tax helper before checkout settlement using documented standard calculation for every customer currency and region during nightly batch exports named";
+    for (const name of ["pricing.ts", "shipping.ts"]) {
+      const result = await recallRows(
+        [
+          {
+            files: ["src/pricing.ts"],
+            content: "pricing.ts: " + stem + " legacyround",
+          },
+          { content: name + ": " + stem + " halfupround" },
+        ],
+        "fix invoice totals in src/pricing.ts",
+        true,
+        limit,
+      );
+      const same = name === "pricing.ts";
+      expect(result).toContain(same ? "halfupround" : "legacyround");
+      expect(result).not.toContain(same ? "legacyround" : "halfupround");
+    }
+  },
+);
+
 test("prose agreement preserves scope, polarity and short-number guards", async () => {
   const stem =
     "invoice totals use the regional tax table during checkout before the final rounding step on database";

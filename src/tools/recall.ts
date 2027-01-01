@@ -59,18 +59,28 @@ function correctionEvidence(
   if (files.paths.size !== 1 || paths?.size !== 1) return;
   const [path] = paths.keys();
   if (!path?.includes("/")) return;
-  const outside = context.outside(path);
+  // Keep the original word boundaries of camelCase and Windows paths.
+  const outside = context.outside(paths.get(path)!);
   if (outside.length < 2) return;
   const scopes = new Set<string>();
   for (const { m, rank, nested } of hits)
     if (rank >= 2 && !nested) scopes.add(m.scope);
   return (m: Memory) => {
     if (!scopes.has(m.scope)) return false;
+    // Treat other dotted names as possible references to a different file.
+    if (m.content.includes(".")) {
+      for (const name of fileQuery(m.content, []).paths.keys())
+        if (name.includes(".") && !files.paths.has(name)) return false;
+    }
     const content = new Set(words(m.content));
+    // Compound words can put the same term in more than one concept.
+    const evidence = new Set<string>();
     let shared = 0;
     for (const concept of outside) {
-      if ([...concept].some((word) => content.has(word)) && ++shared === 2)
-        return true;
+      const matches = [...concept].filter((word) => content.has(word));
+      if (!matches.length) continue;
+      for (const word of matches) evidence.add(word);
+      if (++shared >= 2 && evidence.size >= 2) return true;
     }
     return false;
   };
