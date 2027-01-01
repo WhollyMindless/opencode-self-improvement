@@ -220,6 +220,7 @@ export function copyPriorities(
     absolute: boolean;
     nested: boolean;
   }[],
+  agreesWithProse?: (m: Memory) => boolean,
 ) {
   const priorities = new Map<Memory, number>();
   if (!references.size) return priorities;
@@ -234,6 +235,11 @@ export function copyPriorities(
     if (strength < 3 && (qualified.length || !m.files?.length)) {
       const text = normalize(m.content);
       if (qualified.some((path) => mentionsPath(text, path))) strength = 3;
+      // Missing metadata is neutral when the query independently identifies
+      // the subject. Give the copy the same priority so recency decides.
+      // A conflicting key or a path in the text still needs a real match.
+      else if (!m.files?.length && !text.includes("/") && agreesWithProse?.(m))
+        strength = 3;
       else if (
         !m.files?.length &&
         names.some((path) => mentionsPath(text, path))

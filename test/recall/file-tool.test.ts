@@ -12,7 +12,7 @@ import { removeStoreAsync } from "../helpers/remove-store.ts";
 const content = "unrelated prose with no shared vocabulary";
 
 async function recallRows(
-  rows: Array<{ files?: string[]; content: string }>,
+  rows: Array<{ files?: string[]; content: string; scope?: string }>,
   query: string,
   gate = true,
   limit = 5,
@@ -28,7 +28,7 @@ async function recallRows(
     for (const row of rows)
       await appendMemory({
         type: "learning",
-        scope: "isolated",
+        scope: row.scope ?? "isolated",
         content: row.content,
         files: row.files,
       });
@@ -220,6 +220,68 @@ test.each(["C:/repo/src/pricing.ts", 'read "src/pricing.ts"'])(
   },
 );
 
+test.each([1, 5])(
+  "independent query words let an unkeyed correction win at limit %i",
+  async (limit) => {
+    const files = ["src/pricing.ts"];
+    const content =
+      "When invoice totals differ by one cent: order totals are rounded to whole cents with the bankersround helper before regional tax gets applied during checkout";
+    const corrected = content
+      .replace("rounded", "converted")
+      .replace("bankersround", "halfupround");
+    const query = "fix invoice totals in src/pricing.ts";
+    for (const keys of [undefined, files]) {
+      const result = await recallRows(
+        [
+          { files, content },
+          { files: keys, content: corrected },
+        ],
+        query,
+        true,
+        limit,
+      );
+      expect(result).toContain("halfupround");
+      expect(result).not.toContain("bankersround");
+    }
+  },
+);
+
+test("path fragments and conflicting prose cannot stand in for a correction", async () => {
+  const stem =
+    "invoice totals pricing migrated during the regional tax checkout procedure before final settlement using the documented standard calculation for every customer and currency";
+  const exact = { files: ["src/pricing.ts"], content: stem + " legacyround" };
+  for (const [query, extra] of [
+    ["invoice src/pricing.ts", ""],
+    ["invoice totals src/pricing.ts other/file.ts", ""],
+    ["invoice totals src/pricing.ts", " mirror/pricing.tsx"],
+  ] as const) {
+    const result = await recallRows(
+      [exact, { content: stem + " halfupround" + extra }],
+      query,
+    );
+    expect(result).toContain("legacyround");
+    expect(result).not.toContain("halfupround");
+  }
+});
+
+test("prose agreement preserves scope, polarity and short-number guards", async () => {
+  const stem =
+    "invoice totals use the regional tax table during checkout before the final rounding step on database";
+  const exact = { files: ["src/pricing.ts"], content: stem + " 3 legacyround" };
+  for (const correction of [
+    { content: stem + " 3 halfupround", scope: "separate" },
+    { content: stem + " 3 never halfupround" },
+    { content: stem + " 4 halfupround" },
+  ]) {
+    const result = await recallRows(
+      [exact, correction],
+      "invoice totals src/pricing.ts",
+    );
+    expect(result).toContain("legacyround");
+    expect(result).toContain("halfupround");
+  }
+});
+
 test("an unkeyed near-copy cannot let a sibling replace the requested path", async () => {
   const stem =
     "database migration timeout retry uses advisory locks during overnight maintenance";
@@ -241,7 +303,9 @@ test("an unkeyed near-copy cannot let a sibling replace the requested path", asy
         true,
         limit,
       );
-      expect(result).toContain("port3000");
+      const plainWins = rows.indexOf(plain) > rows.indexOf(exact);
+      expect(result).toContain(plainWins ? "port3500" : "port3000");
+      expect(result).not.toContain(plainWins ? "port3000" : "port3500");
       expect(result).not.toContain("port4000");
     }
 });

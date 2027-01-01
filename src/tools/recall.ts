@@ -19,7 +19,12 @@ import {
   queryConcepts,
   recallHaystack,
 } from "../recall/gate.ts";
-import { fileContext, proseQuery, QUERY_STOPWORDS } from "../recall/score.ts";
+import {
+  fileContext,
+  proseQuery,
+  QUERY_STOPWORDS,
+  words,
+} from "../recall/score.ts";
 import { modelFacingRows } from "../recall/select.ts";
 import { isVerifiedRender, VERIFIED_CAVEAT_BODY } from "../recall/verify.ts";
 import { loadAll } from "../store/files/load.ts";
@@ -40,6 +45,35 @@ function scoreMemory(m: Memory, q: string): number {
     if (m.type.toLowerCase() === w) score += 2;
   }
   return score;
+}
+
+// Only a single qualified lookup anchors a pathless correction. Count two
+// independent query concepts in the content, excluding pieces of the path,
+// scope and aliases. This changes copy priority only, never admission.
+function correctionEvidence(
+  files: ReturnType<typeof fileQuery>,
+  context: ReturnType<typeof fileContext>,
+  hits: { m: Memory; rank: number; nested: boolean }[],
+) {
+  const [paths] = files.paths.values();
+  if (files.paths.size !== 1 || paths?.size !== 1) return;
+  const [path] = paths.keys();
+  if (!path?.includes("/")) return;
+  const outside = context.outside(path);
+  if (outside.length < 2) return;
+  const scopes = new Set<string>();
+  for (const { m, rank, nested } of hits)
+    if (rank >= 2 && !nested) scopes.add(m.scope);
+  return (m: Memory) => {
+    if (!scopes.has(m.scope)) return false;
+    const content = new Set(words(m.content));
+    let shared = 0;
+    for (const concept of outside) {
+      if ([...concept].some((word) => content.has(word)) && ++shared === 2)
+        return true;
+    }
+    return false;
+  };
 }
 
 export const register: ToolRegister = (editor, deps) => {
@@ -118,8 +152,13 @@ export const register: ToolRegister = (editor, deps) => {
               );
             });
           hits.sort(matchOrder(files, hits));
-          if (allowFile) preferExactNames(hits, fileContext(args.query).long);
-          filePriority = copyPriorities(references, hits);
+          const context = fileContext(args.query);
+          if (allowFile) preferExactNames(hits, context.long);
+          filePriority = copyPriorities(
+            references,
+            hits,
+            correctionEvidence(files, context, hits),
+          );
           results = hits.map((x) => x.m);
         }
         // the default window was 20. A live audit joined 1,090 recall
