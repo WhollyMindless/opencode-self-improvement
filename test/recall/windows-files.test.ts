@@ -33,16 +33,45 @@ test.each([
   expect(hits.map((row) => row.content)).toEqual(["correct row"]);
 });
 
-test("a Windows read preserves a stored key spanning a list separator", async () => {
+test.each([" and ", ", ", "; "])(
+  "a read treats %s inside a directory as literal",
+  async (separator) => {
+    setRepoScope(null);
+    const filePath = "C:\\repo\\src\\User" + separator + "Guide\\index.ts";
+    await seed("index.ts", "correct fallback");
+    await seed("src/User", "unrelated prefix");
+    await seed("Guide/index.ts", "unrelated suffix");
+    for (const output of ["", "ok"]) {
+      const hits = await contextualPull(
+        { tool: "read", args: { filePath } },
+        { output },
+      );
+      expect(hits.map((row) => row.content)).toEqual(["correct fallback"]);
+    }
+  },
+);
+
+test("a read still searches the output after a literal Windows path", async () => {
+  setRepoScope(null);
+  await seed("src/pricing.ts", "argument match");
+  await seed("src/money.ts", "output match");
+  const hits = await contextualPull(
+    { tool: "read", args: { filePath: "C:/repo/src/pricing.ts" } },
+    { output: "src/money.ts" },
+  );
+  expect(hits.map((row) => row.content)).toEqual([
+    "argument match",
+    "output match",
+  ]);
+});
+
+test("a Windows query preserves a stored key spanning a list separator", async () => {
   setRepoScope(null);
   const filePath = "C:\\repo\\src\\User and Guide\\index.ts";
   await seed("src/User and Guide/index.ts", "complete reference");
   await seed("src/User", "unrelated prefix");
   await seed("Guide/index.ts", "unrelated suffix");
-  const hits = await contextualPull(
-    { tool: "read", args: { filePath } },
-    { output: "" },
-  );
+  const hits = scoreMemories(filePath, await loadAll(), 3);
   expect(hits.map((row) => row.content)).toEqual(["complete reference"]);
 });
 

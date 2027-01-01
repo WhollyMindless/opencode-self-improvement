@@ -216,6 +216,7 @@ export async function contextualPull(
   const own = typeof output.output === "string" ? output.output : "";
   const term = pullQueryFor(tool, input.args, own, scope);
   if (!term) return [];
+  const args = argText(input.args);
   // Repo-scoped: model-facing reads see the CALLER's repo + global rows —
   // the pull's own sessionID, resolved before the store read.
   const reader = readerFromSid(input.sessionID);
@@ -230,7 +231,10 @@ export async function contextualPull(
     conflictCheck: contradictionSurface,
   });
   const mems = sel.rows;
-  const top = scoreMemories(term, mems, 3, use);
+  // A read supplies one path even when a directory looks like a file list.
+  // Preserve that boundary in both searches, including the output search.
+  const readPath = tool === "read" ? args.trim() : undefined;
+  const top = scoreMemories(term, mems, 3, use, undefined, readPath);
   // Merge the arguments-only search AHEAD of the combined one. The combined query
   // is longer, and a longer query raises the scorer's two-concept gate, so the
   // row the model's OWN words matched can fall out of a combined search that
@@ -244,9 +248,8 @@ export async function contextualPull(
   // on PR 457 caught, pinned by test/inject/pull-scope.test.ts.
   const merged = scope.argsUnion
     ? (() => {
-        const args = argText(input.args);
         if (!args || args === term) return top;
-        const byArgs = scoreMemories(args, mems, 3, use, top);
+        const byArgs = scoreMemories(args, mems, 3, use, top, readPath);
         const seen = new Set(byArgs.map((m) => m.ts));
         return [...byArgs, ...top.filter((m) => !seen.has(m.ts))].slice(0, 3);
       })()

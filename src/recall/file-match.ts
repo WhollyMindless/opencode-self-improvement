@@ -61,7 +61,11 @@ function windowsPair(text: string, whole: string, literal: Set<string>) {
   return paths;
 }
 
-export function fileQuery(query: string, rows: readonly Memory[]) {
+export function fileQuery(
+  query: string,
+  rows: readonly Memory[],
+  readPath?: string,
+) {
   const trimmed = query.trim();
   let whole = normalize(trimmed);
   const literal = new Set<string>();
@@ -78,17 +82,22 @@ export function fileQuery(query: string, rows: readonly Memory[]) {
   // parentheses as diagnostics, or a leading @ as a file mention.
   // Read tools pass a single Windows path, including any spaces or
   // punctuation in the checkout prefix. Don't score those as prose.
-  const pair = !literal.has(whole) && windowsPair(trimmed, whole, literal);
+  const driveRead = readPath && /^[a-z]:[\\/]/i.test(readPath) ? readPath : "";
+  const pair =
+    !driveRead && !literal.has(whole) && windowsPair(trimmed, whole, literal);
   const windowsPath =
     !pair &&
     /^(?:[a-z]:[\\/]|\\\\)[^:*\r\n"<>|?]+$/i.test(trimmed) &&
     [...literal].some((key) => whole.endsWith("/" + key));
   if (pair) {
     for (const { path, raw } of pair) add(path, raw);
-  } else if (literal.has(whole) || windowsPath) {
+  } else if (literal.has(whole) || windowsPath || driveRead === trimmed) {
     add(whole, trimmed);
   } else {
-    for (const part of trimmed.matchAll(PATH)) {
+    // The combined pull query appends tool output after the argument.
+    // Search that output without reinterpreting any part of the read path.
+    if (driveRead) add(normalize(driveRead), driveRead);
+    for (const part of trimmed.slice(driveRead.length).matchAll(PATH)) {
       const [match, , quoted] = part;
       const raw = quoted ?? match;
       // A basename at the end of a quoted command is not evidence that
@@ -110,6 +119,7 @@ export function fileQuery(query: string, rows: readonly Memory[]) {
       for (const token of tokens) {
         let path = normalize(token);
         const sole =
+          !driveRead &&
           tokens.length === 1 &&
           part.index === 0 &&
           /^[?!,;:]*$/.test(trimmed.slice(match.length));
