@@ -245,6 +245,19 @@ export function copyPriorities(
   return priorities;
 }
 
+export function mentionsQualifiedPath(
+  references: Set<string>,
+  content: string,
+) {
+  let text: string | undefined;
+  for (const path of references) {
+    if (!path.includes("/")) continue;
+    text ??= normalize(content);
+    if (mentionsPath(text, path)) return true;
+  }
+  return false;
+}
+
 function mentionsPath(text: string, path: string) {
   for (let i = text.indexOf(path); i >= 0; i = text.indexOf(path, i + 1)) {
     const end = i + path.length;

@@ -9,6 +9,7 @@ import {
   fileMatch,
   fileQuery,
   matchOrder,
+  mentionsQualifiedPath,
   preferExactNames,
 } from "../recall/file-match.ts";
 import {
@@ -98,14 +99,24 @@ export const register: ToolRegister = (editor, deps) => {
                 ),
               };
             })
-            .filter(
-              (x) =>
+            .filter((x) => {
+              // All visible file keys have now contributed their references.
+              // Give an unkeyed path mention one term of credit even when
+              // quotes or a checkout root prevent a literal query match.
+              if (
+                !x.score &&
+                !x.m.files?.length &&
+                mentionsQualifiedPath(references, x.m.content)
+              )
+                x.score = 1;
+              return (
                 x.score > 0 &&
                 (!gate ||
                   aliases.has(x.m) ||
                   x.rank > 0 ||
-                  admitsRow(x.m, concepts)),
-            );
+                  admitsRow(x.m, concepts))
+              );
+            });
           hits.sort(matchOrder(files, hits));
           if (allowFile) preferExactNames(hits, fileContext(args.query).long);
           filePriority = copyPriorities(references, hits);
