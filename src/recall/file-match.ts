@@ -29,23 +29,36 @@ function rooted(path: string) {
   return /^(?:[a-z]:)?\//.test(path);
 }
 
-// A trailing basename alone cannot establish that the entire input is
-// one read argument. Look for two independently supported paths before
-// giving up the spaces and punctuation of a Windows checkout.
-function windowsArgument(whole: string, literal: Set<string>) {
-  const keys = [...literal];
-  if (!keys.some((key) => whole.endsWith("/" + key))) return false;
-  if (!/\s/.test(whole)) return true;
-  const parts = whole.split(/\s+/);
-  const first = parts[0]!;
-  const last = normalize(parts.at(-1)!);
-  const known = (path: string) =>
+// Spaces alone can belong to the checkout. Only split an explicit list
+// when both sides identify stored, qualified files. A basename fallback
+// cannot decide whether a Windows argument is one path or two.
+function windowsPair(text: string, whole: string, literal: Set<string>) {
+  if (!/[a-z]:[\\/]/i.test(text)) return;
+  const parts = text.split(/(?:[,;]|\sand)\s+/i, 3);
+  if (parts.length !== 2) return;
+  const paths = parts.map((part) => {
+    const raw = part.trim();
+    return { raw, path: normalize(raw) };
+  });
+  if (!paths.some(({ path }) => /^[a-z]:\//.test(path))) return;
+  const keys = [...literal].filter((key) => key.includes("/"));
+  for (const { path } of paths) {
+    if (!path.includes("/")) return;
+    if (literal.has(path)) continue;
+    if (
+      !/^[a-z]:\//.test(path) ||
+      !keys.some((key) => path.endsWith("/" + key))
+    )
+      return;
+  }
+  // Preserve a stored key spanning the separator.
+  if (
     keys.some(
-      (key) => key.includes("/") && (path === key || path.endsWith("/" + key)),
-    );
-  if (!known(first) || !known(last)) return true;
-  // A stored key spanning the space is stronger evidence than its parts.
-  return keys.some((key) => /\s/.test(key) && whole.endsWith("/" + key));
+      (key) => key.length > paths[1]!.path.length && whole.endsWith("/" + key),
+    )
+  )
+    return;
+  return paths;
 }
 
 export function fileQuery(query: string, rows: readonly Memory[]) {
@@ -65,10 +78,14 @@ export function fileQuery(query: string, rows: readonly Memory[]) {
   // parentheses as diagnostics, or a leading @ as a file mention.
   // Read tools pass a single Windows path, including any spaces or
   // punctuation in the checkout prefix. Don't score those as prose.
+  const pair = !literal.has(whole) && windowsPair(trimmed, whole, literal);
   const windowsPath =
+    !pair &&
     /^(?:[a-z]:[\\/]|\\\\)[^:*\r\n"<>|?]+$/i.test(trimmed) &&
-    windowsArgument(whole, literal);
-  if (literal.has(whole) || windowsPath) {
+    [...literal].some((key) => whole.endsWith("/" + key));
+  if (pair) {
+    for (const { path, raw } of pair) add(path, raw);
+  } else if (literal.has(whole) || windowsPath) {
     add(whole, trimmed);
   } else {
     for (const part of trimmed.matchAll(PATH)) {
@@ -110,7 +127,7 @@ export function fileQuery(query: string, rows: readonly Memory[]) {
       }
     }
   }
-  return { whole, paths, trimmed };
+  return { whole, paths, trimmed, pair: !!pair };
 }
 
 // Only a complete relative path may match below a checkout root.

@@ -204,14 +204,7 @@ export function scoreMemories(
   const live = mems.filter(isInjectable);
   const concepts = queryConcepts(term);
   const files = fileQuery(term, live);
-  // In a list of file references, each other path counts as one concept
-  // regardless of slash style. Keep the original terms for prose scoring.
-  const context =
-    files.paths.size > 1 &&
-    term.includes("\\") &&
-    /(?:^|\s)[a-z]:[\\/]/i.test(term)
-      ? fileContext(term.replaceAll("\\", "/"))
-      : fileContext(term, concepts);
+  const context = fileContext(term, concepts);
   if (
     !concepts.length &&
     (!files.paths.size || QUERY_STOPWORDS.has(files.whole))
@@ -249,6 +242,9 @@ export function scoreMemories(
       }
       const fileHit =
         multiple ||
+        // Two known paths need no additional prose agreement. Backslashes
+        // otherwise make directory names count as separate prose concepts.
+        (files.pair && rank >= 2) ||
         tokens.some(
           (path) =>
             !context.long(path) ||

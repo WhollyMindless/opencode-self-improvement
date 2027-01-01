@@ -1,7 +1,6 @@
 import { expect, test } from "bun:test";
 import { setRepoScope } from "../../src/identity/repokey.ts";
 import { contextualPull } from "../../src/inject/pull.ts";
-import { fileQuery } from "../../src/recall/file-match.ts";
 import { scoreMemories } from "../../src/recall/score.ts";
 import { appendMemory } from "../../src/store/files/append.ts";
 import { loadAll } from "../../src/store/files/load.ts";
@@ -18,14 +17,28 @@ async function seed(file: string, content: string) {
   });
 }
 
-test("a Windows read preserves a stored key that spans a space", async () => {
+test.each([
+  "C:\\Users\\Alice Smith\\RUNNER~1\\repo\\src\\pricing.ts",
+  "C:\\Users\\Alice Smith\\my,proj\\repo\\src\\pricing.ts",
+  "C:\\Users\\Alice Smith!\\src\\pricing.ts",
+  "C:\\Users\\Alice Smith\\src\\pricing.ts",
+])("a single read keeps its checkout prefix intact in %s", async (filePath) => {
   setRepoScope(null);
-  const filePath = "C:\\repo\\src\\User Guide\\index.ts";
-  await seed("src/User Guide/index.ts", "complete reference");
+  await seed("Users/Alice", "unrelated prefix");
+  await seed("src/pricing.ts", "correct row");
+  const hits = await contextualPull(
+    { tool: "read", args: { filePath } },
+    { output: "" },
+  );
+  expect(hits.map((row) => row.content)).toEqual(["correct row"]);
+});
+
+test("a Windows read preserves a stored key spanning a list separator", async () => {
+  setRepoScope(null);
+  const filePath = "C:\\repo\\src\\User and Guide\\index.ts";
+  await seed("src/User and Guide/index.ts", "complete reference");
   await seed("src/User", "unrelated prefix");
   await seed("Guide/index.ts", "unrelated suffix");
-  const rows = await loadAll();
-  expect(fileQuery(filePath, rows).paths.size).toBe(1);
   const hits = await contextualPull(
     { tool: "read", args: { filePath } },
     { output: "" },
@@ -39,13 +52,25 @@ for (const fallback of [false, true]) {
     "src/money.ts and C:/repo/src/pricing.ts",
     "C:\\repo\\src\\pricing.ts and src\\money.ts",
     "src\\money.ts and C:\\repo\\src\\pricing.ts",
+    "C:/repo/src/pricing.ts, src/money.ts",
+    "C:\\Users\\Jane Doe\\repo\\src\\pricing.ts and src\\money.ts",
+    "C:\\repo\\src\\pricing\\index.ts and lib\\money\\index.ts",
+    "lib\\money\\index.ts and C:\\repo\\src\\pricing\\index.ts",
   ])(
     "both Windows file references survive (fallback " + fallback + "): %s",
     async (query) => {
       setRepoScope(null);
-      await seed("src/pricing.ts", "correct alpha");
-      await seed("src/money.ts", "correct beta");
-      if (fallback) await seed("money.ts", "fallback gamma");
+      const sharedName = query.includes("index.ts");
+      await seed(
+        sharedName ? "src/pricing/index.ts" : "src/pricing.ts",
+        "correct alpha",
+      );
+      await seed(
+        sharedName ? "lib/money/index.ts" : "src/money.ts",
+        "correct beta",
+      );
+      if (fallback)
+        await seed(sharedName ? "index.ts" : "money.ts", "fallback gamma");
 
       const rows = await loadAll();
       expect(rows).toHaveLength(fallback ? 3 : 2);
