@@ -480,6 +480,65 @@ test("an unkeyed near-copy cannot let a sibling replace the requested path", asy
     }
 });
 
+function orders<T>(rows: T[]): T[][] {
+  if (rows.length < 2) return [rows];
+  return rows.flatMap((row, i) =>
+    orders(rows.toSpliced(i, 1)).map((rest) => [row, ...rest]),
+  );
+}
+
+// "nightly" ranks the correction and the sibling above the exact row, and a
+// second exact row removes the priority a single file hit would get.
+test.each([1, 5])(
+  "a better prose match cannot restore the superseded exact row at limit %i",
+  async (limit) => {
+    const stem =
+      "invoice totals use the standard regional tax calculation during checkout before final settlement for every customer using helper ";
+    const files = ["src/pricing.ts"];
+    const exact = { files, content: stem + "legacyround" };
+    const plain = { content: stem + "nightly halfupround" };
+    const sibling = {
+      files: ["other/pricing.ts"],
+      content: stem + "nightly siblinground",
+    };
+    const unrelated = { files, content: "Build instructions live under docs." };
+    for (const rows of orders([exact, plain, sibling])) {
+      const result = await recallRows(
+        [...rows, unrelated],
+        "invoice totals nightly src/pricing.ts",
+        true,
+        limit,
+      );
+      const plainWins = rows.indexOf(plain) > rows.indexOf(exact);
+      expect(result).toContain(plainWins ? "halfupround" : "legacyround");
+      expect(result).not.toContain(plainWins ? "legacyround" : "halfupround");
+      expect(result).not.toContain("siblinground");
+      if (limit === 5) expect(result).toContain("Build instructions");
+    }
+  },
+);
+
+test("a name added by the correction keeps the exact row, a shared one does not", async () => {
+  const stem =
+    "invoice totals use the standard regional tax calculation during checkout before final settlement for every customer using helper";
+  for (const name of ["shared/tax", "价格.tsx", "mirror\\pricing"]) {
+    const exact = { files: ["src/pricing.ts"], content: stem + " legacyround" };
+    for (const shared of [true, false]) {
+      const result = await recallRows(
+        [
+          shared
+            ? { ...exact, content: `${exact.content} ${name}` }
+            : { ...exact, content: `${exact.content} tax` },
+          { content: `${stem} halfupround ${name}` },
+        ],
+        "invoice totals src/pricing.ts",
+      );
+      expect(result).toContain(shared ? "halfupround" : "legacyround");
+      expect(result).not.toContain(shared ? "legacyround" : "halfupround");
+    }
+  }
+});
+
 test("a correction can identify a bare file in prose without file keys", async () => {
   const stem =
     "index.ts computes currency values using the standard rounding helper named";

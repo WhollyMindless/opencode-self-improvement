@@ -3,10 +3,10 @@ import { firstFrontierTap, markFrontierTap } from "../capture/triggers.ts";
 import { formatMemory } from "../inject/format.ts";
 import { ambiguousLine } from "../recall/ambiguous.ts";
 import { isDisputedSpec } from "../recall/conflicts.ts";
+import { type CorrectionRule, correctionRule } from "../recall/corrections.ts";
 import { dedupeThreshold, dedupeWindowGrouped } from "../recall/dedupe.ts";
 import {
   copyPriorities,
-  correctionProse,
   fileMatch,
   fileQuery,
   matchOrder,
@@ -20,12 +20,7 @@ import {
   queryConcepts,
   recallHaystack,
 } from "../recall/gate.ts";
-import {
-  fileContext,
-  proseQuery,
-  QUERY_STOPWORDS,
-  words,
-} from "../recall/score.ts";
+import { fileContext, proseQuery, QUERY_STOPWORDS } from "../recall/score.ts";
 import { modelFacingRows } from "../recall/select.ts";
 import { isVerifiedRender, VERIFIED_CAVEAT_BODY } from "../recall/verify.ts";
 import { loadAll } from "../store/files/load.ts";
@@ -46,43 +41,6 @@ function scoreMemory(m: Memory, q: string): number {
     if (m.type.toLowerCase() === w) score += 2;
   }
   return score;
-}
-
-// Only a single qualified lookup anchors a pathless correction. Count two
-// independent query concepts in the content, excluding pieces of the path,
-// scope and aliases. This changes copy priority only, never admission.
-function correctionEvidence(
-  files: ReturnType<typeof fileQuery>,
-  context: ReturnType<typeof fileContext>,
-  hits: { m: Memory; rank: number; nested: boolean }[],
-) {
-  const [paths] = files.paths.values();
-  if (files.paths.size !== 1 || paths?.size !== 1) return;
-  const [path] = paths.keys();
-  if (!path?.includes("/")) return;
-  // Keep the original word boundaries of camelCase and Windows paths.
-  const outside = context.outside(paths.get(path)!);
-  if (outside.length < 2) return;
-  const anchors = new Set<Memory>();
-  for (const { m, rank, nested } of hits)
-    if (rank >= 2 && !nested) anchors.add(m);
-  if (!anchors.size) return;
-  return (anchor: Memory, m: Memory) => {
-    if (!anchors.has(anchor) || m.files?.length) return false;
-    const prose = correctionProse(m.content, anchor.content, path);
-    if (!prose) return false;
-    const content = new Set(words(prose));
-    // Compound words can put the same term in more than one concept.
-    const evidence = new Set<string>();
-    let shared = 0;
-    for (const concept of outside) {
-      const matches = [...concept].filter((word) => content.has(word));
-      if (!matches.length) continue;
-      for (const word of matches) evidence.add(word);
-      if (++shared >= 2 && evidence.size >= 2) return true;
-    }
-    return false;
-  };
 }
 
 export const register: ToolRegister = (editor, deps) => {
@@ -112,7 +70,7 @@ export const register: ToolRegister = (editor, deps) => {
           results = results.filter((m) => m.scope.includes(args.scope!));
         if (args.type) results = results.filter((m) => m.type === args.type);
         let filePriority: ReadonlyMap<Memory, number> | undefined;
-        let canCorrect: ReturnType<typeof correctionEvidence>;
+        let corrections: CorrectionRule | undefined;
         if (args.query) {
           const gate = gateEnabled();
           const files = fileQuery(args.query, results);
@@ -162,10 +120,10 @@ export const register: ToolRegister = (editor, deps) => {
               );
             });
           hits.sort(matchOrder(files, hits));
-          const context = fileContext(args.query);
-          if (allowFile) preferExactNames(hits, context.long);
+          const queryContext = fileContext(args.query);
+          if (allowFile) preferExactNames(hits, queryContext.long);
           filePriority = copyPriorities(references, hits);
-          canCorrect = correctionEvidence(files, context, hits);
+          corrections = correctionRule(files, queryContext, hits);
           results = hits.map((x) => x.m);
         }
         // the default window was 20. A live audit joined 1,090 recall
@@ -194,7 +152,7 @@ export const register: ToolRegister = (editor, deps) => {
               dedupeAt,
               undefined,
               filePriority,
-              canCorrect,
+              corrections,
             )
           : { rows: results.slice(-limit), groups: [] };
         const limited = grouped.rows;

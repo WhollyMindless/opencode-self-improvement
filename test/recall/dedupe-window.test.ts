@@ -568,3 +568,89 @@ describe("dedupeWindowGrouped", () => {
     ).toBeGreaterThan(5);
   });
 });
+
+describe("corrections of the requested file's rows", () => {
+  const stem =
+    "invoice totals use the standard regional tax calculation during checkout before final settlement for every customer using helper";
+  const at = (second: number, text: string) =>
+    mem("billing", `${stem} ${text}`, `2026-01-01T00:00:0${second}.000Z`);
+  const exact = at(1, "legacyround");
+  exact.files = ["src/pricing.ts"];
+  const elsewhere = (text: string) => ({
+    ...at(3, text),
+    files: ["other/pricing.ts"],
+  });
+  const permutations = <T>(rows: T[]): T[][] =>
+    rows.length < 2
+      ? [rows]
+      : rows.flatMap((row, i) =>
+          permutations(rows.toSpliced(i, 1)).map((rest) => [row, ...rest]),
+        );
+  const resolve = (
+    ranked: Memory[],
+    unkeyed: Memory[],
+    limit: number,
+    grouping = true,
+  ) =>
+    dedupeWindowGrouped(ranked, limit, 0.8, grouping, new Map([[exact, 3]]), {
+      anchors: new Set([exact]),
+      supported: (m) => unkeyed.includes(m),
+      compatible: () => true,
+    }).rows;
+
+  test("every rank order returns the correction, also when the sibling only resembles the exact row", () => {
+    const plain = at(2, "nightly halfupround");
+    for (const sibling of [
+      elsewhere("nightly siblinground"),
+      elsewhere("weekly regionwide siblinground"),
+    ]) {
+      const similar = sibling.content.includes("nightly");
+      expect(jaccard(contentTokens(plain), contentTokens(sibling)) >= 0.8).toBe(
+        similar,
+      );
+      for (const ranked of permutations([exact, plain, sibling]))
+        for (const limit of [1, 5])
+          for (const grouping of [true, false])
+            expect(resolve(ranked, [plain], limit, grouping)).toEqual([plain]);
+    }
+  });
+
+  test("a correction of a correction wins without resembling the original", () => {
+    const first = at(2, "nightly halfupround");
+    const latest = at(4, "nightly halfupround ledger export");
+    latest.content = latest.content.replace("standard ", "");
+    expect(jaccard(contentTokens(exact), contentTokens(latest))).toBeLessThan(
+      0.8,
+    );
+    const sibling = elsewhere("nightly siblinground");
+    for (const ranked of permutations([exact, first, latest, sibling]))
+      for (const limit of [1, 5])
+        expect(resolve(ranked, [first, latest], limit)).toEqual([latest]);
+  });
+
+  test("the winner takes the best slot and frees the others for distinct rows", () => {
+    const plain = at(2, "halfupround");
+    const sibling = elsewhere("siblinground");
+    const ranked = [sibling, OTHER, exact, PERMIT, plain];
+    expect(resolve(ranked, [plain], 3)).toEqual([plain, OTHER, PERMIT]);
+  });
+
+  test("an unsupported unkeyed row keeps its rank in a narrow window", () => {
+    const plain = at(2, "nightly halfupround");
+    const unsupported = at(3, "nightly latestround");
+    const ranked = [unsupported, plain, exact];
+    expect(resolve(ranked, [plain], 1)).toEqual([unsupported]);
+    expect(resolve(ranked, [plain], 5)).toEqual([plain]);
+  });
+
+  test("an older or rejected unkeyed copy leaves the exact row in place", () => {
+    const older = at(0, "halfupround");
+    const newer = at(2, "halfupround");
+    for (const limit of [1, 5]) {
+      for (const ranked of permutations([exact, older]))
+        expect(resolve(ranked, [older], limit)).toEqual([exact]);
+    }
+    for (const ranked of permutations([exact, newer]))
+      expect(resolve(ranked, [], 5)).toEqual([exact]);
+  });
+});

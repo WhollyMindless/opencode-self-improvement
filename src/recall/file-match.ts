@@ -245,28 +245,19 @@ export function copyPriorities(
   return priorities;
 }
 
-// Dotted tokens can be filenames or shared code terms. Exclude them
-// from prose evidence and reject a new name belonging to another file.
-export function correctionProse(
-  content: string,
-  original: string,
-  path: string,
-) {
-  if (/[\\/]/.test(content)) return;
-  const requested = basename(path);
-  if (requested.includes(".") && !content.includes(".")) return content;
-  let shared: Set<string> | undefined;
+// Separate the names in a row from its prose. Anything with a dot or a
+// separator can be a file, including code such as Math.round. `own` lists the
+// requested file's names, which are neither evidence nor a conflict.
+export function splitNames(content: string, own: ReadonlySet<string>) {
+  const names = new Set<string>();
   const prose: string[] = [];
   for (const token of content.match(REFERENCE) ?? []) {
     const name = normalize(token).replace(/^@/, "");
-    if (name === requested) continue;
-    if (!name.includes(".")) prose.push(token);
-    else {
-      shared ??= new Set((original.match(REFERENCE) ?? []).map(normalize));
-      if (!shared.has(name)) return;
-    }
+    if (own.has(name)) continue;
+    if (/[./]/.test(name)) names.add(name);
+    else prose.push(token);
   }
-  return prose.join(" ");
+  return { names, prose: prose.join(" ") };
 }
 
 export function mentionsQualifiedPath(
