@@ -343,14 +343,16 @@ export function dedupeWindowGrouped(
           }
         }
       }
-      const wins = clashes.every((pos) => {
+      let wins = true;
+      for (const pos of clashes) {
         const other = ranked[kept[pos]!]!;
-        const otherSource = canCorrect?.(candidate, other) ? candidate : other;
-        return (
-          (priority(source) - priority(otherSource) ||
-            cmpTs(candidate.ts, other.ts)) > 0
-        );
-      });
+        const recency = cmpTs(candidate.ts, other.ts);
+        // A higher prose score can put the correction in the window first.
+        // It keeps the file priority when it defeats the incoming file row.
+        if (recency <= 0 && canCorrect?.(candidate, other))
+          inherited?.set(other, candidate);
+        if ((priority(source) - priority(other) || recency) <= 0) wins = false;
+      }
       if (wins) {
         if (source !== candidate) inherited?.set(candidate, source);
         kept[clashes[0]!] = i;

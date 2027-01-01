@@ -360,22 +360,29 @@ test.each([1, 5])(
 test.each([1, 5])(
   "a camel-case filename cannot supply prose agreement at limit %i",
   async (limit) => {
-    for (const prose of ["", "invoice totals "]) {
-      const stem =
-        "invoiceTotals.ts: " +
-        prose +
-        "use the standard regional tax calculation during checkout before final settlement for every customer using helper ";
-      const result = await recallRows(
-        [
-          { files: ["src/invoicetotals.ts"], content: stem + "legacyround" },
-          { content: stem + "halfupround" },
-        ],
-        "invoice totals src/invoicetotals.ts",
-        true,
-        limit,
-      );
-      expect(result).toContain(prose ? "halfupround" : "legacyround");
-      expect(result).not.toContain(prose ? "legacyround" : "halfupround");
+    for (const extension of [".ts", ""]) {
+      for (const prose of ["", "invoice totals "]) {
+        const stem =
+          "invoiceTotals" +
+          extension +
+          ": " +
+          prose +
+          "use the standard regional tax calculation during checkout before final settlement for every customer using helper ";
+        const result = await recallRows(
+          [
+            {
+              files: ["src/invoicetotals" + extension],
+              content: stem + "legacyround",
+            },
+            { content: stem + "halfupround" },
+          ],
+          "invoice totals src/invoicetotals" + extension,
+          true,
+          limit,
+        );
+        expect(result).toContain(prose ? "halfupround" : "legacyround");
+        expect(result).not.toContain(prose ? "legacyround" : "halfupround");
+      }
     }
   },
 );
@@ -419,6 +426,31 @@ test("prose agreement preserves scope, polarity and short-number guards", async 
     expect(result).toContain("halfupround");
   }
 });
+
+test.each([1, 5])(
+  "a correction ranked before the exact row keeps its file priority at limit %i",
+  async (limit) => {
+    const stem =
+      "database migration timeout retry uses advisory locks during overnight maintenance";
+    const result = await recallRows(
+      [
+        { files: ["src/a/index.ts"], content: stem + " port3000" },
+        { content: stem + " port3500" },
+        { files: ["src/b/index.ts"], content: stem + " port4000" },
+        {
+          files: ["src/a/index.ts"],
+          content: "Build instructions live under docs.",
+        },
+      ],
+      "database retry port3500 src/a/index.ts",
+      true,
+      limit,
+    );
+    expect(result).toContain("port3500");
+    expect(result).not.toContain("port4000");
+    expect(result).not.toContain("port3000");
+  },
+);
 
 test("an unkeyed near-copy cannot let a sibling replace the requested path", async () => {
   const stem =

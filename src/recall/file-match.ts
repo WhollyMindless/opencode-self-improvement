@@ -253,14 +253,15 @@ export function correctionProse(
   path: string,
 ) {
   if (/[\\/]/.test(content)) return;
-  if (!content.includes(".")) return content;
   const requested = basename(path);
+  if (requested.includes(".") && !content.includes(".")) return content;
   let shared: Set<string> | undefined;
   const prose: string[] = [];
   for (const token of content.match(REFERENCE) ?? []) {
     const name = normalize(token).replace(/^@/, "");
+    if (name === requested) continue;
     if (!name.includes(".")) prose.push(token);
-    else if (name !== requested) {
+    else {
       shared ??= new Set((original.match(REFERENCE) ?? []).map(normalize));
       if (!shared.has(name)) return;
     }
