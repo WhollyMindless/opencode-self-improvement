@@ -542,6 +542,71 @@ test("filename priority cannot hide a correction beyond a full window", async ()
   }
 });
 
+test.each([1, 5])(
+  "relative suffix matches do not replace the exact path at limit %i",
+  async (limit) => {
+    const stem =
+      "database migration timeout retry uses advisory locks during overnight maintenance";
+    const file = "apps/web/index.ts";
+    const exact = { files: [file], content: stem + " port3000" };
+    const mirror = { files: ["mirror/" + file], content: stem + " port4000" };
+    const shorter = { files: ["web/index.ts"], content: stem + " port4000" };
+    for (const fallback of [mirror, shorter]) {
+      for (const rows of [
+        [exact, fallback],
+        [fallback, exact],
+      ]) {
+        const result = await recallRows(rows, file, true, limit);
+        expect(result).toContain("port3000");
+        expect(result).not.toContain("port4000");
+      }
+      expect(await recallRows([fallback], file, true, limit)).toContain(
+        "port4000",
+      );
+    }
+    const checkout = "C:/repo/" + file;
+    for (const files of [
+      [file],
+      [checkout],
+      ["/repo/" + file],
+      [checkout, "mirror/" + file],
+      ["mirror/" + file, checkout],
+    ]) {
+      const correction = { files, content: stem + " port5000" };
+      const result = await recallRows(
+        [exact, mirror, correction],
+        file,
+        true,
+        limit,
+      );
+      expect(result).toContain("port5000");
+      expect(result).not.toContain("port3000");
+      expect(result).not.toContain("port4000");
+    }
+    // A checkout prefix on the query also identifies the same file.
+    const rooted = { files: [checkout], content: stem + " port2000" };
+    expect(await recallRows([rooted, exact], checkout, true, limit)).toContain(
+      "port3000",
+    );
+  },
+);
+
+test("a shorter key still counts as a correction when the prose names the exact path", async () => {
+  const file = "apps/web/index.ts";
+  const stem =
+    "database migration timeout retry uses advisory locks during overnight maintenance " +
+    file;
+  const result = await recallRows(
+    [
+      { files: [file], content: stem + " port3000" },
+      { files: ["web/index.ts"], content: stem + " port4000" },
+    ],
+    file,
+  );
+  expect(result).toContain("port4000");
+  expect(result).not.toContain("port3000");
+});
+
 test("deduplication still prefers the newest copy for the same file", async () => {
   const stem =
     "database migration timeout retry uses advisory locks during overnight maintenance";

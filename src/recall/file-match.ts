@@ -151,6 +151,7 @@ export function fileMatch(
   let token = "";
   let exactName = false;
   let absolute = false;
+  let nested = false;
   const tokens: string[] = [];
   const names: string[] = [];
   let exact = "";
@@ -166,6 +167,7 @@ export function fileMatch(
         tokens: [query.trimmed],
         names,
         absolute: false,
+        nested: false,
         multiple: false,
         exactName: false,
       };
@@ -185,6 +187,10 @@ export function fileMatch(
       }
       const literalName = strength === 1 && key === path;
       if (strength < rank) continue;
+      // A relative suffix is weaker in either direction. A checkout root
+      // on the key or the query can still identify the same file.
+      const relativeSuffix = strength === 2 && !rooted(long);
+      nested = strength > rank ? relativeSuffix : nested && relativeSuffix;
       if (strength > rank || (literalName && !exactName)) {
         rank = strength;
         token = raw;
@@ -198,7 +204,7 @@ export function fileMatch(
       }
     }
   }
-  return { rank, token, tokens, names, multiple, exactName, absolute };
+  return { rank, token, tokens, names, multiple, exactName, absolute, nested };
 }
 
 // Resolve the identity of a near-copy once, before comparing timestamps.
@@ -207,16 +213,23 @@ export function fileMatch(
 // different qualified key.
 export function copyPriorities(
   references: Set<string>,
-  hits: { m: Memory; rank: number; exactName: boolean; absolute: boolean }[],
+  hits: {
+    m: Memory;
+    rank: number;
+    exactName: boolean;
+    absolute: boolean;
+    nested: boolean;
+  }[],
 ) {
   const priorities = new Map<Memory, number>();
   if (!references.size) return priorities;
   const qualified = [...references].filter((path) => path.includes("/"));
   const names = [...references].filter((path) => !path.includes("/"));
-  for (const { m, rank, exactName, absolute } of hits) {
-    // Qualified path > literal name (possibly rooted) > suffix > no evidence.
+  for (const { m, rank, exactName, absolute, nested } of hits) {
+    // Qualified path > nested path or literal name > basename fallback.
     let strength = rank;
-    if (rank >= 2) strength = rank === 4 && !qualified.length ? 2 : 3;
+    if (rank >= 2)
+      strength = nested || (rank === 4 && !qualified.length) ? 2 : 3;
     else if (exactName || absolute) strength = 2;
     if (strength < 3 && (qualified.length || !m.files?.length)) {
       const text = normalize(m.content);

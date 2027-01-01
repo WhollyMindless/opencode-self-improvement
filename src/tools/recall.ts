@@ -91,6 +91,7 @@ export const register: ToolRegister = (editor, deps) => {
                 names,
                 exactName,
                 absolute,
+                nested: hit.nested,
                 score: Math.max(
                   scoreMemory(m, rankingQuery),
                   aliases.has(m) ? 1 : 0,
