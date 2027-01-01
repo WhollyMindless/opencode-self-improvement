@@ -45,7 +45,7 @@ import * as storeFiles from "../../src/store/files/load.ts";
 import { loadAll } from "../../src/store/files/load.ts";
 import { snapshotFiles } from "../../src/store/files/snapshots.ts";
 import { markSuperseded } from "../../src/store/files/supersede.ts";
-import { readRides } from "../../src/telemetry/ledger.ts";
+import { readLedger, readRides } from "../../src/telemetry/ledger.ts";
 import { editMemory } from "../../src/viewer/mutate.ts";
 import { loadPlugin } from "../harness.ts";
 import { readEvidenceLog as evidence } from "../helpers/logfmt.ts";
@@ -91,11 +91,15 @@ function seed(
 }
 
 function rewriteContent(ts: string, content: string): void {
+  rewriteFields(ts, { content });
+}
+
+function rewriteFields(ts: string, changes: Fields): void {
   const file = join(memoryRoot(), `${ts.split("T")[0]}.logfmt`);
   const lines = readFileSync(file, "utf8").trimEnd().split("\n");
   const rewritten = lines.map((line) => {
     const fields = parseLine(line);
-    return fields?.ts === ts ? formatLine({ ...fields, content }) : line;
+    return fields?.ts === ts ? formatLine({ ...fields, ...changes }) : line;
   });
   writeFileSync(file, `${rewritten.join("\n")}\n`);
 }
@@ -1285,6 +1289,133 @@ describe("epoch freeze (cache-safe injection)", () => {
     expect(epochRecomputes(sid).map((e) => e.reason)).toEqual(["first"]);
   });
 
+  test("a withheld alias cannot evict a held correction from a one-row budget", async () => {
+    process.env.OPENCODE_MEMORY_INJECT_BUDGET = "180";
+    const sid = "ses-held-alias";
+    const old = "The widget deployment uses the blue release lane for staging.";
+    const id = seed("pattern", "deploy", old, {
+      ts: "2026-10-01T09:00:00.000Z",
+    });
+    const loaded = await loadPlugin(liveRoot);
+    const prompt = "widget deployment zephyrlane marigold violet quartz";
+    const before = await deliveredBlock(loaded, sid, prompt);
+    expect(before).toContain(old);
+    const tip = await updateDeployment(
+      loaded,
+      sid,
+      id,
+      old.replace("blue", "green"),
+    );
+    expect(await deliveredContextBlock(loaded, sid)).toBe(before);
+    const sibling = await rememberAs(
+      "ses-sibling",
+      "pattern",
+      "api",
+      "The staging API rate limit is 120 requests per minute per key.",
+    );
+    expect(await deliveredContextBlock(loaded, sid)).toBe(before);
+    rewriteFields(sibling, { kw: "zephyrlane,marigold,violet,quartz" });
+    expect(await deliveredContextBlock(loaded, sid)).toBe(before);
+    expect(epochRecomputes(sid)).toHaveLength(1);
+    expect((await readLedger()).byRow.has(tip)).toBe(false);
+    const fresh = await deliveredBlock(loaded, "ses-fresh-alias", prompt);
+    expect(fresh).toContain("The staging API rate limit");
+    expect(fresh).not.toContain("green release lane");
+  });
+
+  test("a withheld alias cannot credit a byte-identical sibling correction twice", async () => {
+    const sid = "ses-identical-alias";
+    const content =
+      "The widget deployment uses the blue release lane for staging.";
+    const id = seed("pattern", "deploy", content, {
+      ts: "2026-10-01T09:00:00.000Z",
+    });
+    const loaded = await loadPlugin(liveRoot);
+    const before = await deliveredBlock(
+      loaded,
+      sid,
+      "widget deployment zephyrlane marigold",
+    );
+    expect(before).toContain(content);
+    const next = seed("pattern", "deploy", content, {
+      ts: "2026-10-01T09:00:01.000Z",
+    });
+    await markSuperseded(id, { superseded_by: next, reason: "update" });
+    expect(await deliveredContextBlock(loaded, sid)).toBe(before);
+    const sibling = seed(
+      "pattern",
+      "api",
+      "The staging API limit is 120 requests per minute.",
+      { ts: "2026-10-01T09:00:02.000Z" },
+    );
+    expect(await deliveredContextBlock(loaded, sid)).toBe(before);
+    rewriteFields(sibling, { kw: "zephyrlane,marigold" });
+    expect(await deliveredContextBlock(loaded, sid)).toBe(before);
+    const ledger = await readLedger();
+    expect(ledger.byRow.get(id)?.count).toBe(1);
+    expect(ledger.byRow.has(next)).toBe(false);
+    expect(epochRecomputes(sid)).toHaveLength(1);
+  });
+
+  test("a sibling correction becomes relevant when it gains a matching alias", async () => {
+    const sid = "ses-alias-successor";
+    const id = seed(
+      "pattern",
+      "deploy",
+      "The widget deployment uses the blue release lane.",
+      { status: "settled", ts: "2026-10-01T09:00:00.000Z" },
+    );
+    seed("pattern", "api", "API capacity is 120 items per page.", {
+      status: "settled",
+      ts: "2026-10-01T09:00:01.000Z",
+    });
+    const loaded = await loadPlugin(liveRoot);
+    expect(
+      await deliveredBlock(loaded, sid, "zephyrlane marigold"),
+    ).not.toContain("deployment");
+    const next = seed(
+      "pattern",
+      "deploy",
+      "The widget deployment uses the green release lane.",
+      { status: "settled", ts: "2026-10-01T09:00:02.000Z" },
+    );
+    await markSuperseded(id, { superseded_by: next, reason: "update" });
+    expect(await deliveredContextBlock(loaded, sid)).not.toContain(
+      "green release",
+    );
+    rewriteFields(next, { kw: "zephyrlane,marigold" });
+    expect(await deliveredContextBlock(loaded, sid)).toContain("green release");
+    expect((await readLedger()).byRow.get(next)?.count).toBe(1);
+  });
+
+  test("a second alias edit keeps a sibling addition out after a rebuild", async () => {
+    const sid = "ses-alias-rebuild";
+    const id = seed(
+      "pattern",
+      "deploy",
+      "The widget deployment uses the blue release lane.",
+      { ts: "2026-10-01T09:00:00.000Z" },
+    );
+    const loaded = await loadPlugin(liveRoot);
+    expect(
+      await deliveredBlock(loaded, sid, "zephyrlane marigold"),
+    ).not.toContain("deployment");
+    const sibling = seed(
+      "pattern",
+      "staging",
+      "Confirm zephyrlane marigold approval with the staging team.",
+      { ts: "2026-10-01T10:00:00.000Z" },
+    );
+    expect(await deliveredContextBlock(loaded, sid)).not.toContain("approval");
+    rewriteFields(id, { kw: "zephyrlane,marigold" });
+    const first = await deliveredContextBlock(loaded, sid);
+    expect(first).toContain("deployment");
+    expect(first).not.toContain("approval");
+    rewriteFields(id, { kw: "zephyrlane,marigold,unrelated" });
+    expect(await deliveredContextBlock(loaded, sid)).toBe(first);
+    expect((await readLedger()).byRow.has(sibling)).toBe(false);
+  });
+
   test("a held correction does not admit a sibling's unrelated write", async () => {
     const old = "The widget deployment uses the blue release lane for staging.";
     const corrected =
@@ -1346,7 +1477,12 @@ describe("epoch freeze (cache-safe injection)", () => {
     );
     expect(before).toContain(deployment);
     // A sibling's unrelated row is withheld (a foreign pure addition).
-    await rememberAs("ses-sibling", "pattern", "staging", approval);
+    const sibling = await rememberAs(
+      "ses-sibling",
+      "pattern",
+      "staging",
+      approval,
+    );
     expect(await deliveredContextBlock(loaded, sid)).not.toContain(approval);
     // Block the reader's visible row. This forces a rebuild, but the withheld
     // sibling write must stay out of the delivered bytes.
@@ -1354,6 +1490,9 @@ describe("epoch freeze (cache-safe injection)", () => {
     const after = await deliveredContextBlock(loaded, sid);
     expect(after).not.toContain(deployment);
     expect(after).not.toContain(approval);
+    rewriteFields(sibling, { kw: "unrelated" });
+    expect(await deliveredContextBlock(loaded, sid)).toBe(after);
+    expect((await readLedger()).byRow.has(sibling)).toBe(false);
     // A rebuild must not make the withheld addition eligible on the next turn.
     expect(
       await deliveredBlock(loaded, sid, "staging approval sign-off"),
@@ -2814,6 +2953,52 @@ describe("frontierBudget", () => {
 });
 
 describe("storeVersion", () => {
+  for (const [field, query] of [
+    ["kw", "zephyrlane marigold"],
+    ["files", "src/zephyrlane.ts"],
+  ] as const) {
+    test(`repeated prompts follow ${field} changes without crediting identical bytes twice`, async () => {
+      const sid = "ses-alias";
+      rememberSessionDir(sid, liveRoot);
+      const content =
+        "The staging API rate limit is 120 requests per minute per key.";
+      const ts = seed("pattern", "api", content, { status: "settled" });
+      const file = join(memoryRoot(), `${ts.split("T")[0]}.logfmt`);
+      const row = parseLine(readFileSync(file, "utf8").trim());
+      // Model the alias write when retirement fails. A normal retirement
+      // already changes the active row set and forces a refresh.
+      const replaceKeys = (keys?: string) =>
+        writeFileSync(file, `${formatLine({ ...row, [field]: keys })}\n`);
+      const credits: string[][] = [];
+      const sessions = testEpochs(async (_sid, rows) => {
+        credits.push(rows.map((m) => m.ts));
+      });
+      const deliver = async () => {
+        await sessions.prompt(sid, query);
+        const parts: string[] = [];
+        await sessions.deliver(sid, (text) => parts.push(text));
+        return parts
+          .filter((text) => text.includes("## Relevant durable memory"))
+          .join("");
+      };
+      replaceKeys("unrelated.txt");
+      expect(await deliver()).not.toContain(content);
+      const initialCalls = credits.length;
+      const initialEvents = epochRecomputes(sid).length;
+      replaceKeys(query);
+      const added = await deliver();
+      expect(added).toContain(content);
+      expect(credits.slice(initialCalls)).toEqual([[ts]]);
+      expect(epochRecomputes(sid)).toHaveLength(initialEvents + 1);
+      replaceKeys(`${query},unrelated.txt`);
+      expect(await deliver()).toBe(added);
+      expect(credits.slice(initialCalls)).toEqual([[ts]]);
+      expect(epochRecomputes(sid)).toHaveLength(initialEvents + 1);
+      replaceKeys();
+      expect(await deliver()).not.toContain(content);
+    });
+  }
+
   test("stable for unchanged rows; changes when visible content changes", async () => {
     expect(await storeVersion()).toBe("0:"); // empty store
     const ts = seed("pattern", "s", "one durable fact");
