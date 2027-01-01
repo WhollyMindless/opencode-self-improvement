@@ -170,6 +170,7 @@ export function fileQuery(
         let path = normalize(token);
         if (
           !quoted &&
+          !path.startsWith("@") &&
           token === raw &&
           (!readPath || part.index + driveRead.length >= readPath.length)
         )

@@ -318,6 +318,7 @@ describe("file-keyed surfacing", () => {
   });
 
   test.each([
+    ["open @pkg/pricing.ts旧", "pkg/pricing.ts旧", "@pkg/pricing.ts"],
     ["旧src/pricing.ts", "C:/repo/旧src/pricing.ts", "src/pricing.ts"],
     ["open 旧src/pricing.ts", "mirror/旧src/pricing.ts", "src/pricing.ts"],
     ["src/pricing.ts旧", "C:/repo/src/pricing.ts旧", "src/pricing.ts"],

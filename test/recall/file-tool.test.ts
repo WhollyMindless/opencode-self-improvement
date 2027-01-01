@@ -71,6 +71,7 @@ test.each([
 });
 
 test.each([
+  ["open @shared/pricing.ts旧", "shared/pricing.ts旧", "@shared/pricing.ts"],
   ["修复src/pricing.ts", "src/pricing.ts", "pricing.ts"],
   [
     "请 修复packages/core/src/index.ts",
