@@ -29,6 +29,45 @@ function rooted(path: string) {
   return /^(?:[a-z]:)?\//.test(path);
 }
 
+// Chinese, Japanese and Korean prose can touch both ends of a path.
+// Script extensions include the long vowel mark in words such as エラー.
+const ADJACENT_PROSE =
+  /[\p{Script_Extensions=Han}\p{Script_Extensions=Hiragana}\p{Script_Extensions=Katakana}\p{Script_Extensions=Hangul}]+/u;
+
+const PROSE_BOUNDARY = /[\s?!,;:，。！？；：、（）]/u;
+
+function adjacentPath(
+  path: string,
+  literal: Set<string>,
+  part: RegExpExecArray,
+): string {
+  if (!path.includes("/") || literal.has(path) || !ADJACENT_PROSE.test(path))
+    return path;
+  // Keep explicit relative paths literal. Normalization hides the leading
+  // dot and trailing separators, so check the original token here.
+  const { input, index } = part;
+  if (
+    /^\.[\\/]/.test(part[0]) ||
+    /[\\/.]$/.test(part[0]) ||
+    !PROSE_BOUNDARY.test(input[index - 1] ?? " ") ||
+    !PROSE_BOUNDARY.test(input[index + part[0].length] ?? " ")
+  )
+    return path;
+  const parts = path.split(ADJACENT_PROSE).filter(Boolean);
+  const key = parts[0];
+  if (parts.length !== 1 || !key || key.indexOf("/") <= 0 || !literal.has(key))
+    return path;
+  // Preserve a match that recovery would lose. A suffix shared with
+  // the recovered key remains available as a fallback.
+  const suffix = "/" + path;
+  for (const stored of literal) {
+    if (stored.endsWith(suffix)) return path;
+    const tail = "/" + stored;
+    if (path.endsWith(tail) && !key.endsWith(tail)) return path;
+  }
+  return key;
+}
+
 // Spaces alone can belong to the checkout. Only split an explicit list
 // when both sides identify stored, qualified files. A basename fallback
 // cannot decide whether a Windows argument is one path or two.
@@ -118,6 +157,12 @@ export function fileQuery(
           : (raw.match(REFERENCE) ?? []);
       for (const token of tokens) {
         let path = normalize(token);
+        if (
+          !quoted &&
+          token === raw &&
+          (!readPath || part.index + driveRead.length >= readPath.length)
+        )
+          path = adjacentPath(path, literal, part);
         const sole =
           !driveRead &&
           tokens.length === 1 &&

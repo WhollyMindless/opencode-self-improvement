@@ -51,6 +51,41 @@ test("registered recall finds a bare basename file key", async () => {
   expect(await recall(["pricing.ts"], "pricing.ts")).toContain(content);
 });
 
+test.each([
+  "修复src/pricing.ts的舍入问题",
+  "src/pricing.tsを修正して",
+  "src/pricing.tsのエラーを修正して",
+  "サーバーsrc/pricing.ts",
+  "src/pricing.ts를 수정해줘",
+  "修复src/pricing.ts的舍入问题。",
+  "请修复src/pricing.ts，然后运行测试",
+  "src/pricing.tsを修正してください。",
+  "src/pricing.ts를, 그리고",
+  "修复src/pricing.ts:12",
+  "请看：src/pricing.ts的问题",
+  "（修复src/pricing.ts）",
+])("registered recall recognizes an adjacent path in %s", async (query) => {
+  expect(await recall(["src/pricing.ts"], query)).toContain(content);
+});
+
+test.each([
+  ["修复src/pricing.ts", "src/pricing.ts", "pricing.ts"],
+  [
+    "请 修复packages/core/src/index.ts",
+    "packages/core/src/index.ts",
+    "src/index.ts",
+  ],
+])(
+  "registered recall keeps the qualified file in %s",
+  async (query, path, suffix) => {
+    const rows = [
+      { files: [path], content },
+      { files: [suffix], content: "fallback entry" },
+    ];
+    expect(await recallRows(rows, query, true, 1)).toContain(content);
+  },
+);
+
 test("a stopword needs a qualified path to match a file", async () => {
   expect(await recall(["docs/the"], "the")).toContain("No matching memories");
   expect(await recall(["docs/the"], "docs/the")).toContain(content);
