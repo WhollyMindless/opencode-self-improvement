@@ -200,10 +200,11 @@ export function scoreMemories(
   limit: number,
   use?: UseSignals,
   combined?: readonly Memory[],
+  readPath?: string,
 ): Memory[] {
   const live = mems.filter(isInjectable);
   const concepts = queryConcepts(term);
-  const files = fileQuery(term, live);
+  const files = fileQuery(term, live, readPath);
   const context = fileContext(term, concepts);
   if (
     !concepts.length &&
@@ -242,6 +243,9 @@ export function scoreMemories(
       }
       const fileHit =
         multiple ||
+        // Two known paths need no additional prose agreement. Backslashes
+        // otherwise make directory names count as separate prose concepts.
+        (files.pair && rank >= 2) ||
         tokens.some(
           (path) =>
             !context.long(path) ||
