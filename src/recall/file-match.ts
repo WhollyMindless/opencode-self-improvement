@@ -29,6 +29,25 @@ function rooted(path: string) {
   return /^(?:[a-z]:)?\//.test(path);
 }
 
+// A trailing basename alone cannot establish that the entire input is
+// one read argument. Look for two independently supported paths before
+// giving up the spaces and punctuation of a Windows checkout.
+function windowsArgument(whole: string, literal: Set<string>) {
+  const keys = [...literal];
+  if (!keys.some((key) => whole.endsWith("/" + key))) return false;
+  if (!/\s/.test(whole)) return true;
+  const parts = whole.split(/\s+/);
+  const first = parts[0]!;
+  const last = normalize(parts.at(-1)!);
+  const known = (path: string) =>
+    keys.some(
+      (key) => key.includes("/") && (path === key || path.endsWith("/" + key)),
+    );
+  if (!known(first) || !known(last)) return true;
+  // A stored key spanning the space is stronger evidence than its parts.
+  return keys.some((key) => /\s/.test(key) && whole.endsWith("/" + key));
+}
+
 export function fileQuery(query: string, rows: readonly Memory[]) {
   const trimmed = query.trim();
   let whole = normalize(trimmed);
@@ -48,7 +67,7 @@ export function fileQuery(query: string, rows: readonly Memory[]) {
   // punctuation in the checkout prefix. Don't score those as prose.
   const windowsPath =
     /^(?:[a-z]:[\\/]|\\\\)[^:*\r\n"<>|?]+$/i.test(trimmed) &&
-    [...literal].some((key) => whole.endsWith("/" + key));
+    windowsArgument(whole, literal);
   if (literal.has(whole) || windowsPath) {
     add(whole, trimmed);
   } else {
