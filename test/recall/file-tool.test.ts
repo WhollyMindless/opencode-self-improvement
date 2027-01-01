@@ -51,6 +51,58 @@ test("registered recall finds a bare basename file key", async () => {
   expect(await recall(["pricing.ts"], "pricing.ts")).toContain(content);
 });
 
+test.each([
+  "修复src/pricing.ts的舍入问题",
+  "src/pricing.tsを修正して",
+  "src/pricing.tsのエラーを修正して",
+  "サーバーsrc/pricing.ts",
+  "src/pricing.ts를 수정해줘",
+  "修复src/pricing.ts的舍入问题。",
+  "修复src/pricing.ts.",
+  "수정할 파일은 src/pricing.ts입니다.",
+  "请修复src/pricing.ts，然后运行测试",
+  "src/pricing.tsを修正してください。",
+  "src/pricing.ts를, 그리고",
+  "修复src/pricing.ts:12",
+  "请看：src/pricing.ts的问题",
+  "（修复src/pricing.ts）",
+])("registered recall recognizes an adjacent path in %s", async (query) => {
+  expect(await recall(["src/pricing.ts"], query)).toContain(content);
+});
+
+test.each([
+  ["open @shared/pricing.ts旧", "shared/pricing.ts旧", "@shared/pricing.ts"],
+  ["修复src/pricing.ts", "src/pricing.ts", "pricing.ts"],
+  [
+    "请 修复packages/core/src/index.ts",
+    "packages/core/src/index.ts",
+    "src/index.ts",
+  ],
+])(
+  "registered recall keeps the qualified file in %s",
+  async (query, path, suffix) => {
+    const rows = [
+      { files: [path], content },
+      { files: [suffix], content: "fallback entry" },
+    ];
+    expect(await recallRows(rows, query, true, 1)).toContain(content);
+  },
+);
+
+test.each(["../src/pricing.ts", "C:/repo/src/pricing.ts"])(
+  "registered recall keeps an explicit path literal for %s",
+  async (file) => {
+    expect(await recall([file], file + "旧")).not.toContain(content);
+    expect(await recall([file], file)).toContain(content);
+  },
+);
+
+test("registered recall distinguishes a drive letter from a prose colon", async () => {
+  const files = ["src/pricing.ts"];
+  expect(await recall(files, "open C:src/pricing.ts旧")).not.toContain(content);
+  expect(await recall(files, "fix:src/pricing.ts旧")).toContain(content);
+});
+
 test("a stopword needs a qualified path to match a file", async () => {
   expect(await recall(["docs/the"], "the")).toContain("No matching memories");
   expect(await recall(["docs/the"], "docs/the")).toContain(content);

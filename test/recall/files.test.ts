@@ -13,18 +13,20 @@ import { join } from "node:path";
 import { memoryRoot } from "../../src/core/config/paths.ts";
 import { setRepoScope } from "../../src/identity/repokey.ts";
 import { formatMemory } from "../../src/inject/format.ts";
-import {
-  queryConcepts,
-  rowConcepts,
-  sharedConcepts,
-} from "../../src/recall/gate.ts";
+import { contextualPull } from "../../src/inject/pull.ts";
 import {
   fileMatch,
   fileQuery,
   preferExactNames,
 } from "../../src/recall/file-match.ts";
-import { argText } from "../../src/recall/relevant.ts";
+import {
+  queryConcepts,
+  rowConcepts,
+  sharedConcepts,
+} from "../../src/recall/gate.ts";
+import { argText, selectRelevant } from "../../src/recall/relevant.ts";
 import { scoreMemories } from "../../src/recall/score.ts";
+import { sharedTerms } from "../../src/recall/shared-terms.ts";
 import { appendMemory } from "../../src/store/files/append.ts";
 import { loadAll } from "../../src/store/files/load.ts";
 import type { Memory } from "../../src/store/model/memory.ts";
@@ -180,6 +182,195 @@ describe("file-keyed surfacing", () => {
       );
     });
   }
+
+  test.each([
+    "修复src/pricing.ts的舍入问题",
+    "src/pricing.tsを修正して",
+    "src/pricing.tsのエラーを修正して",
+    "サーバーsrc/pricing.ts",
+    "src/pricing.ts를 수정해줘",
+    "修复src/pricing.ts的舍入问题。",
+    "修复src/pricing.ts.",
+    "수정할 파일은 src/pricing.ts입니다.",
+    "请修复src/pricing.ts，然后运行测试",
+    "src/pricing.tsを修正してください。",
+    "src/pricing.ts를, 그리고",
+    "修复src/pricing.ts:12",
+    "请看：src/pricing.ts的问题",
+    "（修复src/pricing.ts）",
+  ])(
+    "selection and grep pull recognize a path next to prose in %s",
+    async (query) => {
+      const row = fileRow(["src/pricing.ts"]);
+      expect((await selectRelevant(query, 3, [row])).selected).toEqual([row]);
+      await appendMemory({
+        type: row.type,
+        scope: row.scope,
+        content: row.content,
+        files: row.files,
+      });
+      const pulled = await contextualPull(
+        { tool: "grep", args: { pattern: query } },
+        { output: "" },
+      );
+      expect(pulled.map((m) => m.content)).toEqual([row.content]);
+    },
+  );
+
+  test.each([
+    ["サーバーsrc/pricing.ts", "src/pricing.ts", "pricing.ts"],
+    [
+      "请 修复packages/core/src/index.ts",
+      "packages/core/src/index.ts",
+      "src/index.ts",
+    ],
+  ])(
+    "a shorter key cannot hide the path in %s",
+    async (query, path, suffix) => {
+      const exact = fileRow([path]);
+      const fallback = { ...fileRow([suffix]), content: "fallback entry" };
+      const rows = [fallback, exact];
+      expect((await selectRelevant(query, 1, rows)).selected).toEqual([exact]);
+      for (const { type, scope, content, files } of rows)
+        await appendMemory({ type, scope, content, files });
+      const pulled = await contextualPull(
+        { tool: "grep", args: { pattern: query } },
+        { output: "" },
+      );
+      expect(pulled[0]?.content).toBe(exact.content);
+    },
+  );
+
+  test.each(["../src/pricing.ts", "C:/repo/src/pricing.ts"])(
+    "prose recovery cannot shorten an explicit path for %s",
+    (file) => {
+      const row = fileRow([file]);
+      expect(scoreMemories(file + "旧", [row], 3)).toEqual([]);
+      expect(scoreMemories(file, [row], 3)).toEqual([row]);
+    },
+  );
+
+  test.each([
+    "open C:src/pricing.ts旧",
+    "d:src\\pricing.ts旧",
+    "C:旧src/pricing.ts",
+  ])("a drive-relative name stays literal in %s", (query) => {
+    const row = fileRow(["src/pricing.ts"]);
+    expect(scoreMemories(query, [row], 3)).toEqual([]);
+  });
+
+  test("read arguments are literal even when they resemble adjacent prose", async () => {
+    const row = fileRow(["src/pricing.ts"]);
+    await appendMemory({
+      type: row.type,
+      scope: row.scope,
+      content: row.content,
+      files: row.files,
+    });
+    for (const output of ["", "zebra"]) {
+      expect(
+        await contextualPull(
+          { tool: "read", args: { filePath: "旧src/pricing.ts" } },
+          { output },
+        ),
+      ).toEqual([]);
+    }
+  });
+
+  test("file separators preserve independent evidence", () => {
+    const pair = fileRow(["src/a.ts", "lib/b.go"]);
+    for (const separator of [" ", ","]) {
+      const query = "status src/a.ts" + separator + "lib/b.go tomorrow";
+      expect(scoreMemories(query, [pair], 3)).toEqual([pair]);
+      expect(sharedTerms(query, pair)).toEqual(
+        expect.arrayContaining(["src/a.ts", "lib/b.go"]),
+      );
+    }
+    const query = "fix invoice=src/pricing.ts timeout";
+    const row = fileRow(["src/pricing.ts", "pricing.ts"]);
+    expect(scoreMemories(query, [row], 3)).toEqual([]);
+    const relevant = { ...row, content: "round the invoice once" };
+    expect(scoreMemories(query, [relevant], 3)).toEqual([relevant]);
+    expect(sharedTerms(query, relevant)).toEqual(
+      expect.arrayContaining(["invoice", "src/pricing.ts"]),
+    );
+  });
+
+  test("adjacent prose requires an unquoted, qualified key", () => {
+    const row = fileRow(["pricing.ts", "src/pricing.ts"]);
+    for (const query of [
+      "pricing.tsを修正して",
+      'read "src/pricing.tsを修正して"',
+    ]) {
+      expect(scoreMemories(query, [row], 3)).toEqual([]);
+    }
+  });
+
+  test("a stored multilingual path wins over a shorter interpretation", () => {
+    const localized = fileRow(["修复src/pricing.ts"]);
+    const other = fileRow(["src/pricing.ts"]);
+    expect(fileQuery("日本/src/pricing.ts", [other]).whole).toBe(
+      "日本/src/pricing.ts",
+    );
+    for (const query of ["修复src/pricing.ts", "open 修复src/pricing.ts"]) {
+      expect(scoreMemories(query, [other, localized], 3)).toEqual([localized]);
+    }
+  });
+
+  test.each([
+    ["open @pkg/pricing.ts旧", "pkg/pricing.ts旧", "@pkg/pricing.ts"],
+    ["旧src/pricing.ts", "C:/repo/旧src/pricing.ts", "src/pricing.ts"],
+    ["open 旧src/pricing.ts", "mirror/旧src/pricing.ts", "src/pricing.ts"],
+    ["src/pricing.ts旧", "C:/repo/src/pricing.ts旧", "src/pricing.ts"],
+    ["repo/src/pricing.ts旧", "src/pricing.ts旧", "repo/src/pricing.ts"],
+    ["open repo/src/pricing.ts旧", "src/pricing.ts旧", "repo/src/pricing.ts"],
+    ["src/pricing.ts旧", "pricing.ts旧", "src/pricing.ts"],
+  ])("a suffix match in %s retains %s", (query, file, shorter) => {
+    const localized = fileRow([file]);
+    const other = fileRow([shorter]);
+    expect(scoreMemories(query, [other, localized], 3)).toEqual([localized]);
+  });
+
+  test.each([
+    "src/pricing.ts旧~",
+    "src/pricing.ts旧!x",
+    "src/pricing.ts旧;x",
+    "x!修复src/pricing.ts",
+  ])("punctuation in %s cannot expose a shorter stored key", (name) => {
+    const other = fileRow(["src/pricing.ts"]);
+    const backup = fileRow([name]);
+    expect(scoreMemories("open " + name, [other, backup], 3)).not.toContain(
+      other,
+    );
+  });
+
+  test.each([
+    "修复src/pricing.ts!",
+    "修复src/pricing.ts? ok",
+    "修复src/pricing.ts:12",
+  ])("sentence punctuation or a line number can follow %s", (query) => {
+    const row = fileRow(["src/pricing.ts"]);
+    expect(scoreMemories(query, [row], 3)).toEqual([row]);
+  });
+
+  test.each([
+    "./旧src/pricing.ts",
+    "open ./旧src/pricing.ts",
+    ".\\旧src\\pricing.ts",
+    "src/pricing.ts旧/",
+    "src/pricing.ts旧..",
+    "src/pricing.ts旧\\",
+    "open src/pricing.ts旧~",
+    "修复src/pricing.ts.bak",
+    "修复other/pricing.ts",
+    "修复src/foo+pricing.ts",
+    "修复src/pricing.ts-旧",
+    "présrc/pricing.ts",
+    "日本/other/pricing.ts",
+    "src/pricing.tsé",
+  ])("an unrelated name cannot expose a shorter path in %s", (query) => {
+    expect(scoreMemories(query, [fileRow(["src/pricing.ts"])], 3)).toEqual([]);
+  });
 
   test("long prompts need agreement outside the file name", () => {
     const row = fileRow(["src/pricing.ts"]);
